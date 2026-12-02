@@ -59,7 +59,7 @@ function switchView(view){
   window.vantaKieNavigation?.(view);
 }
 
-async function api(url, options={}){ const r=await fetch(url,{...options,headers:{'X-Vanta-Device':getDeviceId(),...(options.body instanceof FormData?{}:{'Content-Type':'application/json'}),...(options.headers||{})}}); let data={}; try{data=await r.json()}catch{} if(!r.ok){const error=new Error(data.error||`HTTP ${r.status}`);error.status=r.status;throw error;}return data; }
+async function api(url, options={}){ const r=await fetch(url,{...options,headers:{'X-Vanta-Device':getDeviceId(),...(options.body instanceof FormData?{}:{'Content-Type':'application/json'}),...(options.headers||{})}}); let data={}; try{data=await r.json()}catch{} if(!r.ok){const error=new Error(data.error||`HTTP ${r.status}`);error.status=r.status;error.code=data.code;throw error;}return data; }
 
 async function claimBrowserHistory(){
   const selected=history()
@@ -403,6 +403,53 @@ function uploadReferences(fd,requestId,progress){
     xhr.send(fd);
   });
 }
+async function requestRifeUpload(url,options,timeoutMs=45000){
+  const delays=[0,600,1800,4200];
+  for(const [attempt,delay] of delays.entries()){
+    if(delay)await new Promise(resolve=>setTimeout(resolve,delay));
+    const controller=new AbortController();
+    const timeout=setTimeout(()=>controller.abort(),timeoutMs);
+    try{
+      const data=await api(url,{...options,signal:controller.signal});
+      if(data?.jobId||Number.isSafeInteger(data?.receivedBytes))return data;
+      throw new Error('Server belum mengonfirmasi unggahan.');
+    }catch(error){
+      const retryable=!error.status||[408,429,500,502,503,504].includes(error.status)||error.code==='RIFE_PART_BUSY';
+      if(!retryable)throw error;
+      if(attempt===delays.length-1){
+        if(error.status)throw error;
+        throw new Error('Koneksi ke Vanta terputus saat mengunggah video. Coba lagi setelah koneksi stabil.');
+      }
+    }finally{clearTimeout(timeout);}
+  }
+}
+async function uploadRifeParts(endpoint,video,{mode,accountId},progress){
+  const upload=await requestRifeUpload(endpoint,{method:'PUT',
+    body:JSON.stringify({name:video.name,size:video.size,type:video.type,mode,accountId})});
+  if(upload.jobId)return upload;
+  const {partBytes,receivedBytes}=upload;
+  if(!Number.isSafeInteger(partBytes)||partBytes<=0||!Number.isSafeInteger(receivedBytes)||receivedBytes<0||receivedBytes>video.size)
+    throw new Error('Server belum bisa memulai unggahan video. Muat ulang Vanta lalu coba lagi.');
+  progress(Math.floor(receivedBytes/video.size*100));
+  for(let offset=receivedBytes;offset<video.size;offset+=partBytes){
+    const end=Math.min(offset+partBytes,video.size);
+    const response=await requestRifeUpload(`${endpoint}/parts/${offset}`,{method:'PUT',
+      headers:{'Content-Type':'application/octet-stream'},body:video.slice(offset,end)});
+    if(response.receivedBytes!==end)throw new Error('Server belum mengonfirmasi potongan video yang dikirim.');
+    progress(Math.floor(end/video.size*100));
+  }
+  return null;
+}
+function displayUploadFailure(message){
+  $('#taskStatus').textContent='Unggahan belum berhasil';
+  $('#taskEstimate').textContent='Pengiriman video terhenti';
+  $('#taskId').textContent='Belum ada task ID';
+  const detail=$('#taskFailureDetail');
+  detail.textContent=message;
+  detail.classList.remove('hidden');
+  modelProgressBar(null,true);
+  toast(message,true);
+}
 function clearSubmission(){
   clearInterval(state.submissionTimer);
   state.submissionTimer=null;
@@ -413,6 +460,7 @@ function clearSubmission(){
   updateGenerate();
 }
 function stageDescription(stage,info){
+  if(stage==='saving_upload')return 'Menyimpan video…';
   // Internal preprocessing steps must not clutter the user's flow.
   if(stage==='preparing_models'){
     const label=info?.component==='accelerator'?'akselerator':'model karakter';
@@ -476,6 +524,7 @@ async function checkSubmission(){
   try{
     const data=await api('/api/generate/jobs/'+encodeURIComponent(current.jobId));
     if(state.submission?.jobId!==current.jobId)return;
+    current.notFound=0;
     if(data.stage==='accepted'){
       completedSubmission(data);
     }else if(data.stage==='error'){
@@ -494,9 +543,7 @@ async function checkSubmission(){
     if(error.status===404){
       current.notFound=(current.notFound||0)+1;
       if(current.notFound>=3){
-        $('#taskStatus').textContent='Upload belum tercatat';
-        $('#taskEstimate').textContent='Referensi belum diterima server';
-        toast('Upload sebelumnya terputus. File belum diterima. Silakan coba kembali.',true);
+        displayUploadFailure(current.uploadError||'Unggahan belum tercatat. Pilih kembali video lalu coba lagi.');
         clearSubmission();
         return;
       }
@@ -505,9 +552,9 @@ async function checkSubmission(){
     $('#taskEstimate').textContent='Memeriksa status upload tanpa mengirim ulang';
   }finally{state.submissionPolling=false;}
 }
-function trackSubmission(jobId){
+function trackSubmission(jobId,uploadError){
   clearInterval(state.submissionTimer);
-  state.submission={jobId};
+  state.submission={jobId,uploadError};
   localStorage.setItem(ACTIVE_UPLOAD_KEY,jobId);
   showStartingTask();
   startVisibleTimer();
@@ -533,13 +580,16 @@ async function generate(){
     toast('Tidak ada sesi akun RunningHub yang siap. Perbarui Account Pool atau hubungkan ulang token.',true);
     return;
   }
+  const rife=state.workflow==='rife60';
   const fd=new FormData();
-  if(state.workflow!=='rife60')fd.append('referenceImage',state.image);
-  fd.append('videoReference',state.video);
-  fd.append('workflow',state.workflow);
-  if(state.workflow==='minimaxH3Akatz')fd.append('akatzRecipe',readAkatzRecipe());
-  fd.append('mode',state.mode);
-  fd.append('accountId',$('#accountSelect').value||'auto');
+  if(!rife){
+    fd.append('referenceImage',state.image);
+    fd.append('videoReference',state.video);
+    fd.append('workflow',state.workflow);
+    if(state.workflow==='minimaxH3Akatz')fd.append('akatzRecipe',readAkatzRecipe());
+    fd.append('mode',state.mode);
+    fd.append('accountId',$('#accountSelect').value||'auto');
+  }
   // Stop the old single-task Live panel poll before showing a new upload.
   // No provider cancel/delete is sent: the accepted task remains in the
   // encrypted server registry and is monitored in Motion History.
@@ -554,34 +604,41 @@ async function generate(){
   $('#generateBtn').disabled=true;
   showStartingTask();
   startVisibleTimer();
-  try{
-    const data=await uploadReferences(fd,id,percent=>{
-      if(!state.submission||state.submission.jobId!==id)return;
-      $('#taskStatus').textContent='Mengunggah referensi…';
-      $('#taskEstimate').textContent=percent+'% terkirim';
-      $('#generateBtn').querySelector('span:first-child').textContent='Mengunggah '+percent+'%';
-    });
+  const progress=percent=>{
     if(state.submission?.jobId!==id)return;
+    $('#taskStatus').textContent='Mengunggah referensi…';
+    $('#taskEstimate').textContent=percent+'% terkirim';
+    $('#generateBtn').querySelector('span:first-child').textContent='Mengunggah '+percent+'%';
+    modelProgressBar({phase:'uploading',loaded:percent,total:100});
+  };
+  let checkAfterFailure=!rife;
+  try{
+    let data;
+    if(rife){
+      const endpoint='/api/generate/rife-upload/'+id;
+      const mode=state.mode,accountId=$('#accountSelect').value||'auto';
+      data=await uploadRifeParts(endpoint,state.video,{mode,accountId},progress);
+      if(state.submission?.jobId!==id)return;
+      checkAfterFailure=true;
+      if(!data){
+        showSubmissionStage({stage:'saving_upload'});
+        data=await requestRifeUpload(endpoint+'/complete',{method:'POST'},90000);
+      }
+    }else data=await uploadReferences(fd,id,progress);
+    if(state.submission?.jobId!==id)return;
+    if(data.jobId!==id)throw new Error('Server belum mengonfirmasi penerimaan unggahan.');
     trackSubmission(data.jobId);
   }catch(error){
     if(state.submission?.jobId!==id)return;
-    // If acknowledgement was lost, query by the same immutable request ID.
-    try{
-      const found=await api('/api/generate/jobs/'+encodeURIComponent(id));
-      if(found?.jobId){trackSubmission(id);return;}
-    }catch{}
-    if(error.status>=400&&error.status<500){
-      $('#taskStatus').textContent='Upload belum berhasil';
-      $('#taskEstimate').textContent='File belum diterima server';
-      toast(error.message,true);
-      clearSubmission();
-    }else{
-      // Unknown transport failure: first verify the immutable request ID.
-      // Never create another paid request just because an HTTP acknowledgement was lost.
-      trackSubmission(id);
+    if(checkAfterFailure&&!(error.status>=400&&error.status<500&&![408,429].includes(error.status))){
+      // A lost acknowledgement may still refer to the original persisted job.
+      trackSubmission(id,error.message);
       $('#taskStatus').textContent='Menghubungkan kembali…';
-      $('#taskEstimate').textContent='Tidak mengirim ulang file atau task';
+      $('#taskEstimate').textContent='Memeriksa konfirmasi unggahan';
+      return;
     }
+    displayUploadFailure(error.message);
+    clearSubmission();
   }
 }
 
