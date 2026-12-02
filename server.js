@@ -18,6 +18,7 @@ import {createTaskRegistry} from './task-registry.js';
 import {createMotionResultArchive} from './motion-result-archive.js';
 import {createMotionResultBucket, MOTION_VIDEO_RETENTION_MS,validProviderUrl} from './motion-result-bucket.js';
 import {createGenerationQueue} from './generation-queue.js';
+import {createRifeReferenceUpload} from './rife-reference-upload.js';
 import {runningHubInstanceType,canSubmitMachineMode,RUNNINGHUB_NEW_MODES} from './runninghub-instance.js';
 import {explicitQueueMaxed,queueCapacityError,isDefinitelyRejectedAtCapacity,mayTryNextAccountAfterCreate} from './runninghub-capacity.js';
 import {readLegacyFinal40} from './legacy-final40-cache.js';
@@ -1162,6 +1163,13 @@ async function runQueuedGeneration(job,report){
 }
 generationQueue.setExecutor(runQueuedGeneration);
 
+const rifeReferenceUpload=createRifeReferenceUpload({getDeviceId,queue:generationQueue,maxBytes:VIDEO_MAX,
+  storageReady:()=>{
+    if(!mediaStorageReady)void prepareMediaStorage();
+    return mediaStorageReady;
+  }});
+app.use('/api/generate/rife-upload',rifeReferenceUpload.router);
+
 // Upload can be retried with the same request ID without creating a second task.
 app.post('/api/generate', upload.fields([
   {name:'referenceImage',maxCount:1},
@@ -1210,7 +1218,8 @@ app.get('/api/generate/jobs', (req,res)=>{
 app.get('/api/generate/jobs/:jobId', (req,res)=>{
   const deviceId=getDeviceId(req);
   if(!deviceId)return res.status(401).json({error:'Sesi perangkat tidak tersedia.'});
-  const job=generationQueue.owned(String(req.params.jobId),deviceId);
+  const jobId=String(req.params.jobId);
+  const job=generationQueue.owned(jobId,deviceId)||rifeReferenceUpload.pendingJob(jobId,deviceId);
   if(!job)return res.status(404).json({error:'Pengiriman tidak ditemukan.'});
   res.setHeader('Cache-Control','no-store');
   res.json(job);
@@ -1573,6 +1582,7 @@ function prepareMediaStorage(){
   return mediaStorageCheck;
 }
 void prepareMediaStorage();
+void rifeReferenceUpload.prune().catch(error=>console.warn('RIFE upload cleanup',error.code||error.name));
 void runLongH3Deployment({queue:generationQueue,rootDir:DATA_DIR,token:process.env.VANTA_H3_LONG_BENCHMARK||''})
   .then(job=>{if(job)console.info('H3 long benchmark staged',JSON.stringify({jobId:job.jobId,stage:job.stage,reused:job.reused||false}));})
   .catch(error=>console.warn('H3 long benchmark staging failed before submission',JSON.stringify({
@@ -1580,6 +1590,7 @@ void runLongH3Deployment({queue:generationQueue,rootDir:DATA_DIR,token:process.e
     httpStatus:Number.isInteger(error.response?.status)?error.response.status:null})));
 setInterval(()=>{
   generationQueue.purge();
+  void rifeReferenceUpload.prune().catch(error=>console.warn('RIFE upload cleanup',error.code||error.name));
   void pruneReferences().catch(error=>console.warn('Reference cleanup',String(error.code||error.name)));
   void privateMedia.prune().catch(error=>console.warn('Private media cleanup',String(error.name)));
 },60*60*1000).unref();

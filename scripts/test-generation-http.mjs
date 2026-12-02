@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import net from 'node:net';
-import {spawn} from 'node:child_process';
+import {execFileSync,spawn} from 'node:child_process';
 import {createGenerationQueue} from '../generation-queue.js';
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-upload-http-'));
@@ -155,6 +156,77 @@ try{
   }
   assert.equal(rifeJob.stage,'error','Invalid 30fps source must be rejected without paid task');
   assert.equal(rifeJob.task,null);
+
+  const splitId=crypto.randomUUID();
+  const splitUrl=url+'/api/generate/rife-upload/'+splitId;
+  const source=path.join(dir,'source.mp4');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x96:rate=24',
+    '-t','0.5','-c:v','libx264','-threads','1','-pix_fmt','yuv420p',source],{timeout:15000});
+  const encoded=fs.readFileSync(source);
+  const free=Buffer.alloc(1024*1024+4096-encoded.length);
+  free.writeUInt32BE(free.length,0);
+  free.write('free',4);
+  const media=Buffer.concat([encoded,free]);
+  const init={method:'PUT',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({
+    name:'source.mp4',type:'application/octet-stream',size:media.length,mode:'standard',accountId:'account-from-vault'
+  })};
+  const put=async (offset,bytes,deviceHeaders=headers)=>fetch(`${splitUrl}/parts/${offset}`,{
+    method:'PUT',headers:{...deviceHeaders,'Content-Type':'application/octet-stream'},body:bytes
+  });
+  const complete=()=>fetch(`${splitUrl}/complete`,{method:'POST',headers});
+  const readSplitJob=()=>fetch(`${url}/api/generate/jobs/${splitId}`,{headers});
+  const initReply=await fetch(splitUrl,init);
+  assert.equal(initReply.status,200,'Mobile video with a generic MIME type uses its supported extension');
+  const {partBytes,receivedBytes}=await initReply.json();
+  assert.equal(receivedBytes,0);
+  assert.ok(partBytes<media.length);
+  const part=media.subarray(0,partBytes),tail=media.subarray(partBytes);
+  await new Promise((resolve,reject)=>{
+    const socket=http.request(`${splitUrl}/parts/0`,{method:'PUT',headers:{
+      ...headers,'Content-Type':'application/octet-stream','Content-Length':part.length
+    }});
+    socket.once('error',error=>error.code==='ECONNRESET'?resolve():reject(error));
+    socket.write(part.subarray(0,1024),()=>socket.destroy());
+  });
+  const afterAbort=await fetch(splitUrl,init);
+  assert.equal((await afterAbort.json()).receivedBytes,0,'Disconnect during a part leaves its offset unchanged');
+  assert.equal((await readSplitJob()).status,404,'An incomplete transfer does not create a job');
+  assert.equal((await put(0,part,{'X-Vanta-Device':device})).status,401);
+  assert.equal((await put(0,part,{...headers,'X-Vanta-Device':'other-device-012345678901234567'})).status,404);
+  assert.equal((await put(partBytes,tail)).status,409,'Later parts cannot skip missing bytes');
+  const firstPart=await put(0,part);
+  assert.equal(firstPart.status,200);
+  assert.equal((await firstPart.json()).receivedBytes,partBytes);
+  const replayPart=await put(0,part);
+  assert.equal((await replayPart.json()).receivedBytes,partBytes,'A lost acknowledgement does not append the same part twice');
+  assert.equal((await complete()).status,409);
+  assert.equal((await readSplitJob()).status,404);
+  const lastPart=await put(partBytes,tail);
+  assert.equal((await lastPart.json()).receivedBytes,media.length);
+  const completed=await Promise.all([complete(),complete()]);
+  for(const response of completed){
+    assert.equal(response.status,202);
+    const splitJob=await response.json();
+    assert.equal(splitJob.jobId,splitId);
+    assert.equal(splitJob.workflow,'rife60');
+  }
+  const resumed=await fetch(splitUrl,init);
+  assert.equal(resumed.status,202);
+  assert.equal((await resumed.json()).jobId,splitId);
+  const persistedSplit=createGenerationQueue({dir}).read(splitId);
+  assert.equal(persistedSplit.body.mode,'standard');
+  assert.equal(persistedSplit.body.accountId,'account-from-vault');
+  let checkedSplit;
+  for(let i=0;i<50;i++){
+    checkedSplit=await (await readSplitJob()).json();
+    if(checkedSplit.stage==='error')break;
+    await new Promise(r=>setTimeout(r,100));
+  }
+  assert.equal(checkedSplit.stage,'error');
+  assert.match(checkedSplit.error,/Belum ada akun RunningHub/,'Reconstructed video passes RIFE video validation before account lookup');
+  assert.equal(checkedSplit.task,null);
+  const splitJobs=(await (await fetch(`${url}/api/generate/jobs`,{headers})).json()).jobs;
+  assert.equal(splitJobs.filter(job=>job.jobId===splitId).length,1,'Only one job is queued across retries');
   const workflowsReply=await fetch(url+'/api/workflows',{headers});
   const workflows=await workflowsReply.json();
   assert.ok(workflows.workflows.some(w=>w.id==='motionflyHD'&&w.outputKind==='video'));
@@ -189,7 +261,7 @@ try{
   assert.equal(h3Job.stage,'error');
   assert.match(h3Job.error,/video H3 tidak dapat dibaca/,'H3 must validate the actual source before checking provider accounts');
   assert.equal(h3Job.task,null,'Invalid H3 source must not start a paid task');
-  console.log('PASS: HTTP 202 before processing, Standard/Plus validation, RIFE video-only preflight, session isolation, and idempotency');
+  console.log('PASS: async HTTP upload, Standard/Plus validation, RIFE interruption recovery, session isolation, and idempotency');
 }finally{
   server.kill('SIGTERM');
   await new Promise(resolve=>{if(server.exitCode!==null||server.killed){setTimeout(resolve,300);}else{server.once('exit',resolve);setTimeout(resolve,2000);}});
