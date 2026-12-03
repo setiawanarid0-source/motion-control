@@ -13,7 +13,9 @@ const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoA
   h3AppearanceModel:{ensure:async()=>{provisioned.push('ffp');return file;}},
   h3CharacterModel:{ensure:async()=>{provisioned.push('character');return file;}},
   uploadToRunningHub:async(key,f)=>'api/'+f.originalname,
-  rhJson:async(route,key,data)=>{payload=data;return {code:0,data:{taskId:'2113333333333333333'}};}};
+  runningHubWeb:{submit:async(_key,data,{onBeforeSubmit})=>{
+    onBeforeSubmit();payload=data;return {code:0,data:{taskId:'2113333333333333333'}};
+  }}};
 vm.createContext(context);vm.runInContext(server.slice(begin,end)+'\nthis.createTask=createTask;',context);
 await context.createTask({apiKey:'fixture-only',workflowId:'owner-workflow',workflowKey:'minimaxH3',mode:'plus',
   imageFile:{originalname:'reference.png'},h3Source:{...h3PhotoPlan(1143,2048),fps:24,totalFrames:361,

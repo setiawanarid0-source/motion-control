@@ -246,7 +246,7 @@ const calls=[],uploads=[];let response={code:0,data:{taskId:'2113333333333333333
 const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoArchive,isRunningHubWebKey,workflowGraphs:{minimaxH3:manifest,current:JSON.parse(fs.readFileSync(new URL('../workflows/current-api.json',import.meta.url),'utf8'))},h3GraphForInputs,
   uploadToRunningHub:async(key,file)=>{uploads.push(file);return 'api/'+file.originalname;},
   runningHubInstanceType,explicitQueueMaxed,queueCapacityError,graphValidationError,
-  rhJson:async(url,key,payload)=>{calls.push({url,payload});return response;}};
+  runningHubWeb:{submit:async(_key,payload,{onBeforeSubmit})=>{onBeforeSubmit();calls.push({payload});return response;}}};
 vm.createContext(context);vm.runInContext(server.slice(begin,end)+'\nthis.createTask=createTask;',context);
 const request={apiKey:'fixture-only',workflowId:'owner-workflow',workflowKey:'minimaxH3',mode:'plus',
   imageFile:{originalname:'original-photo.png'},videoFile:{originalname:'unprepared.mp4'},
@@ -254,11 +254,11 @@ const request={apiKey:'fixture-only',workflowId:'owner-workflow',workflowKey:'mi
 await context.createTask(request);
 assert.equal(uploads.length,2,'Only original photo and aligned guide, no 1080 source composite');
 assert.equal(uploads[0],request.imageFile,'Original photo is not resized or re-encoded before upload');
-assert.equal(calls[0].payload.instanceType,'plus');assert.equal(calls[0].payload.workflowId,'owner-workflow');
+assert.equal(calls[0].payload.instanceType,'plus');assert.equal(calls[0].payload.workflowId,undefined);
 assert.equal(calls[0].payload.retainSeconds,undefined);assert.equal(calls[0].payload.nodeInfoList.length,0);
 assert.equal(JSON.parse(calls[0].payload.workflow)['7'].inputs.lora_name,H3_MODELS.motion);
 await context.createTask({...request,workflowKey:'current',h3Source:null});
-assert.equal(calls[1].payload.retainSeconds,259200);
+assert.equal(calls[1].payload.retainSeconds,undefined);
 assert.deepEqual(JSON.parse(calls[1].payload.workflow),withOriginalVideoArchive(withIntegratedRife60(context.workflowGraphs.current)));
 const srgb={originalname:'reference-srgb.png'};
 await context.createTask({...request,h3Source:{...request.h3Source,referenceFile:srgb}});
@@ -273,7 +273,7 @@ response={code:1,msg:JSON.stringify({result:false,error:{type:'prompt_outputs_fa
   node_errors:{7:{class_type:'LoraLoaderModelOnly',errors:[{message:'Value not in list'}]}}})};
 await assert.rejects(context.createTask(request),isDefinitelyRejectedGraph);
 assert.equal(calls.length,count+1,'No alternate model, resolution or paid retry after rejection');
-context.rhJson=async()=>{throw Error('transport timeout');};
+context.runningHubWeb.submit=async()=>{throw Error('transport timeout');};
 await assert.rejects(context.createTask(request),e=>!isDefinitelyRejectedGraph(e)&&/timeout/.test(e.message));
 assert.ok(!server.includes('minimaxH3Review'),'Head-only prototype is not a live workflow');
 assert.match(server,/inferenceProfile:req\.h3BenchmarkProfile\|\|H3_DEFAULT_PROFILE/,

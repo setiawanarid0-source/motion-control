@@ -130,7 +130,7 @@ try{
 const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
 const app=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
-assert.ok(server.includes('workflowId: LOCKED_WORKFLOW_ID,'));
+assert.ok(server.includes('runningHubWeb.submit(apiKey,payload,{onBeforeSubmit:beforeSubmit})'));
 assert.ok(server.includes("nodeId: '2', fieldName: 'source_fps', fieldValue: sourceFps"));
 assert.ok(server.includes("nodeId: '2', fieldName: 'target_fps', fieldValue: RIFE_TARGET_FPS"));
 assert.ok(server.includes('const metadata=await verifyRifeInput(videoFile);'));

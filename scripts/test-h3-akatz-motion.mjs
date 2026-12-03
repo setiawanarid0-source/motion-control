@@ -184,7 +184,9 @@ const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoA
   h3AkatzModels:{character:{ensure:async()=>{calls.push('character');return character;}},
     turbo:{ensure:async()=>{calls.push('turbo');return turbo;}}},
   uploadToRunningHub:async(_key,file)=>{uploaded++;return 'api/'+file.originalname;},
-  rhJson:async(_route,_key,data)=>{payload=data;submitted++;return {code:0,data:{taskId:'2118000000000000001'}};}};
+  runningHubWeb:{submit:async(_key,data,{onBeforeSubmit})=>{
+    onBeforeSubmit();payload=data;submitted++;return {code:0,data:{taskId:'2118000000000000001'}};
+  }}};
 vm.createContext(context);vm.runInContext(server.slice(begin,end)+'\nthis.createTask=createTask;',context);
 const task={apiKey:'fixture-only',workflowId:'owner-workflow',workflowKey:'minimaxH3Akatz',mode:'plus',
   imageFile:{originalname:'photo.jpg'},h3Source:{...sourceFor(361),file:{originalname:'driver.mp4'}},

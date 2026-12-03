@@ -666,14 +666,69 @@ test('media uses the native image multipart field, including original MP4 bytes'
     assert.equal(new URL(config.url).pathname,'/upload/image');
     assert.equal(config.headers['Rh-Identify'],exported.identify);
     assert.equal(config.headers['Rh-Comfy-Auth'],exported.comfyAuth);
-    assert.equal(new URL(config.url).searchParams.get('Rh-Comfy-Auth'),exported.comfyAuth);
-    assert.equal(new URL(config.url).searchParams.get('Rh-Identify'),exported.identify);
+    assert.equal(new URL(config.url).search,'','Media permission stays out of the URL');
     await new Promise((resolve,reject)=>{config.data.on('data',b=>{multipart+=b.toString();});config.data.on('end',resolve);config.data.on('error',reject);config.data.resume();});
     return {name:'fixture.mp4',subfolder:'input'};
   });
   assert.equal(await service.upload(key,{path:source,originalname:'fixture.mp4',mimetype:'video/mp4',size:18}),'input/fixture.mp4');
   assert.ok(multipart.includes('name="image"'));assert.ok(multipart.includes('original-mp4-bytes'));
   assert.ok(!multipart.includes('apiKey'));
+}));
+
+test('an access token alone can check the pool, obtain scoped media permission, and submit through the editor',()=>fixture(async({service,dir,calls,setHandler,advance})=>{
+  const source=path.join(dir,'standalone-token.mp4');
+  fs.writeFileSync(source,'sample-video');
+  const paths=[];
+  setHandler(async config=>{
+    const url=new URL(config.url),route=url.pathname;
+    paths.push(route);
+    assert.equal(config.headers.Authorization,'Bearer '+jwt());
+    assert.equal(url.search,'');
+    if(route==='/uc/getUserInfo')return {code:0,data:{id:userId,totalCoin:0}};
+    if(route==='/uc/point/summary')return {code:0,data:{billingVersion:'NEW',balancePoint:30,transitionCoinRemained:0}};
+    if(route==='/task/list')return {code:0,data:{total:0}};
+    if(route==='/api/instance/access/auth')return {code:0,data:{accessKey:'provider-signed-fixture',expire_in:600}};
+    if(route==='/upload/image'){
+      assert.equal(config.headers['Rh-Identify'],undefined);
+      assert.equal(config.headers['Rh-Comfy-Auth'],'provider-signed-fixture');
+      await new Promise((resolve,reject)=>{
+        config.data.once('end',resolve);
+        config.data.once('error',reject);
+        config.data.resume();
+      });
+      return {name:'standalone-token.mp4',type:'input'};
+    }
+    if(route==='/api/workflow/upload')return {code:0,data:{workflowId:'2110000000000000100'}};
+    if(route==='/api/workflow/getContent')return {code:0,data:{userId,workflowContent:'{"nodes":[]}',draft:false}};
+    if(route==='/api/workflow/setContent')return {code:0,data:null};
+    if(route==='/api/user/task/work/valid')return {code:0,data:{canCreateTask:true}};
+    if(route==='/task/create'){
+      assert.equal(config.data.instanceType,'default');
+      assert.match(config.data.promptContent,/standalone-token\.mp4/);
+      assert.ok(!Object.hasOwn(config.data,'apiKey'));
+      return {code:0,data:{taskId:renderId}};
+    }
+    assert.fail('Unexpected provider route '+route);
+  });
+  const {key}=await service.connect(jwt());
+  const status=await service.status(key,{renewTokens:true});
+  assert.equal(status.sessionRenewal.state,'access_only');
+  assert.equal(status.balancePoint,30);
+  assert.equal(service.sessionAudit(key).reconnectRequired,false);
+  assert.equal(canGenerateWithAccount(status),true);
+
+  const name=await service.upload(key,{path:source,originalname:'standalone-token.mp4',mimetype:'video/mp4',size:12});
+  const result=await service.submit(key,{instanceType:'default',
+    workflow:{1:{class_type:'PrimitiveString',inputs:{value:name}}}});
+  assert.equal(result.data.taskId,renderId);
+  assert.equal(paths.filter(route=>route==='/task/create').length,1);
+  assert.deepEqual(paths.slice(-4),['/api/workflow/getContent','/api/user/task/work/valid','/api/workflow/setContent','/task/create']);
+  assert.ok(paths.every(route=>!route.includes('openapi')&&route!=='/uc/token/refresh'));
+  const beforeExpiry=calls.length;
+  advance(3601000);
+  await assert.rejects(service.status(key,{renewTokens:true}),{code:'RH_WEB_AUTH_EXPIRED'});
+  assert.equal(service.sessionAudit(key).reconnectRequired,true);
+  assert.equal(calls.length,beforeExpiry,'An expired access-only token is not sent again');
 }));
 
 test('a corrupt encrypted store is never silently overwritten',()=>fixture(async({service})=>{

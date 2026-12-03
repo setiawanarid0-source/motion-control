@@ -165,6 +165,10 @@ test('real HTTP routes authenticate token imports, reject API keys and purge exi
         const refreshed=await response.json();
         const account=refreshed.accounts.find(a=>a.id===lowAccountId);
         assert.ok(account,'Refresh must not immediately remove a new low-balance import');
+        assert.equal(account.status.sessionRenewal.state,'access_only');
+        assert.equal(refreshed.tokenRenewal.accessOnly,1);
+        assert.equal(refreshed.tokenRenewal.failed,0);
+        assert.equal(refreshed.poolRefresh.reconnectRequired,0);
         assert.equal(account.status.remainCoins,coins);assert.equal(account.status.currentTaskCounts,0);
         assert.equal(refreshed.autoRemovedCount,0);assert.equal(refreshed.accounts.length,2);
       }

@@ -47,7 +47,7 @@ for(const key of workflow.map(x=>x.dataset.workflow)){
 for(const key of ['r15','koh1AntiObject','r4Lab'])assert.ok(!html.includes('data-workflow="'+key+'"'),'Retired R4 card must be removed');
 const nodeKeys=['#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
   '#imageDrop','#referenceImage','#videoDrop',
-  '#videoReference','#generateBtn','#refreshAccounts','#motionGalleryRefresh',
+  '#videoReference','#generateBtn','#refreshAccounts','#accountSelect','#motionGalleryRefresh',
   '#rhWebSessionPanel','#akatzRecipeSelect','#akatzRecipeStatus',
   '#copyRhSessionCode','#selectRhSessionCode','#copyRhBookmarkTestCode','#rhSessionCodeManual','#connectRhWebSession','#rhWebSessionInput'];
 const nodes=new Map(nodeKeys.map(key=>[key,makeElement()]));
@@ -75,7 +75,7 @@ const context={
   setMedia:(kind,file)=>uploads.push({kind,file}),
   updateEstimates:()=>{},updateGenerate:()=>{},
   toast:message=>errors.push(message),
-  api:async(url,options)=>{requested.push({url,options});return {updated:true};},
+  api:async(url,options)=>{requested.push({url,options});return {updated:true,account:{canGenerate:true}};},
   loadSession:async()=>requested.push('reload-session'),
   window:{vantaMotionGallery:{refresh:async()=>{}}}
 };
@@ -87,6 +87,7 @@ for(const control of [...nav,...workflow,...modes]){
 }
 assert.equal(nodes.get('#generateBtn').onclick,generated);
 assert.equal(nodes.get('#refreshAccounts').onclick,refreshed);
+assert.equal(typeof nodes.get('#accountSelect').onchange,'function');
 assert.ok(!html.includes('id="rhApiKeyPanel"'));
 assert.ok(!html.includes('id="apiKeyInput"'));
 nodes.get('#rhWebSessionInput').value='javascript:not-json';
@@ -161,6 +162,10 @@ state.accounts=[{canGenerate:true}];state.submission=null;
 const readiness=app.slice(app.indexOf('function updateGenerate(){'),app.indexOf('function workflowName(){'));
 vm.runInNewContext(readiness+'\nupdateGenerate();',context);
 assert.equal(nodes.get('#generateBtn').disabled,false);
+nodes.get('#accountSelect').value='unavailable';
+context.updateGenerate();
+assert.equal(nodes.get('#generateBtn').disabled,true,'An unavailable manual account cannot use another account implicitly');
+nodes.get('#accountSelect').value='auto';
 state.image=null;context.updateGenerate();
 assert.equal(nodes.get('#generateBtn').disabled,true,'MotionFly must require its photo input');
 state.image=sample;state.submission={jobId:'uploading'};context.updateGenerate();
