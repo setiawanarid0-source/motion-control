@@ -317,7 +317,7 @@ async function runningHubTaskState(taskId,account,accountId){
   if(code===804)return {state:'running',rawCode:code,providerStatus:'RUNNING',
     message:rifeProgressMessage(taskRegistry.get(taskId))||'Sedang diproses di RunningHub'};
   if(code===0)return {state:'waiting_output',rawCode:code,
-    message:'Menunggu hasil dari RunningHub'};
+    message:data?.msg||'Menunggu hasil dari RunningHub'};
   const failure=extractTaskFailure(data);
   if(code===805||failure)return {state:'failed',rawCode:code,providerStatus:'FAILED',
     message:'RunningHub menyatakan task gagal.',failure};

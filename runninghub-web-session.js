@@ -551,19 +551,20 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     }
     if(task.taskStatus!=='SUCCESS')return {code:804,msg:'RUNNING',
       ...(typeof task.netWssUrl==='string'&&task.netWssUrl.length<=4096?{data:{netWssUrl:task.netWssUrl}}:{})};
+    const executionSeconds=nativeTaskExecutionSeconds(task);
     let fromId='';
     for(let page=0;page<10;page++){
       const data=requireSuccess(await post(key,'/api/output/v2/history',{size:20,current:1,
         taskType:['WORKFLOW','WEBAPP','API','CORPAPI','ExclAPI'],fromId}),get(key));
       const rows=recordList(data),matches=rows.filter(x=>String(x.taskId)===String(id)&&x.fileUrl);
       if(matches.length)return {code:0,msg:'SUCCESS',data:matches.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
-        nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:nativeTaskExecutionSeconds(task)}))};
+        nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)}))};
       const next=rows.at(-1)?.taskId;
       if(!rows.length||!next||String(next)===fromId)break;
       fromId=String(next);
     }
-    // Never substitute another task's result when history pagination is late.
-    return {code:804,msg:'Video selesai; file web masih ditunggu.'};
+    // An accepted render can finish before its files appear in history.
+    return {code:0,msg:'Render selesai. Menunggu file hasil dari RunningHub.',data:[]};
   }
   async function request(route,key,body){
     if(route==='/uc/openapi/accountStatus')return {code:0,data:{...await status(key),

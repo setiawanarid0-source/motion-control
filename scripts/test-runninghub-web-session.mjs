@@ -614,7 +614,7 @@ test('output lookup keeps the exact task ID and does not substitute another rend
     ?{code:0,data:{records:[{taskId:renderId,taskStatus:'SUCCESS'}]}}
     :{code:0,data:[{taskId:'2110000000000000998',fileUrl:'https://example.com/wrong.mp4'}]});
   const late=await service.request('/task/openapi/outputs',key,{taskId:renderId});
-  assert.equal(late.code,804);assert.equal(late.data,undefined);
+  assert.equal(late.code,0);assert.deepEqual(late.data,[]);
 }));
 
 test('web monitoring includes native task filters and recovers queued, running and failed accepted tasks without resubmission',()=>fixture(async({service,calls,setHandler})=>{
@@ -643,18 +643,23 @@ test('web monitoring includes native task filters and recovers queued, running a
 }));
 
 test('native running progress and completed execution seconds pass through without exposing unrelated task fields',()=>fixture(async({service,setHandler,calls})=>{
-  const {key}=await service.connect(exported);let state='RUNNING';
+  const {key}=await service.connect(exported);let state='RUNNING',taskExecutedTime='78';
   setHandler(async config=>{
     const route=new URL(config.url).pathname;
     if(route==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:state,
-      taskExecutedTime:'78',netWssUrl:'wss://www.runninghub.ai/ws?token=fixture-progress',promptContent:'private-inputs'}]}};
-    if(route==='/api/output/v2/history')return {code:0,data:[{taskId:renderId,fileUrl:'https://example.com/correct.mp4',outputType:'mp4'}]};
+      taskExecutedTime,netWssUrl:'wss://www.runninghub.ai/ws?token=fixture-progress',promptContent:'private-inputs'}]}};
+    if(route==='/api/output/v2/history')return {code:0,data:[
+      {taskId:renderId,fileUrl:'https://example.com/correct.mp4',outputType:'mp4',taskCostTime:'1067'},
+      {taskId:renderId,fileUrl:'https://example.com/correct.zip',outputType:'zip',taskCostTime:'1067'}]};
     throw Error('No generation, cancellation or editor mutation is permitted');
   });
   const running=await service.request('/task/openapi/outputs',key,{taskId:renderId});
   assert.equal(running.data.netWssUrl,'wss://www.runninghub.ai/ws?token=fixture-progress');
   state='SUCCESS';const done=await service.request('/task/openapi/outputs',key,{taskId:renderId});
-  assert.equal(done.data[0].taskCostTime,78);
+  assert.deepEqual(done.data.map(x=>x.taskCostTime),[78,78]);
+  taskExecutedTime=null;
+  const historyTimed=await service.request('/task/openapi/outputs',key,{taskId:renderId});
+  assert.deepEqual(historyTimed.data.map(x=>x.taskCostTime),[1067,1067]);
   assert.ok(!JSON.stringify([running,done]).includes('private-inputs'));
   assert.ok(!calls.some(x=>['/task/create','/task/cancel'].includes(new URL(x.url).pathname)));
 }));
