@@ -65,7 +65,7 @@ const uploads=[],requests=[];
 let nextReply=0;
 const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoArchive,
   isRunningHubWebKey,runningHubWeb:{submit:async(key,payload,{onBeforeSubmit})=>{
-    onBeforeSubmit();return context.rhJson('/task/openapi/create',key,payload);
+    onBeforeSubmit();return context.submitProvider('/task/create',key,payload);
   }},
   uploadToRunningHub:async(key,file)=>{uploads.push([key,file.originalname]);return 'uploaded-'+file.originalname;},
   prepareDiagnosticAssets:()=>null,
@@ -74,7 +74,7 @@ const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoA
   rifeGraphForSourceFps,RIFE_TARGET_FPS,
   explicitQueueMaxed,queueCapacityError,isDefinitelyRejectedAtCapacity,mayTryNextAccountAfterCreate,
   graphValidationError,isDefinitelyRejectedGraph,
-  rhJson:async(path,key,payload)=>{
+  submitProvider:async(path,key,payload)=>{
     requests.push({path,key,payload});
     return responses[nextReply++];
   }
@@ -89,7 +89,7 @@ await assert.rejects(context.createTask({...args,apiKey:'key-top'}),
   e=>isDefinitelyRejectedAtCapacity(e));
 assert.equal(startCount,1);
 assert.equal(requests.length,1,'First RunningHub create was explicitly rejected');
-assert.equal(requests[0].path,'/task/openapi/create');
+assert.equal(requests[0].path,'/task/create');
 const result=await context.createTask({...args,apiKey:'key-next'});
 assert.equal(result.taskId,'2109126366731984999');
 assert.equal(requests.length,2);
@@ -159,11 +159,11 @@ for(const reply of [{msg:paidMessage},{code:'unknown',msg:paidMessage},{code:tru
     e=>e.code!=='RUNNINGHUB_PAID_BALANCE_REQUIRED',
     'A task ID, contradictory success or arbitrary prose is never an unaccepted billing proof');
 }
-const normalRequest=context.rhJson;
-context.rhJson=async()=>{throw new Error(paidMessage);};
+const normalRequest=context.submitProvider;
+context.submitProvider=async()=>{throw new Error(paidMessage);};
 await assert.rejects(context.createTask({...rifeArgs,apiKey:'fixture-transport'}),
   e=>e.code!=='RUNNINGHUB_PAID_BALANCE_REQUIRED','A thrown transport error is not a structured provider refusal');
-context.rhJson=normalRequest;
+context.submitProvider=normalRequest;
 
 // Neither a failed shared model transfer nor a definite balance rejection may
 // loop through accounts or leave the browser polling an uncertain acceptance.
@@ -324,10 +324,10 @@ for(const response of [null,{msg:paidMessage},{code:'unknown',msg:paidMessage},{
   assert.equal(attempts,1,'Unknown or contradictory acknowledgement cannot reach another account');
   assert.equal(saved.stage,'uncertain');assert.equal(registered.length,0);
 }
-context.rhJson=async()=>{throw Object.assign(new Error('ETIMEDOUT'),{code:'ETIMEDOUT'});};
+context.submitProvider=async()=>{throw Object.assign(new Error('ETIMEDOUT'),{code:'ETIMEDOUT'});};
 await runRifeReplies([],{accountCount:3});
 assert.equal(attempts,1);assert.equal(saved.stage,'uncertain','A transport timeout cannot reroute');
-context.rhJson=normalRequest;
+context.submitProvider=normalRequest;
 const originalAdd=worker.taskRegistry.add;
 worker.taskRegistry.add=()=>{throw Error('registry unavailable');};
 await runRifeReplies([accepted],{accountCount:3});

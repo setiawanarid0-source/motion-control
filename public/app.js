@@ -149,9 +149,9 @@ function sortedRunningHubAccounts(){
   });
 }
 function renderAccountSelect(){ const sel=$('#accountSelect'); const current=sel.value||'auto'; sel.innerHTML='<option value="auto">Automatic · akun terhubung</option>'+sortedRunningHubAccounts().map(a=>{
-  const reason=a.canGenerate===false?(a.status?.billingConverting?' (saldo sedang dikonversi)':' (status belum tersedia)'):'';
+  const reason=a.canGenerate===false?(a.status?.billingConverting?' (saldo sedang dikonversi)':' (belum siap)'):'';
   return `<option value="${a.id}" ${a.canGenerate===false?'disabled':''}>${escapeHtml(a.name)} · Access token${reason}</option>`;
-}).join(''); sel.value=[...sel.options].some(o=>o.value===current&&!o.disabled)?current:'auto'; }
+}).join(''); sel.value=[...sel.options].some(o=>o.value===current)?current:'auto'; }
 
 async function refreshAccounts(event){
   const manual=event?.type==='click';
@@ -171,12 +171,13 @@ async function refreshAccounts(event){
     state.accounts=data.accounts||[];
     state.poolRefresh=data.poolRefresh||state.poolRefresh;renderPoolRefresh();
     renderAccounts();
-    updatePoolSummary();
     renderAccountSelect();
+    updatePoolSummary();
     if(event?.type==='click'&&data.tokenRenewal){
-      const {renewed,failed}=data.tokenRenewal;
-      toast(failed?`${renewed} token diperbarui; ${failed} akun belum bisa diperbarui. Lihat keterangan pada akun.`:
-        `Token ${renewed} akun berhasil diperbarui. Saldo dan task sudah diperbarui.`,failed>0);
+      const {renewed,failed,accessOnly}=data.tokenRenewal;
+      if(failed)toast(`${renewed} token diperbarui. ${failed} akun belum bisa diperbarui. Lihat keterangan pada akun.`,true);
+      else if(renewed)toast(`Token ${renewed} akun berhasil diperbarui. Saldo dan task sudah diperbarui.`);
+      else if(accessOnly)toast('Saldo dan task sudah diperbarui. Access token masih aktif.');
     }
     if(data.autoRemovedCount>0)toast(`${data.autoRemovedCount} akun dikeluarkan dari pilihan generasi. Task lama tetap dipantau.`);
   }catch(e){
@@ -290,11 +291,15 @@ function updateEstimates(){
 function updateGenerate(){
   // RunningHub accepts independent paid tasks; only the current reference
   // upload/submission is exclusive. Accepted tasks continue in History.
-  const ready=Boolean((state.workflow==='rife60'||state.image)&&state.video&&state.accounts.some(a=>a.canGenerate===true)&&
+  const ready=Boolean((state.workflow==='rife60'||state.image)&&state.video&&hasReadyRunningHubAccount()&&
     !state.submission);
   $('#generateBtn').disabled=!ready;
   if(!state.submission)$('#generateBtn').querySelector('span:first-child').textContent=
     state.workflow==='rife60'?'Interpolasi 60 FPS':'Generate motion';
+}
+function hasReadyRunningHubAccount(){
+  const selected=$('#accountSelect')?.value||'auto';
+  return state.accounts.some(account=>account.canGenerate===true&&(selected==='auto'||account.id===selected));
 }
 function readAkatzRecipe(){return $('#akatzRecipeSelect')?.value==='turbo8'?'turbo8':'remake';}
 function workflowName(){
@@ -576,8 +581,8 @@ async function resumeSubmission(){
 }
 async function generate(){
   if((state.workflow!=='rife60'&&!state.image)||!state.video||state.submission)return;
-  if(!state.accounts.some(a=>a.canGenerate===true)){
-    toast('Tidak ada sesi akun RunningHub yang siap. Perbarui Account Pool atau hubungkan ulang token.',true);
+  if(!hasReadyRunningHubAccount()){
+    toast('Akun RunningHub belum siap. Periksa status akun di Pool.',true);
     return;
   }
   const rife=state.workflow==='rife60';
@@ -1263,6 +1268,7 @@ $$('.mode-card').forEach(b=>b.onclick=()=>{
 });
 initDropzone($('#imageDrop'),$('#referenceImage'),'image');initDropzone($('#videoDrop'),$('#videoReference'),'video');
 $('#generateBtn').onclick=generate;$('#refreshAccounts').onclick=refreshAccounts;
+$('#accountSelect').onchange=updateGenerate;
 $('#motionGalleryRefresh')?.addEventListener('click',()=>window.vantaMotionGallery.refresh()
   .catch(error=>toast('Status Motion History belum tersedia: '+error.message,true)));
 const historyFilters=$('#historyFilters');
@@ -1297,7 +1303,8 @@ $('#connectRhWebSession')?.addEventListener('click',async()=>{
   try{
     const result=await api('/api/runninghub/access-token',{method:'POST',body:JSON.stringify({session})});
     input.value='';session=null;
-    toast(result.updated?'Access token akun diperbarui.':'Akun RunningHub terhubung.');
+    if(result.account?.canGenerate)toast(result.updated?'Access token akun diperbarui.':'Akun RunningHub terhubung.');
+    else toast(result.account?.status?.error||'Akun tersimpan. Tekan Refresh untuk memeriksa statusnya.',true);
     await loadSession();
   }catch(error){toast(error.message,true);}
   finally{button.disabled=false;button.textContent='Hubungkan akun';}

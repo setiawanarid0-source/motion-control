@@ -19,7 +19,8 @@ export const RH_WEB_ORIGIN='https://www.runninghub.ai';
 export const isRunningHubWebKey=key=>/^rhweb:[a-f0-9]{64}$/.test(String(key||''));
 const taskId=value=>/^\d{10,25}$/.test(String(value||''));
 const recordList=data=>Array.isArray(data)?data:Array.isArray(data?.records)?data.records:[];
-const authFailure=response=>[401,412].includes(Number(response?.code));
+const authFailure=response=>[401,412].includes(Number(response?.code))||
+  Number(response?.code)===403&&response?.msg==='TOKEN_MISSION';
 const RENEW_BEFORE_MS=RH_RENEW_BEFORE_MS; // Same ten-minute window as the native web client.
 export const RH_AUTO_RENEW_INTERVAL_MS=RH_POOL_INTERVAL_MS;
 const reconnectCodes=RH_RECONNECT_CODES;
@@ -108,16 +109,12 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     const headers={Authorization:'Bearer '+(refresh?session.refresh:session.access),Accept:'application/json',client:'WEB',
       ...(form?data.getHeaders():{'Content-Type':'application/json'})};
     if(route==='/upload/image'){
+      // The signed media grant already authorizes uploads for this account.
+      // Older session exports may also provide the editor's identity header.
       headers['Rh-Comfy-Auth']=session.comfyAuth;
-      headers['Rh-Identify']=session.identify;
+      if(session.identify)headers['Rh-Identify']=session.identify;
     }
     const url=new URL(route,RH_WEB_ORIGIN);
-    if(route==='/upload/image'){
-      // The native editor includes its short-lived media auth in both places.
-      // No redirect or raw Axios error is exposed with this credentialed URL.
-      url.searchParams.set('Rh-Comfy-Auth',session.comfyAuth);
-      url.searchParams.set('Rh-Identify',session.identify);
-    }
     let response;
     try{response=await http.request({method:'POST',url:url.href,data,headers,
       timeout,maxRedirects:0,maxBodyLength:Infinity,maxContentLength:4*1024*1024,validateStatus:()=>true});}
@@ -188,6 +185,8 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
   async function post(key,route,data,{retryAuth=true,autoRenew=true,...options}={}){
     let session=get(key);
     let renewalError;
+    if(!session.refresh&&session.expiresAt&&session.expiresAt<=now())
+      throw error('Access token RunningHub kedaluwarsa. Hubungkan ulang akun.', 'RH_WEB_AUTH_EXPIRED',true);
     if(autoRenew&&session.refresh&&session.expiresAt&&session.expiresAt<=now()+RENEW_BEFORE_MS){
       try{session=await renew(key);}
       catch(error){
@@ -201,7 +200,7 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(retryAuth&&authFailure(result)&&!result.data?.taskId&&!result.taskId){
       if(renewalError)throw renewalError;
       const latest=get(key);
-      if(latest.access===session.access&&!autoRenew)return result;
+      if(latest.access===session.access&&(!autoRenew||!latest.refresh))return result;
       session=latest.access!==session.access?latest:await renew(key);
       result=await raw(session,route,data,options);
     }
@@ -244,10 +243,12 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
   }
   async function connect(input){
     let session=parseRunningHubSession(input);
-    if(session.expiresAt&&session.expiresAt<=now()+60000)session=await refresh(session);
+    if(session.refresh&&session.expiresAt&&session.expiresAt<=now()+60000)session=await refresh(session);
+    if(!session.refresh&&session.expiresAt&&session.expiresAt<=now())
+      throw error('Access token RunningHub kedaluwarsa. Salin token terbaru dari RunningHub.', 'RH_WEB_AUTH_EXPIRED',true);
     const user=String(claim(session.access)?.sub||'');
     let result=await raw(session,'/uc/getUserInfo',user?{userId:user}:{});
-    if(authFailure(result)){session=await refresh(session);result=await raw(session,'/uc/getUserInfo',{});}
+    if(authFailure(result)&&session.refresh){session=await refresh(session);result=await raw(session,'/uc/getUserInfo',{});}
     const profile=requireSuccess(result,session),id=String(profile.id||profile.userId||'');
     if(!/^[A-Za-z0-9_-]{4,128}$/.test(id))throw error('Identitas akun web belum terverifikasi.','RH_WEB_PROTOCOL_ERROR',true);
     if(user&&id!==user)throw error('Identitas token berbeda dari akun RunningHub. Hubungkan ulang akun yang benar.','RH_WEB_IDENTITY_MISMATCH',true);
@@ -268,8 +269,9 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
   }
   async function readAccountStatus(key,{renewTokens=false,automatic=false,claimDailyCredit=false}={}){
     const stored=get(key);
+    renewTokens=renewTokens&&Boolean(stored.refresh);
     let renewalError;
-    if(automatic)renewalError=automaticRenewalError(stored);
+    if(automatic&&stored.refresh)renewalError=automaticRenewalError(stored);
     const last=new Date(Math.max(Date.parse(stored.lastRenewedAt||'')||0,Date.parse(stored.connectedAt||'')||0)).toISOString();
     if(automatic&&!renewalError&&stored.refresh&&now()-Date.parse(last||'')>=RH_AUTO_RENEW_INTERVAL_MS)renewTokens=true;
     if(renewTokens){try{await renew(key,{source:automatic?'automatic':'manual'});}catch(error){renewalError=error;}}
@@ -290,12 +292,13 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     // A welfare grant and its spendable ledger can become visible separately.
     // Reconcile a missing ledger once, without issuing another claim or task.
     const funds=await balances(profile,()=>readStatus('/uc/point/summary',{}),{retryIncomplete:true});
+    const credential=get(key);
     return {...funds,currentTaskCounts:total,dailyCredit:daily.receipt,
-      sessionRenewal:{state:renewalError?'failed':renewTokens?'renewed':'automatic',
+      sessionRenewal:{state:renewalError?'failed':renewTokens?'renewed':credential.refresh?'automatic':'access_only',
         code:renewalError?.code||null,providerCode:renewalError?.providerCode??null,
-        refreshedAt:get(key).lastRenewedAt||(get(key).lastRenewal?.outcome==='renewed'?get(key).lastRenewal.at:null),
-        refreshAvailable:!!get(key).refresh},
-      expiresAt:get(key).expiresAt?new Date(get(key).expiresAt).toISOString():null};
+        refreshedAt:credential.lastRenewedAt||(credential.lastRenewal?.outcome==='renewed'?credential.lastRenewal.at:null),
+        refreshAvailable:!!credential.refresh},
+      expiresAt:credential.expiresAt?new Date(credential.expiresAt).toISOString():null};
   }
   async function status(key,options={}){
     let result,failure;
@@ -325,7 +328,7 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     return result;
   }
   async function upload(key,file){
-    let session=get(key);
+    const session=get(key);
     async function authorize(){
       if(!comfyRefreshing.has(key))comfyRefreshing.set(key,(async()=>{
         const auth=requireSuccess(await post(key,'/api/instance/access/auth',{}),get(key));
@@ -334,8 +337,7 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
       })().finally(()=>comfyRefreshing.delete(key)));
       return comfyRefreshing.get(key);
     }
-    if(!session.comfyAuth)session=await authorize();
-    if(!session.identify)throw error('Data unggah akun belum lengkap. Gunakan kode pengambil token di Pool dan tempel JSON dari popup RunningHub.','RH_WEB_UPLOAD_AUTH',true);
+    if(!session.comfyAuth)await authorize();
     async function send(){
       const form=new FormData(),stream=fs.createReadStream(file.path);
       form.append('image',stream,{filename:file.originalname,contentType:file.mimetype,knownLength:file.size});form.append('type','input');
@@ -579,13 +581,18 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     const session=get(key),accessClaims=claim(session.access),refreshClaims=claim(session.refresh);
     const expiry=value=>Number.isFinite(Number(value))?new Date(Number(value)*1000).toISOString():null;
     const lastRenewedAt=session.lastRenewedAt||(session.lastRenewal?.outcome==='renewed'?session.lastRenewal.at:null);
+    const expired=session.expiresAt&&session.expiresAt<=now();
+    const rejected=session.poolSnapshot?.status?.errorCode==='RH_WEB_AUTH_EXPIRED';
+    const reconnectRequired=session.refresh
+      ?session.lastRenewal?.outcome==='failed'&&reconnectCodes.has(session.lastRenewal.code)
+      :Boolean(expired||rejected);
     return {accessExpiresAt:expiry(accessClaims.exp),refreshAvailable:!!session.refresh,
       refreshExpiresAt:expiry(refreshClaims.exp),refreshIdentityMatches:refreshClaims.sub&&accessClaims.sub?
         String(refreshClaims.sub)===String(accessClaims.sub):null,lastRenewal:session.lastRenewal||null,
       lastRenewedAt,lastAutomaticRenewedAt:session.lastAutomaticRenewedAt||null,
       lastCheckedAt:session.poolSnapshot?.checkedAt||null,
       lastAutomaticCheckAt:session.poolSnapshot?.lastAutomaticCheckAt||null,
-      reconnectRequired:!session.refresh||session.lastRenewal?.outcome==='failed'&&reconnectCodes.has(session.lastRenewal.code),
+      reconnectRequired,
       nextAutomaticCheckAt:new Date(nextRunningHubMaintenance(session,now())).toISOString(),dailyCredit:dailyCredits.snapshot(key)};
   }
   return {connect,status,cachedStatus,upload,request,submit,prepare:workspace,inspectTask,sessionAudit,file};

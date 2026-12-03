@@ -267,7 +267,7 @@
               <label class="field-label" for="rhWebSessionInput">ACCESS TOKEN / JSON RUNNINGHUB</label>
               <textarea id="rhWebSessionInput" class="text-input rh-session-input" rows="4" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Tempel access token atau JSON dari popup RunningHub"></textarea>
               <button id="connectRhWebSession" class="generate-btn compact" type="button">Hubungkan akun</button>
-              <p class="form-note">Token disimpan terenkripsi. Access token diperbarui otomatis memakai refresh token. Tombol Refresh memperbarui token, saldo, dan task. Jika sesi ditolak RunningHub, hubungkan ulang akun.</p>
+              <p class="form-note">Access token bisa langsung dipakai untuk Generate. Tombol Refresh memeriksa saldo dan task. Gunakan JSON sesi lengkap jika ingin memperbarui token secara otomatis.</p>
             </div>
           </div>
           <div class="account-list" id="accountList"></div>
@@ -367,7 +367,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/app.js?v=20261202-rife-upload" defer></script>
+  <script src="/app.js?v=20261203-runninghub-token" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26" defer></script>
   <script src="/history-gallery.js?v=20261113-akatz-turbo8" defer></script>
 </body>

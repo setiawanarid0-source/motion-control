@@ -509,7 +509,7 @@ async function uploadToRunningHub(apiKey, file) {
   return runningHubWeb.upload(apiKey,file);
 }
 
-async function createTask({ apiKey, workflowId, workflowKey, mode, imageFile, videoFile, sourceFps, rifeSource, h3Source, onBeforeSubmit, onModelPreparation }) {
+async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sourceFps, rifeSource, h3Source, onBeforeSubmit, onModelPreparation }) {
   const h3=['minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3'].includes(workflowKey);
   const isAkatz=workflowKey==='minimaxH3Akatz'||workflowKey==='minimaxH3AkatzV3';
   const isRemake=workflowKey==='minimaxH3Akatz'&&h3Source?.akatzRecipe==='remake';
@@ -555,8 +555,6 @@ async function createTask({ apiKey, workflowId, workflowKey, mode, imageFile, vi
   if(INTEGRATED_RIFE_WORKFLOWS.has(workflowKey))selectedGraph=withIntegratedRife60(selectedGraph);
   selectedGraph=withOriginalVideoArchive(selectedGraph);
   const payload = {
-    apiKey,
-    workflowId,
     // Akatz preserves each planned seed through a STRING expression override
     // and an INT graph link; direct noise_seed overrides became strings.
     // The other existing H3 profiles retain their current submission contract.
@@ -570,9 +568,6 @@ async function createTask({ apiKey, workflowId, workflowKey, mode, imageFile, vi
       ...(workflowKey==='rife60' ? [] : [{ nodeId: '331', fieldName: 'seed', fieldValue: 50 }]),
     ],
     workflow: JSON.stringify(selectedGraph),
-    addMetadata: true,
-    // H3 and RIFE do not reserve a paid retained instance after completion.
-    ...(['rife60','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3'].includes(workflowKey)?{}:{retainSeconds:259200}),
   };
   // Match the RunningHub instance selected by the user; keep queued legacy Lite unchanged.
   const instanceType=runningHubInstanceType(mode);
@@ -581,12 +576,7 @@ async function createTask({ apiKey, workflowId, workflowKey, mode, imageFile, vi
   // Mark a potentially paid submission only after native validation + Save.
   let submittedAt;
   const beforeSubmit=()=>{submittedAt=new Date().toISOString();onBeforeSubmit?.();};
-  let data;
-  if(isRunningHubWebKey(apiKey))data=await runningHubWeb.submit(apiKey,payload,{onBeforeSubmit:beforeSubmit});
-  else{
-    beforeSubmit();
-    data=await rhJson('/task/openapi/create', apiKey, payload, 60000);
-  }
+  const data=await runningHubWeb.submit(apiKey,payload,{onBeforeSubmit:beforeSubmit});
   if (!data || Number(data.code) !== 0 || !data.data?.taskId) {
     // A known structured billing refusal is not a lost acknowledgement.
     // Any task ID or an explicit success code keeps the response ambiguous.
@@ -773,9 +763,11 @@ async function connectRunningHubAccount(req,res){
     try{if(new URL(origin).host!==req.get('host'))throw Error();}
     catch{return res.status(403).json({error:'Permintaan token harus berasal dari Vanta.'});}
   }
+  const deviceId=getDeviceId(req);
+  if(!deviceId)return res.status(400).json({error:'Sesi perangkat tidak tersedia. Muat ulang Vanta.'});
   try{
     const connected=await runningHubWeb.connect(req.body?.session??req.body?.accessToken);
-    const {deviceId,accounts}=getPersistentAccounts(req);
+    const accounts=loadGlobalAccounts();
     let account=accounts.find(a=>a.key===connected.key);
     const updated=Boolean(account);
     if(!account){
@@ -786,7 +778,7 @@ async function connectRunningHubAccount(req,res){
     }
     delete account.lowBalanceImportAt; // Web funding is not limited to old RH coins.
     saveVaultAccounts(deviceId,accounts);
-    const status=await accountStatus(connected.key).catch(()=>connected.status);
+    const status=await accountStatus(connected.key).catch(error=>error.poolStatus||null);
     schedulePoolMaintenance();
     res.json({account:publicAccount(account,status),updated});
   }catch(error){res.status(400).json({error:error.message||'Access token RunningHub belum dapat diverifikasi.'});}
@@ -869,7 +861,8 @@ async function refreshPool(req,{renewTokens=false,automatic=false}={}){
   const remaining=loadGlobalAccounts();
   const renewed=checked.filter(x=>x.status.sessionRenewal?.state==='renewed').length;
   const failed=checked.filter(x=>x.status.sessionRenewal?.state==='failed').length;
-  return {tokenRenewal:renewTokens?{requested:checked.length,renewed,failed}:null,accounts:remaining.map(a=>{
+  const accessOnly=checked.filter(x=>x.status.sessionRenewal?.state==='access_only').length;
+  return {tokenRenewal:renewTokens?{requested:checked.length,renewed,failed,...(accessOnly?{accessOnly}:{})}:null,accounts:remaining.map(a=>{
     const status=checked.find(x=>x.account.id===a.id)?.status||null;
     return publicAccount(a,status);
   }),poolRefresh:poolSnapshot(remaining).poolRefresh,autoRemovedCount,minimumCredits:MIN_POOL_CREDITS};
@@ -992,9 +985,6 @@ async function handleGeneration(req,res){
         req.progress?.('uploading_inputs');
         const task = await createTask({
           apiKey: account.key,
-          // RH custom workflow JSON overrides workflowId; use the already-owner-accessible
-          // workflow ID, not a public post owned by another RunningHub user.
-          workflowId: LOCKED_WORKFLOW_ID,
           workflowKey,
           mode,
           imageFile,
