@@ -50,6 +50,8 @@ assert.equal(context.historyElapsed({status:'uploading',startedAt:new Date(start
 assert.equal(context.historyElapsed({status:'running',startedAt:new Date(start).toISOString()}),4032000,
   'Running task duration must come from submittedAt');
 assert.equal(context.historyElapsed({status:'processing',startedAt:new Date(start).toISOString()}),4032000);
+assert.equal(context.historyElapsed({status:'waiting_output',providerRuntimeSeconds:1067,
+  startedAt:new Date(start).toISOString()}),1067000,'Settlement wait must not extend the recorded render duration');
 assert.equal(context.historyElapsed({status:'check_error',startedAt:new Date(start).toISOString()}),4032000,
   'Clock must stay readable during provider status retry');
 assert.equal(context.historyElapsed({status:'success',startedAt:new Date(start).toISOString(),
@@ -69,6 +71,9 @@ state.task.currentState='check_error';context.tick();
 assert.equal(estimate.textContent,'Sejak dikirim · 01:07:12','Clock should not overwrite error message');
 state.task=null;context.tick();
 assert.equal(estimate.textContent,'Sejak dikirim · 01:07:12','Clock stops when there is no active task');
+state.task={submittedAt:new Date(start).toISOString(),currentState:'waiting_output',providerRuntimeSeconds:1067};
+context.tick();
+assert.equal(estimate.textContent,'Durasi render · 00:17:47');
 
 assert.ok(render.includes('const elapsed=historyElapsed(x);')&&render.includes('class="history-duration"'),
   'History status card must display time');

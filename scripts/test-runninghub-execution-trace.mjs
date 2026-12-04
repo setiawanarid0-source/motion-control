@@ -82,18 +82,25 @@ const source=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
 const statusSource=source.slice(source.indexOf('async function runningHubTaskState('),source.indexOf('let monitorBusy=false;'));
 const received=[];
 const stored={...task,key:'private-task-key',accountId:'private-account-id',status:'running'};
+let providerReply={code:804,data:{netWssUrl:url}};
 let lookups=0;
 const registry={get(id){lookups++;assert.equal(id,task.taskId);return stored;}};
 const observer={observe(item,progress){received.push({item,progress});return true;}};
 const observe=(taskId,url)=>observeRegisteredH3Progress({taskId,url,registry,monitor:observer});
 const state=vm.runInNewContext(statusSource+';runningHubTaskState',{
-  rhJson:async()=>({code:804,data:{netWssUrl:url}}),observeH3Progress:observe,rifeProgressMessage,
+  rhJson:async()=>providerReply,observeH3Progress:observe,rifeProgressMessage,
   taskRegistry:{get(){return stored;}}
 });
 assert.equal((await state(task.taskId,{key:'private-task-key'},'private-account-id')).state,'running');
 assert.equal(received.length,1);
 assert.deepEqual(received[0].item,task);
 assert.ok(!JSON.stringify(received[0].item).includes('private'));
+providerReply={code:0,data:[],resultStatus:'PENDING_SETTLEMENT',taskCostTime:1067,msg:'Settlement pending'};
+const pending=await state(task.taskId,{key:'private-task-key'},'private-account-id');
+assert.equal(pending.state,'waiting_output');
+assert.equal(pending.providerStatus,'PENDING_SETTLEMENT');
+assert.equal(pending.providerRuntimeSeconds,1067);
+assert.equal(pending.outputs,undefined);
 // Accepted-create observation is within the post-registration, protected path.
 const accepted=source.slice(source.indexOf('let trackingRegistered=false;'),source.indexOf('let referencesStored=false;'));
 assert.ok(accepted.indexOf('trackingRegistered=true;')<accepted.indexOf('observeH3Progress(task.taskId,task.netWssUrl)'));

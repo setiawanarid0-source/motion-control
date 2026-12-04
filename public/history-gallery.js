@@ -159,7 +159,11 @@
       detailLine(p==='image'?'Jenis':'Mode',p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard'))
     ];
     if(p==='image'&&t.creditsConsumed!=null)details.push(detailLine('Terpakai',String(t.creditsConsumed)+' kredit'));
-    if(p==='motion'){details.push(detailLine('Durasi',timeText(t)||'—'));details.push(detailLine('Video',t.video||'—'));}
+    if(p==='motion'){
+      const renderTime=t.status==='waiting_output'&&Number.isFinite(t.providerRuntimeSeconds)&&t.providerRuntimeSeconds>=0;
+      details.push(detailLine(renderTime?'Durasi render':'Durasi',timeText(t)||'—'));
+      details.push(detailLine('Video',t.video||'—'));
+    }
     if(p==='motion'&&/^RIFE ·/.test(String(t.workflow))){
       const source=t.inputDiagnostics;
       if(source?.width&&source?.height)details.push(detailLine('Resolusi',source.width+' × '+source.height));
@@ -248,7 +252,7 @@
     if(kind==='edit'){close();adapter?.reuse?.(item);return;}
     if(kind==='references'){close();adapter?.showReferences?.(item);return;}
     if(kind==='retry'){close();adapter?.retry?.(item);return;}
-    if(kind==='refresh'){button.disabled=true;try{await adapter?.refresh?.();}finally{button.disabled=false;}return;}
+    if(kind==='refresh'){button.disabled=true;try{await adapter?.refresh?.(item);}finally{button.disabled=false;}return;}
     if(kind==='recover'){
       button.disabled=true;
       try{await adapter?.recover?.(item);drawModal();}
