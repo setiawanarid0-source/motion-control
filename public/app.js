@@ -27,10 +27,16 @@ function fmtElapsed(ms){
 }
 function renderLiveTaskDuration(){
   if(!state.task||!['running','processing','waiting_output','finalizing'].includes(state.task.currentState))return;
+  const el=$('#taskEstimate');
+  if(!el)return;
+  if(state.task.currentState==='waiting_output'){
+    if(Number.isFinite(state.task.providerRuntimeSeconds)&&state.task.providerRuntimeSeconds>=0)
+      el.textContent='Durasi render · '+fmtElapsed(state.task.providerRuntimeSeconds*1000);
+    return;
+  }
   const started=Date.parse(state.task.submittedAt||'');
   if(!Number.isFinite(started))return;
-  const el=$('#taskEstimate');
-  if(el)el.textContent='Sejak dikirim · '+fmtElapsed(Date.now()-started);
+  el.textContent='Sejak dikirim · '+fmtElapsed(Date.now()-started);
 }
 function machineLabel(mode){return mode==='plus'?'Plus':mode==='lite'?'Lite':'Standard';}
 function fileSize(n){ if(!n)return '0 B'; const u=['B','KB','MB','GB']; let i=0,v=n; while(v>=1024&&i<u.length-1){v/=1024;i++} return `${v.toFixed(i?1:0)} ${u[i]}`; }
@@ -674,19 +680,20 @@ async function pollTask(){
     if(data.state==='queued'||data.state==='running'||data.state==='finalizing'||data.state==='waiting_output'){
       const labels={queued:'Antrean RunningHub',running:'Diproses RunningHub',
         finalizing:'Menyiapkan video final',waiting_output:'Menunggu hasil RunningHub'};
-      $('#taskStatus').textContent=labels[data.state];
+      $('#taskStatus').textContent=data.providerStatus==='PENDING_SETTLEMENT'?'Menunggu penyelesaian tagihan':labels[data.state];
       state.task.currentState=data.state;
+      state.task.providerRuntimeSeconds=data.providerRuntimeSeconds??null;
       $('#taskEstimate').textContent=data.message||'Status diperbarui dari RunningHub';
       renderLiveTaskDuration();
       updateHistory(state.task.taskId,{status:data.state,error:null,statusDetail:data.message||null,
-        providerCode:data.rawCode??null});
+        providerCode:data.rawCode??null,providerRuntimeSeconds:data.providerRuntimeSeconds??null});
     }
     if(data.state==='check_error'){
       state.task.currentState='check_error';
       $('#taskStatus').textContent='Menghubungkan kembali…';
-      $('#taskEstimate').textContent='Status terbaru belum tersedia';
+      $('#taskEstimate').textContent=data.message||'Status terbaru belum tersedia';
       updateHistory(state.task.taskId,{status:'check_error',
-        error:'Pemantauan dilanjutkan otomatis saat RunningHub merespons.',runtimeMs:null});
+        error:data.message||'Pemantauan dilanjutkan otomatis saat RunningHub merespons.',runtimeMs:null});
     }
     if(data.state==='failed') finishFailed(data.message||'Task gagal.',data.failure||null);
     if(data.state==='success'){
@@ -842,6 +849,8 @@ function isActiveHistoryStatus(status){return ['uploading','queued','running','p
 function historyElapsed(item){
   const start=Date.parse(item.startedAt||'');
   const status=String(item.status||'').toLowerCase();
+  if(status==='waiting_output'&&Number.isFinite(item.providerRuntimeSeconds)&&item.providerRuntimeSeconds>=0)
+    return item.providerRuntimeSeconds*1000;
   if(['success','failed'].includes(status)&&Number.isFinite(start)){
     const finished=Date.parse(item.finishedAt||'');
     // Server synchronization supplies the terminal timestamps. A suspended
@@ -932,7 +941,10 @@ function renderHistory(){
     const statusClass=historyStatusClass(x.status);
     const statusLabel=historyStatusLabel(x.status);
     const elapsed=historyElapsed(x);
-    const duration=elapsed===null?'':`<small class="history-duration" title="Dihitung sejak task diterima RunningHub">${['success','failed'].includes(String(x.status||'').toLowerCase())?'Total waktu':'Sejak dikirim'} · ${fmtElapsed(elapsed)}</small>`;
+    const renderTime=x.status==='waiting_output'&&Number.isFinite(x.providerRuntimeSeconds)&&x.providerRuntimeSeconds>=0;
+    const durationLabel=renderTime?'Durasi render':(['success','failed'].includes(String(x.status||'').toLowerCase())?'Total waktu':'Sejak dikirim');
+    const durationTitle=renderTime?'Durasi render yang dilaporkan RunningHub':'Dihitung sejak task diterima RunningHub';
+    const duration=elapsed===null?'':`<small class="history-duration" title="${durationTitle}">${durationLabel} · ${fmtElapsed(elapsed)}</small>`;
     const error=x.error?`<small class="history-error" title="${escapeHtml(x.error)}">${escapeHtml(x.error)}</small>`:'';
     const diagnosis=x.diagnosis?`<small class="history-diagnosis">${escapeHtml(x.diagnosis)}</small>`:'';
     // Keep cameraQA on the task for audit, but never show raw internal classifications in History.
@@ -971,43 +983,50 @@ function renderHistory(){
   }).join('');
   window.vantaGallery?.renderMotion(items);
 }
+const historyStatusChecks=new Map();
+function refreshHistoryTask(item){
+  const id=String(item.taskId);
+  const pending=historyStatusChecks.get(id);
+  if(pending)return pending;
+  const accountId=resolveHistoryAccountId(item);
+  const accountMissing='Akun pemilik task belum ditemukan. Gunakan Pulihkan akun task di detail History.';
+  if(!accountId){
+    updateHistory(item.taskId,{status:'unavailable',error:accountMissing,runtimeMs:null});
+    return;
+  }
+  const check=api('/api/tasks/'+encodeURIComponent(id),{method:'POST',body:JSON.stringify({accountId})}).then(data=>{
+    if(['queued','running','finalizing','waiting_output'].includes(data.state)){
+      updateHistory(item.taskId,{accountId,status:data.state,error:null,statusDetail:data.message||null,
+        providerCode:data.rawCode??null,providerRuntimeSeconds:data.providerRuntimeSeconds??null});
+    }else if(data.state==='check_error'){
+      updateHistory(item.taskId,{status:'check_error',
+        error:data.message||'Memeriksa kembali status RunningHub secara otomatis.',runtimeMs:null});
+    }else if(data.state==='failed'){
+      updateHistory(item.taskId,{accountId,status:'failed',finishedAt:new Date().toISOString(),runtimeMs:historyElapsed(item),error:data.message||'Task gagal.',...(data.failure?{diagnosis:formatTaskDiagnosis(data.failure,data.message),diagnosisChecked:true}:{})});
+    }else if(data.state==='success'){
+      const outputs=selectTaskOutputs(data.outputs,item.outputKind,item.taskId,accountId);
+      if(!outputs.videoUrl)throw new Error('Output video tidak tersedia pada respons RunningHub.');
+      updateHistory(item.taskId,{accountId,status:'success',finishedAt:new Date().toISOString(),runtimeMs:historyElapsed(item),resultUrl:outputs.videoUrl,referenceMaskUrl:outputs.referenceMaskUrl,cameraQA:data.cameraQA||null,
+        deliveryNote:data.deliveryNote||null,statusDetail:null,error:null,providerRuntimeSeconds:data.providerRuntimeSeconds??null});
+    }
+  }).catch(error=>{
+    console.warn('history poll',item.taskId,error.message);
+    if(error.status===409)updateHistory(item.taskId,{status:'unavailable',error:accountMissing,runtimeMs:null});
+    else updateHistory(item.taskId,{status:'check_error',error:'Koneksi sementara terputus. Pemantauan akan diulang.',runtimeMs:null});
+  }).finally(()=>historyStatusChecks.delete(id));
+  historyStatusChecks.set(id,check);
+  return check;
+}
 async function pollHistoryTasks(){
   if(state.historyPollBusy)return;
   state.historyPollBusy=true;
   try{
-    // Server registry independently monitors registered jobs. Avoid hammering removed/legacy accounts.
+    // The server monitors registered tasks. Poll legacy browser history in small batches.
     const legacy=history().filter(item=>isActiveHistoryStatus(item.status)&&String(item.status).toLowerCase()!=='unavailable'&&item.taskId&&!state.registeredTaskIds.has(String(item.taskId)));
     const active=legacy.slice(0,2);
     for(const item of active){
       if(state.task&&String(state.task.taskId)===String(item.taskId))continue;
-      const accountId=resolveHistoryAccountId(item);
-      if(!accountId){updateHistory(item.taskId,{status:'unavailable',error:'Akun pemilik task belum ditemukan. Gunakan Pulihkan akun task di detail History.',runtimeMs:null});continue;}
-      try{
-        const data=await api(`/api/tasks/${item.taskId}`,{method:'POST',body:JSON.stringify({accountId})});
-        if(['queued','running','finalizing','waiting_output'].includes(data.state)){
-          updateHistory(item.taskId,{accountId,status:data.state,error:null,
-            statusDetail:data.message||null,providerCode:data.rawCode??null});
-        }else if(data.state==='check_error'){
-          updateHistory(item.taskId,{accountId,status:'check_error',
-            error:'Memeriksa kembali status RunningHub secara otomatis.',runtimeMs:null});
-        }else if(data.state==='failed'){
-          updateHistory(item.taskId,{accountId,status:'failed',finishedAt:new Date().toISOString(),runtimeMs:historyElapsed(item),error:data.message||'Task gagal.',...(data.failure?{diagnosis:formatTaskDiagnosis(data.failure,data.message),diagnosisChecked:true}:{})});
-        }else if(data.state==='success'){
-          const outputs=selectTaskOutputs(data.outputs,item.outputKind,item.taskId,accountId);
-          if(!outputs.videoUrl)throw new Error('Output video tidak tersedia pada respons RunningHub.');
-          updateHistory(item.taskId,{accountId,status:'success',finishedAt:new Date().toISOString(),runtimeMs:historyElapsed(item),resultUrl:outputs.videoUrl,referenceMaskUrl:outputs.referenceMaskUrl,cameraQA:data.cameraQA||null,
-            deliveryNote:data.deliveryNote||null,statusDetail:null,error:null});
-        }
-      }catch(e){
-        console.warn('history poll',item.taskId,e.message);
-        if(e.status===409){
-          updateHistory(item.taskId,{status:'unavailable',
-            error:'Akun pemilik task belum ditemukan. Gunakan Pulihkan akun task di detail History.',runtimeMs:null});
-        }else{
-          updateHistory(item.taskId,{status:'check_error',
-            error:'Koneksi sementara terputus. Pemantauan akan diulang.',runtimeMs:null});
-        }
-      }
+      await refreshHistoryTask(item);
     }
   }finally{
     state.historyPollBusy=false;
@@ -1159,9 +1178,13 @@ window.vantaMotionGallery={
       encodeURIComponent(accountId)+'&deviceId='+encodeURIComponent(getDeviceId()):item.resultUrl;
     if(preview)openHistoryPreview(preview,item.taskId,download);
   },
-  async refresh(){
+  async refresh(item){
     await syncServerHistory();
-    await pollHistoryTasks();
+    const selected=history().find(entry=>String(entry.taskId)===String(item?.taskId));
+    if(selected&&isActiveHistoryStatus(selected.status)){
+      if(state.task&&String(state.task.taskId)===String(selected.taskId))await pollTask();
+      else await refreshHistoryTask(selected);
+    }
     renderHistory();
   },
   async recover(item){

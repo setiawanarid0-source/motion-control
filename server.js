@@ -239,6 +239,10 @@ function writeTaskState(taskId,result){
     statusDetail:typeof result.message==='string'?result.message.slice(0,240):null,
     providerCode:Number.isFinite(result.rawCode)?result.rawCode:null,
     deliveryNote:result.deliveryNote||null};
+  const seconds=result.providerRuntimeSeconds;
+  if((result.state==='success'||result.state==='waiting_output')&&Number.isFinite(seconds)&&seconds>=0){
+    patch.providerRuntimeSeconds=seconds;patch.providerTimingCheckedAt=now;
+  }
   if(result.state==='success'){
     const outputs=Array.isArray(result.outputs)?result.outputs:[];
     const video=selectFinalVideoOutput(outputs);
@@ -252,10 +256,6 @@ function writeTaskState(taskId,result){
     patch.referenceMaskUrl=mask?.fileUrl||null;
     patch.cameraQA=result.cameraQA||null;
     patch.finishedAt=previous?.finishedAt||now;
-    const seconds=result.providerRuntimeSeconds;
-    if(typeof seconds==='number'&&Number.isFinite(seconds)&&seconds>=0){
-      patch.providerRuntimeSeconds=seconds;patch.providerTimingCheckedAt=now;
-    }
     patch.error=null;
   }else if(result.state==='failed'){
     patch.finishedAt=previous?.finishedAt||now;
@@ -317,13 +317,22 @@ async function runningHubTaskState(taskId,account,accountId){
   if(code===804)return {state:'running',rawCode:code,providerStatus:'RUNNING',
     message:rifeProgressMessage(taskRegistry.get(taskId))||'Sedang diproses di RunningHub'};
   if(code===0)return {state:'waiting_output',rawCode:code,
-    message:'Menunggu hasil dari RunningHub'};
+    message:data?.msg||'Menunggu hasil dari RunningHub',
+    ...(data?.resultStatus==='PENDING_SETTLEMENT'?
+      {providerStatus:data.resultStatus,providerRuntimeSeconds:data.taskCostTime}:{})};
   const failure=extractTaskFailure(data);
   if(code===805||failure)return {state:'failed',rawCode:code,providerStatus:'FAILED',
     message:'RunningHub menyatakan task gagal.',failure};
   // Unrecognized status is not proof of RunningHub still generating or of failure.
   return {state:'check_error',rawCode:Number.isFinite(code)?code:null,
     message:'Status RunningHub belum tersedia. Pemeriksaan akan diulang.'};
+}
+function recordTaskStatusError(taskId,error){
+  const message=error?.code==='RH_WEB_AUTH_EXPIRED'?
+    'Sesi akun RunningHub berakhir. Hubungkan ulang akun pemilik task di RunningHub Pool.':
+    'Koneksi RunningHub belum tersedia. Pemeriksaan akan diulang.';
+  taskRegistry.update(taskId,{status:'check_error',lastCheckedAt:new Date().toISOString(),error:message});
+  return {state:'check_error',message};
 }
 let monitorBusy=false;
 async function monitorRegisteredTasks(){
@@ -339,8 +348,7 @@ async function monitorRegisteredTasks(){
         const data=await runningHubTaskState(item.taskId,item,item.accountId);
         writeTaskState(item.taskId,data);
       }catch(err){
-        taskRegistry.update(item.taskId,{status:'check_error',lastCheckedAt:new Date().toISOString(),
-          error:'Koneksi RunningHub belum tersedia. Pemeriksaan akan diulang.'});
+        recordTaskStatusError(item.taskId,err);
       }
     }));
     await auditRifeTasks({tasks:taskRegistry.publicList().map(task=>({...task,
@@ -1334,10 +1342,7 @@ app.post('/api/tasks/:taskId',async(req,res)=>{
     if(taskRegistry.get(taskId))writeTaskState(taskId,data);
     res.json(data);
   }catch(error){
-    if(taskRegistry.get(taskId))
-      taskRegistry.update(taskId,{status:'check_error',lastCheckedAt:new Date().toISOString(),
-        error:'Koneksi RunningHub belum tersedia. Pemeriksaan akan diulang.'});
-    res.json({state:'check_error',message:'Menghubungkan kembali ke RunningHub. Pemantauan akan dilanjutkan otomatis.'});
+    res.json(recordTaskStatusError(taskId,error));
   }
 });
 

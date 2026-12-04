@@ -534,15 +534,22 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     const result={taskId:String(id),found:Boolean(record),lookups,
       taskMetrics:safeTaskMetrics(record),
       taskStatus:typeof record?.taskStatus==='string'&&/^[A-Z_]{1,30}$/.test(record.taskStatus)?record.taskStatus:null};
-    if(record?.taskStatus==='SUCCESS')result.outputs=(await outputs(key,id)).data||[];
+    if(record?.taskStatus==='SUCCESS'){
+      const output=await outputs(key,id,record);
+      result.outputs=output.data||[];
+      if(output.resultStatus==='PENDING_SETTLEMENT'){
+        result.resultStatus=output.resultStatus;
+        if(output.taskCostTime!==null)result.taskMetrics.taskCostTime=output.taskCostTime;
+      }
+    }
     if(record&&['FAILED','ERROR','CANCELED','CANCELLED'].includes(record.taskStatus)){
       const failed=await post(key,'/task/failedReason',{taskId:String(id)});
       result.failure=extractTaskFailure({data:{failedReason:failed?.data||record.errorMessage||record.errorType}});
     }
     return result;
   }
-  async function outputs(key,id){
-    const task=await detail(key,id);
+  async function outputs(key,id,record){
+    const task=record??await detail(key,id);
     if(!task)return {code:802,msg:'Task tidak ditemukan pada akun access token ini.'};
     if(['QUEUED','PENDING'].includes(task.taskStatus))return {code:813,msg:'QUEUED'};
     if(['FAILED','ERROR','CANCELED','CANCELLED'].includes(task.taskStatus)){
@@ -551,19 +558,26 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     }
     if(task.taskStatus!=='SUCCESS')return {code:804,msg:'RUNNING',
       ...(typeof task.netWssUrl==='string'&&task.netWssUrl.length<=4096?{data:{netWssUrl:task.netWssUrl}}:{})};
+    const executionSeconds=nativeTaskExecutionSeconds(task);
     let fromId='';
     for(let page=0;page<10;page++){
       const data=requireSuccess(await post(key,'/api/output/v2/history',{size:20,current:1,
         taskType:['WORKFLOW','WEBAPP','API','CORPAPI','ExclAPI'],fromId}),get(key));
-      const rows=recordList(data),matches=rows.filter(x=>String(x.taskId)===String(id)&&x.fileUrl);
-      if(matches.length)return {code:0,msg:'SUCCESS',data:matches.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
-        nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:nativeTaskExecutionSeconds(task)}))};
+      const rows=recordList(data),matches=rows.filter(x=>String(x.taskId)===String(id));
+      if(matches.some(x=>x.resultStatus==='PENDING_SETTLEMENT')){
+        const seconds=executionSeconds??matches.map(nativeTaskExecutionSeconds).find(value=>value!==null)??null;
+        return {code:0,resultStatus:'PENDING_SETTLEMENT',taskCostTime:seconds,
+          msg:'Render selesai. RunningHub menunggu penyelesaian tagihan sebelum melepas file.',data:[]};
+      }
+      const ready=matches.filter(x=>x.fileUrl);
+      if(ready.length)return {code:0,msg:'SUCCESS',data:ready.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
+        nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)}))};
       const next=rows.at(-1)?.taskId;
       if(!rows.length||!next||String(next)===fromId)break;
       fromId=String(next);
     }
-    // Never substitute another task's result when history pagination is late.
-    return {code:804,msg:'Video selesai; file web masih ditunggu.'};
+    // An accepted render can finish before its files appear in history.
+    return {code:0,msg:'Render selesai. Menunggu file hasil dari RunningHub.',data:[]};
   }
   async function request(route,key,body){
     if(route==='/uc/openapi/accountStatus')return {code:0,data:{...await status(key),

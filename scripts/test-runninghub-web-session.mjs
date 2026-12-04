@@ -614,7 +614,37 @@ test('output lookup keeps the exact task ID and does not substitute another rend
     ?{code:0,data:{records:[{taskId:renderId,taskStatus:'SUCCESS'}]}}
     :{code:0,data:[{taskId:'2110000000000000998',fileUrl:'https://example.com/wrong.mp4'}]});
   const late=await service.request('/task/openapi/outputs',key,{taskId:renderId});
-  assert.equal(late.code,804);assert.equal(late.data,undefined);
+  assert.equal(late.code,0);assert.deepEqual(late.data,[]);
+}));
+
+test('settlement keeps exact-task results pending until both files are released',()=>fixture(async({service,calls,setHandler})=>{
+  const {key}=await service.connect(exported);calls.length=0;
+  let released=false;
+  setHandler(async config=>{
+    const route=new URL(config.url).pathname;
+    if(route==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:'SUCCESS'}]}};
+    assert.equal(route,'/api/output/v2/history');
+    return {code:0,data:['mp4','zip'].map(outputType=>({taskId:renderId,outputType,taskCostTime:'1067',
+      resultStatus:released?'AVAILABLE':'PENDING_SETTLEMENT',
+      fileUrl:released?'https://example.com/final.'+outputType:null,pendingAssets:['private-pending-asset']}))};
+  });
+  const pending=await service.request('/task/openapi/outputs',key,{taskId:renderId});
+  assert.equal(pending.code,0);
+  assert.equal(pending.resultStatus,'PENDING_SETTLEMENT');
+  assert.equal(pending.taskCostTime,1067);
+  assert.deepEqual(pending.data,[]);
+  const receipt=await service.inspectTask(key,renderId);
+  assert.equal(receipt.taskStatus,'SUCCESS');
+  assert.equal(receipt.resultStatus,'PENDING_SETTLEMENT');
+  assert.equal(receipt.taskMetrics.taskCostTime,1067);
+  assert.doesNotMatch(JSON.stringify([pending,receipt]),/private-pending-asset/);
+  released=true;
+  const ready=await service.request('/task/openapi/outputs',key,{taskId:renderId});
+  assert.equal(ready.code,0);
+  assert.equal(ready.resultStatus,undefined);
+  assert.deepEqual(ready.data.map(x=>x.fileUrl),['https://example.com/final.mp4','https://example.com/final.zip']);
+  assert.deepEqual(ready.data.map(x=>x.taskCostTime),[1067,1067]);
+  assert.ok(calls.every(x=>['/task/list','/api/output/v2/history'].includes(new URL(x.url).pathname)));
 }));
 
 test('web monitoring includes native task filters and recovers queued, running and failed accepted tasks without resubmission',()=>fixture(async({service,calls,setHandler})=>{
@@ -643,18 +673,23 @@ test('web monitoring includes native task filters and recovers queued, running a
 }));
 
 test('native running progress and completed execution seconds pass through without exposing unrelated task fields',()=>fixture(async({service,setHandler,calls})=>{
-  const {key}=await service.connect(exported);let state='RUNNING';
+  const {key}=await service.connect(exported);let state='RUNNING',taskExecutedTime='78';
   setHandler(async config=>{
     const route=new URL(config.url).pathname;
     if(route==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:state,
-      taskExecutedTime:'78',netWssUrl:'wss://www.runninghub.ai/ws?token=fixture-progress',promptContent:'private-inputs'}]}};
-    if(route==='/api/output/v2/history')return {code:0,data:[{taskId:renderId,fileUrl:'https://example.com/correct.mp4',outputType:'mp4'}]};
+      taskExecutedTime,netWssUrl:'wss://www.runninghub.ai/ws?token=fixture-progress',promptContent:'private-inputs'}]}};
+    if(route==='/api/output/v2/history')return {code:0,data:[
+      {taskId:renderId,fileUrl:'https://example.com/correct.mp4',outputType:'mp4',taskCostTime:'1067'},
+      {taskId:renderId,fileUrl:'https://example.com/correct.zip',outputType:'zip',taskCostTime:'1067'}]};
     throw Error('No generation, cancellation or editor mutation is permitted');
   });
   const running=await service.request('/task/openapi/outputs',key,{taskId:renderId});
   assert.equal(running.data.netWssUrl,'wss://www.runninghub.ai/ws?token=fixture-progress');
   state='SUCCESS';const done=await service.request('/task/openapi/outputs',key,{taskId:renderId});
-  assert.equal(done.data[0].taskCostTime,78);
+  assert.deepEqual(done.data.map(x=>x.taskCostTime),[78,78]);
+  taskExecutedTime=null;
+  const historyTimed=await service.request('/task/openapi/outputs',key,{taskId:renderId});
+  assert.deepEqual(historyTimed.data.map(x=>x.taskCostTime),[1067,1067]);
   assert.ok(!JSON.stringify([running,done]).includes('private-inputs'));
   assert.ok(!calls.some(x=>['/task/create','/task/cancel'].includes(new URL(x.url).pathname)));
 }));
