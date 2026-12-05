@@ -52,7 +52,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
   const pending=new Map();
   async function ensure(taskId){
     const id=String(taskId),task=registry.get(id);
-    if(!task||task.status!=='success')return false;
+    if(!task||task.status!=='success'||task.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
     if(!Number.isFinite(Date.parse(task.finishedAt)))throw Error('Waktu selesai video belum tersedia.');
     if(clock()>=Date.parse(task.finishedAt)+MOTION_VIDEO_RETENTION_MS)throw Error('Masa simpan video sudah berakhir.');
     if(pending.has(id))return pending.get(id);
@@ -81,42 +81,33 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
         registry.update(id,{status:'success',resultArchiveUrl:zipUrl,resultArchiveExpected:true});
       }
       const original={...task,resultSource:ORIGINAL_VIDEO_SOURCE};
-      await extract(zipUrl,async receipt=>{
+      return extract(zipUrl,async receipt=>{
         if(bucket.ready)await bucket.mirror(original,{sourceFile:receipt.file,sha256:receipt.sha256});
         else await archive.storeOriginal(original,receipt.file);
+        // The published MP4 can arrive while a ZIP fallback is being copied.
+        if(registry.get(id)?.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
         registry.update(id,{status:'success',resultSource:ORIGINAL_VIDEO_SOURCE,resultArchiveUrl:zipUrl,
           resultOriginalSHA256:receipt.sha256,resultOriginalBytes:receipt.bytes});
+        return true;
       });
-      return true;
     })().finally(()=>pending.delete(id));
     pending.set(id,promise);return promise;
   }
   async function ensureForPlayback(taskId){
-    const task=registry.get(taskId);
-    if(task?.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
     try{return await ensure(taskId);}
     catch(error){
       // Older MotionFly tasks can still look up their released MP4 when a
       // ZIP is missing. Verified ZIP copies keep their normal playback path.
+      const task=registry.get(taskId);
       if(task?.workflow===MOTIONFLY_HD_NAME&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)return false;
       throw error;
     }
   }
   async function archiveResult(taskId){
+    if(await ensure(taskId))return;
     const task=registry.get(taskId);
     if(!task||task.status!=='success'||!task.resultUrl)return;
-    const mirror=()=>bucket.ready?bucket.mirror(task):archive.mirror(task.taskId,task.resultUrl);
-    const hasFinalMp4=task.resultSource===MOTIONFLY_FINAL_MP4_SOURCE;
-    if(hasFinalMp4&&!task.resultArchiveUrl){
-      // Preserve the published MP4 while RunningHub prepares the ZIP.
-      const [preview,original]=await Promise.allSettled([mirror(),ensure(taskId)]);
-      if(original.status==='fulfilled'&&original.value)return;
-      if(preview.status==='rejected')throw preview.reason;
-      return;
-    }
-    try{if(await ensure(taskId))return;}
-    catch(error){if(!hasFinalMp4)throw error;}
-    return mirror();
+    return bucket.ready?bucket.mirror(task):archive.mirror(task.taskId,task.resultUrl);
   }
   async function verify(taskId){
     await ensure(taskId);
