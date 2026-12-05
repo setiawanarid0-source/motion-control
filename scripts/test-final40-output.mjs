@@ -44,7 +44,8 @@ assert.ok(!server.includes('pruneFinal40('),'Server must not maintain FFmpeg con
 assert.ok(!server.includes("from './final-fps.js'"),'Obsolete FFmpeg service must be removed');
 assert.ok(server.includes("from './legacy-final40-cache.js'"),
   'Already-converted old History media may remain readable without any processing');
-assert.ok(server.includes('const video=selectFinalVideoOutput(outputs)'),
+assert.ok(server.includes('const video=selectTaskVideoOutput(outputs,task)')&&
+  server.includes('return selectFinalVideoOutput(outputs);'),
   'Polling must use the shared final-video selector');
 const direct={nodeId:'490',fileType:'mp4',fileUrl:'https://example.test/native40.mp4'};
 assert.equal(selectFinalVideoOutput([{nodeId:'494',fileType:'mp4',fileUrl:'https://example.test/qa.mp4'},direct]),direct,

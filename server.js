@@ -34,7 +34,7 @@ import {H3_DEFAULT_PROFILE,prepareH3Input,h3GraphForInputs,h3ExecutionPlan} from
 import {providerExecutionSeconds,taskTimingReport,auditCompletedH3Timings} from './runninghub-task-timing.js';
 import {selectFinalVideoOutput,selectOriginalVideoArchive,selectFrameDiagnosticArchive,withOriginalVideoArchive} from './runninghub-output.js';
 import {createOriginalVideoDelivery,ORIGINAL_VIDEO_SOURCE} from './original-video-delivery.js';
-import {compileMotionFlyHD,MOTIONFLY_HD_NAME} from './motionfly-hd-workflow.js';
+import {compileMotionFlyHD,MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_FINAL_MP4_SOURCE} from './motionfly-hd-workflow.js';
 import {createH3ExecutionMonitor,createRifeExecutionMonitor,observeRegisteredH3Progress} from './runninghub-execution-trace.js';
 import {safeH3Profile,safeH3FaceFocus,safeH3Conditioning,safeH3Result} from './h3-safe-benchmark.js';
 import {longH3Profile,longH3Result,longH3ModelChoices,runLongH3Deployment} from './h3-long-benchmark.js';
@@ -179,10 +179,7 @@ function scheduleResultMirror(task){
   resultMirrorAttempts.set(task.taskId,Date.now());
   // Railway bucket is independent of the 256MB account vault and of
   // individual RunningHub accounts; no 128MB video restriction.
-  void originalDelivery.ensure(task.taskId).then(original=>{
-    if(original)return;
-    return bucketResults.ready?bucketResults.mirror(task):motionResults.mirror(task.taskId,task.resultUrl);
-  }).catch(err=>
+  void originalDelivery.archiveResult(task.taskId).catch(err=>
     console.warn('VANTA result archive deferred',String(task.taskId),
       String(err.message||err).slice(0,130)));
 }
@@ -232,6 +229,11 @@ function taskAccount(req,taskId,accountId){
   return getPersistentAccounts(req).accounts.find(a=>a.id===accountId)
     ||taskRegistry.getRetiredAccount(accountId)||null;
 }
+function selectTaskVideoOutput(outputs,task){
+  if(task?.workflow!==MOTIONFLY_HD_NAME)return selectFinalVideoOutput(outputs);
+  return selectFinalVideoOutput(outputs.filter(x=>validProviderUrl(x?.fileUrl)),
+    {expectedNodeId:MOTIONFLY_FINAL_VIDEO_NODE});
+}
 function writeTaskState(taskId,result){
   const now=new Date().toISOString();
   const previous=taskRegistry.get(taskId);
@@ -245,12 +247,14 @@ function writeTaskState(taskId,result){
   }
   if(result.state==='success'){
     const outputs=Array.isArray(result.outputs)?result.outputs:[];
-    const video=selectFinalVideoOutput(outputs);
+    const video=selectTaskVideoOutput(outputs,previous);
     const zip=selectOriginalVideoArchive(outputs);
     const frames=selectFrameDiagnosticArchive(outputs);
     const mask=outputs.find(x=>String(x.nodeId)==='394');
     patch.resultUrl=video?.fileUrl||previous?.resultUrl||(zip&&previous?.accountId?
       '/api/tasks/'+encodeURIComponent(taskId)+'/preview?accountId='+encodeURIComponent(previous.accountId):null);
+    if(video&&previous?.workflow===MOTIONFLY_HD_NAME&&previous.resultSource!==ORIGINAL_VIDEO_SOURCE)
+      patch.resultSource=MOTIONFLY_FINAL_MP4_SOURCE;
     if(zip){patch.resultArchiveUrl=zip.fileUrl;patch.resultArchiveExpected=true;}
     if(frames){patch.frameArchiveUrl=frames.fileUrl;patch.hasFrameDiagnostics=true;}
     patch.referenceMaskUrl=mask?.fileUrl||null;
@@ -299,13 +303,17 @@ async function runningHubTaskState(taskId,account,accountId){
   if(data?.data&&!Array.isArray(data.data)&&typeof data.data.netWssUrl==='string')
     observeH3Progress(taskId,data.data.netWssUrl);
   const code=Number(data?.code);
-  if(code===0&&Array.isArray(data?.data)&&data.data.length){
+  if(code===0&&data?.resultStatus!=='PENDING_SETTLEMENT'&&Array.isArray(data?.data)&&data.data.length){
     const outputs=await classifyOutputArchives(data.data.map(x=>({fileUrl:x.fileUrl,fileType:x.fileType,nodeId:x.nodeId??null,
       ...(x.filename||x.fileName?{filename:String(x.filename||x.fileName)}:{})})).filter(x=>x.fileUrl));
     // RunningHub generates and interpolates final frames within the submitted workflow.
     // The website never runs an additional post-generation FPS conversion.
-    const video=selectFinalVideoOutput(outputs);
-    if(video&&!selectOriginalVideoArchive(outputs)){
+    const task=taskRegistry.get(taskId);
+    const video=selectTaskVideoOutput(outputs,task);
+    const archive=selectOriginalVideoArchive(outputs);
+    if(task?.workflow===MOTIONFLY_HD_NAME&&!video&&!archive)
+      return {state:'waiting_output',rawCode:code,message:'Menunggu video final dari RunningHub.'};
+    if(video&&!archive&&task?.workflow!==MOTIONFLY_HD_NAME){
       const qa=await cameraStatus(taskId,video.fileUrl,accountId);
       if(qa)return {...qa,rawCode:code,providerRuntimeSeconds:providerExecutionSeconds(data)};
     }
@@ -1225,16 +1233,22 @@ app.get('/api/generate/jobs/:jobId', (req,res)=>{
 
 async function resolveTaskVideoUrl(account, taskId) {
   const data = await rhJson('/task/openapi/outputs', account.key, { apiKey: account.key, taskId }, 30000);
-  if (!data || Number(data.code) !== 0 || !Array.isArray(data.data) || !data.data.length) {
+  if (!data || Number(data.code) !== 0 || data.resultStatus==='PENDING_SETTLEMENT' || !Array.isArray(data.data) || !data.data.length) {
     const err = new Error(data?.msg || 'Video belum tersedia.');
     err.statusCode = 409;
     throw err;
+  }
+  const task=taskRegistry.get(taskId);
+  const output=selectTaskVideoOutput(data.data,task);
+  if(task?.workflow===MOTIONFLY_HD_NAME&&output){
+    if(task.accountId===account.id&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)
+      writeTaskState(taskId,{state:'success',outputs:data.data,rawCode:0,providerRuntimeSeconds:providerExecutionSeconds(data)});
+    return output.fileUrl;
   }
   if(selectOriginalVideoArchive(data.data)){
     const err=new Error('Pulihkan task ke History untuk mengambil MP4 asli dari ZIP.');
     err.statusCode=409;throw err;
   }
-  const output = selectFinalVideoOutput(data.data);
   const fileUrl = String(output?.fileUrl || '');
   if (!/^https?:\/\//i.test(fileUrl)) {
     const err = new Error('URL hasil video tidak valid.');
@@ -1415,7 +1429,7 @@ app.get('/api/tasks/:taskId/preview', async (req, res) => {
   const accountId = String(req.query?.accountId || '');
   const account = taskAccount(req,req.params.taskId,accountId);
   if (!account) return res.status(404).json({ error: 'Task tidak tersedia untuk akun ini.' });
-  try{await originalDelivery.ensure(req.params.taskId);}
+  try{await originalDelivery.ensureForPlayback(req.params.taskId);}
   catch{return res.status(502).json({error:'Video asli dari ZIP belum siap. Muat ulang untuk mencoba kembali.'});}
   if(await streamBucketVideo(req,res))return;
   const originalTask=taskRegistry.get(req.params.taskId);
@@ -1467,7 +1481,7 @@ app.get('/api/tasks/:taskId/download', async (req, res) => {
   const accountId = String(req.query?.accountId || '');
   const account = taskAccount(req,req.params.taskId,accountId);
   if (!account) return res.status(404).json({ error: 'Task tidak tersedia untuk akun ini.' });
-  try{await originalDelivery.ensure(req.params.taskId);}
+  try{await originalDelivery.ensureForPlayback(req.params.taskId);}
   catch{return res.status(502).json({error:'Video asli dari ZIP belum siap. Muat ulang untuk mencoba kembali.'});}
   if(await streamBucketVideo(req,res,{download:true}))return;
   const originalTask=taskRegistry.get(req.params.taskId);
