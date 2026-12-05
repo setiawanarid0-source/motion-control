@@ -10,6 +10,7 @@ import {createHash} from 'node:crypto';
 import axios from 'axios';
 import {validProviderUrl,MOTION_VIDEO_RETENTION_MS} from './motion-result-bucket.js';
 import {selectOriginalVideoArchive} from './runninghub-output.js';
+import {MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_MP4_SOURCE} from './motionfly-hd-workflow.js';
 
 export const ORIGINAL_VIDEO_SOURCE='workflow-zip-v1';
 const run=promisify(execFile);
@@ -90,6 +91,33 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
     })().finally(()=>pending.delete(id));
     pending.set(id,promise);return promise;
   }
+  async function ensureForPlayback(taskId){
+    const task=registry.get(taskId);
+    if(task?.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
+    try{return await ensure(taskId);}
+    catch(error){
+      // Older MotionFly tasks can still look up their released MP4 when a
+      // ZIP is missing. Verified ZIP copies keep their normal playback path.
+      if(task?.workflow===MOTIONFLY_HD_NAME&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)return false;
+      throw error;
+    }
+  }
+  async function archiveResult(taskId){
+    const task=registry.get(taskId);
+    if(!task||task.status!=='success'||!task.resultUrl)return;
+    const mirror=()=>bucket.ready?bucket.mirror(task):archive.mirror(task.taskId,task.resultUrl);
+    const hasFinalMp4=task.resultSource===MOTIONFLY_FINAL_MP4_SOURCE;
+    if(hasFinalMp4&&!task.resultArchiveUrl){
+      // Preserve the published MP4 while RunningHub prepares the ZIP.
+      const [preview,original]=await Promise.allSettled([mirror(),ensure(taskId)]);
+      if(original.status==='fulfilled'&&original.value)return;
+      if(preview.status==='rejected')throw preview.reason;
+      return;
+    }
+    try{if(await ensure(taskId))return;}
+    catch(error){if(!hasFinalMp4)throw error;}
+    return mirror();
+  }
   async function verify(taskId){
     await ensure(taskId);
     const task=registry.get(String(taskId));
@@ -103,5 +131,5 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
     const sha256=digest.digest('hex');
     return {source:task.resultSource,bytes,sha256,verified:sha256===task.resultOriginalSHA256&&bytes===task.resultOriginalBytes};
   }
-  return {ensure,verify,pending};
+  return {ensure,ensureForPlayback,archiveResult,verify,pending};
 }

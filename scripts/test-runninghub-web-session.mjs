@@ -626,7 +626,8 @@ test('settlement keeps exact-task results pending until both files are released'
     assert.equal(route,'/api/output/v2/history');
     return {code:0,data:['mp4','zip'].map(outputType=>({taskId:renderId,outputType,taskCostTime:'1067',
       resultStatus:released?'AVAILABLE':'PENDING_SETTLEMENT',
-      fileUrl:released?'https://example.com/final.'+outputType:null,pendingAssets:['private-pending-asset']}))};
+      fileUrl:released?'https://example.com/final.'+outputType:outputType==='mp4'?'https://example.com/unreleased.mp4':null,
+      pendingAssets:['private-pending-asset']}))};
   });
   const pending=await service.request('/task/openapi/outputs',key,{taskId:renderId});
   assert.equal(pending.code,0);
@@ -637,7 +638,7 @@ test('settlement keeps exact-task results pending until both files are released'
   assert.equal(receipt.taskStatus,'SUCCESS');
   assert.equal(receipt.resultStatus,'PENDING_SETTLEMENT');
   assert.equal(receipt.taskMetrics.taskCostTime,1067);
-  assert.doesNotMatch(JSON.stringify([pending,receipt]),/private-pending-asset/);
+  assert.doesNotMatch(JSON.stringify([pending,receipt]),/private-pending-asset|unreleased.mp4/);
   released=true;
   const ready=await service.request('/task/openapi/outputs',key,{taskId:renderId});
   assert.equal(ready.code,0);

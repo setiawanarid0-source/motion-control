@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {selectFinalVideoOutput,selectOriginalVideoArchive,withOriginalVideoArchive} from '../runninghub-output.js';
+import {MOTIONFLY_FINAL_VIDEO_NODE} from '../motionfly-hd-workflow.js';
 
 const crop={nodeId:494,fileType:'mp4',fileUrl:'https://example.test/face-qa.mp4'};
 const render={nodeId:'490',fileType:'mp4',fileUrl:'https://example.test/native-render.mp4?signature=fixture'};
@@ -11,6 +12,12 @@ assert.equal(selectFinalVideoOutput([mask,crop,legacy]),legacy);
 assert.equal(selectFinalVideoOutput([mask,crop]),crop,'Other video workflows keep their existing fallback');
 assert.equal(selectFinalVideoOutput([mask]),undefined);
 assert.equal(selectFinalVideoOutput(null),undefined);
+const motionFly={expectedNodeId:MOTIONFLY_FINAL_VIDEO_NODE};
+const anonymous={...render,nodeId:''};
+assert.equal(selectFinalVideoOutput([crop,anonymous,render],motionFly),render);
+assert.equal(selectFinalVideoOutput([anonymous],motionFly),anonymous,'Web history can omit the node ID');
+assert.equal(selectFinalVideoOutput([crop],motionFly),undefined,'A known different node cannot be the MotionFly result');
+assert.equal(selectFinalVideoOutput([crop,anonymous],motionFly),undefined,'Ambiguous videos must not replace the final node');
 const zip={nodeId:'',fileType:'zip',fileUrl:'https://example.test/original.zip?signature=fixture'};
 assert.equal(selectOriginalVideoArchive([render,zip]),zip,'Native web outputs omit node IDs');
 assert.equal(selectOriginalVideoArchive([zip,render]),zip);

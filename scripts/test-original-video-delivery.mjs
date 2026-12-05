@@ -12,6 +12,7 @@ import {createMotionResultBucket,MOTION_VIDEO_RETENTION_MS} from '../motion-resu
 import {createMotionResultArchive} from '../motion-result-archive.js';
 import {createTaskRegistry} from '../task-registry.js';
 import {createOriginalVideoDelivery,withExtractedOriginal,ORIGINAL_VIDEO_SOURCE} from '../original-video-delivery.js';
+import {MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
 
 const fixture=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(4096,31)]);
 const digest=createHash('sha256').update(fixture).digest('hex');
@@ -23,7 +24,7 @@ test('Live result UI uses the private preview and download even for ZIP-only out
   const context={getDeviceId:()=> 'fixture-device'};
   vm.runInNewContext(source.slice(start,end)+'\nthis.select=selectTaskOutputs;',context);
   const zipOutput={fileType:'zip',fileUrl:url},backup={fileType:'mp4',fileUrl:'https://files.example.test/backup.mp4'};
-  for(const outputs of [[zipOutput],[backup,zipOutput],[zipOutput,backup]]){
+  for(const outputs of [[backup],[zipOutput],[backup,zipOutput],[zipOutput,backup]]){
     const result=context.select(outputs,'video',id,accountId);
     assert.equal(result.videoUrl,`/api/tasks/${id}/preview?accountId=${accountId}&deviceId=fixture-device`);
     assert.equal(result.videoUrl.replace('/preview?','/download?'),
@@ -37,7 +38,7 @@ function zip(dir,entries=[['final.mp4',fixture.toString('base64')]]){
     target,JSON.stringify(entries)]);
   return fs.readFileSync(target);
 }
-function fixtureBucket(clock){
+function fixtureBucket(clock,{request=async()=>{throw Error('Unexpected provider MP4');},onUpload=()=>{}}={}){
   const stored=new Map(),uploads=[];
   const client={async send(command){
     const {Key,Range}=command.input,record=stored.get(Key),name=command.constructor.name;
@@ -57,10 +58,11 @@ function fixtureBucket(clock){
     throw Object.assign(Error('missing'),{name:'NotFound',$metadata:{httpStatusCode:404}});
   }};
   const bucket=createMotionResultBucket({client,clock,
-    request:async()=>{throw Error('Backup MP4 must not be downloaded for ZIP delivery');},
+    request,
     uploader:async({params})=>{
       const chunks=[];for await(const chunk of params.Body)chunks.push(chunk);
       stored.set(params.Key,Buffer.concat(chunks));uploads.push(params);
+      onUpload(params);
     }});
   return {bucket,stored,uploads};
 }
@@ -172,6 +174,72 @@ test('Missing or invalid ZIP remains retryable and never marks the backup as ori
   await assert.rejects(delivery.ensure(id),/ZIP unavailable/);
   await assert.rejects(delivery.ensure(id),/ZIP unavailable/);
   assert.equal(attempts,2);assert.equal(task.resultSource,undefined);
+});
+
+test('Published MotionFly MP4 plays and downloads while the ZIP is unavailable',{timeout:8000},async()=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'motionfly-final-node-'));
+  const now=Date.parse('2026-11-11T00:00:00Z'),finishedAt=new Date(now-3600000).toISOString();
+  const registry=createTaskRegistry({dir,encrypt:JSON.stringify,decrypt:JSON.parse,now:()=>now});
+  const previewUrl='https://files.example.test/MotionFly.mp4';
+  const preview=Buffer.from(fixture);preview[preview.length-1]=19;
+  const firstZip=Promise.withResolvers(),previewMirrored=Promise.withResolvers();
+  let lookups=0;
+  registry.add({taskId:id,key:'fixture-credential',accountId,workflow:MOTIONFLY_HD_NAME,resultArchiveExpected:true});
+  registry.update(id,{status:'success',finishedAt,resultUrl:previewUrl,resultSource:MOTIONFLY_FINAL_MP4_SOURCE});
+  const {bucket,stored}=fixtureBucket(()=>now,{request:async requested=>{
+    assert.equal(requested,previewUrl);
+    return {data:Readable.from([preview]),headers:{'content-type':'video/mp4'}};
+  },onUpload:previewMirrored.resolve});
+  const archive=createMotionResultArchive({dir:path.join(dir,'local'),clock:()=>now});
+  const data=zip(dir);
+  const delivery=createOriginalVideoDelivery({registry,bucket,archive,clock:()=>now,outputs:async()=>{
+    lookups++;
+    if(lookups===1)return firstZip.promise;
+    return [{fileType:'zip',fileUrl:url,nodeId:'496'}];
+  },extract:(link,consume)=>withExtractedOriginal(link,consume,{tmpRoot:dir,
+    request:async()=>({data:Readable.from([data]),headers:{}})})});
+  const archiveInProgress=delivery.archiveResult(id);
+  let server;
+  try{
+    await previewMirrored.promise;
+    assert.equal(lookups,1);
+    assert.deepEqual(stored.get(bucket.key(registry.get(id))),preview);
+    const source=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
+    const begin=source.indexOf('async function streamBucketVideo(');
+    const end=source.indexOf('// Handle mobile upload interruptions',begin);
+    const app=express();
+    vm.runInNewContext(source.slice(begin,end),{app,taskRegistry:registry,bucketResults:bucket,
+      motionResults:archive,originalDelivery:delivery,ORIGINAL_VIDEO_SOURCE,console,
+      getPersistentAccounts:()=>({accounts:[]}),
+      taskAccount:(_req,taskId,requested)=>taskId===id&&requested===accountId?{id:accountId}:null,
+      resolveTaskVideoUrl:()=>assert.fail('The saved MP4 must not need a fresh RunningHub session')});
+    server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+    const base='http://127.0.0.1:'+server.address().port+'/api/tasks/'+id;
+    async function expectVideo(bytes){
+      for(const action of ['preview','download']){
+        const response=await fetch(base+'/'+action+'?accountId='+accountId);
+        assert.equal(response.status,200);
+        assert.match(response.headers.get('content-disposition'),action==='preview'?/^inline/:/^attachment/);
+        assert.deepEqual(Buffer.from(await response.arrayBuffer()),bytes);
+        const wrongAccount=await fetch(base+'/'+action+'?accountId=wrong-account');
+        assert.equal(wrongAccount.status,404);
+        await wrongAccount.body.cancel();
+      }
+    }
+    await expectVideo(preview);
+    assert.equal(registry.get(id).resultSource,MOTIONFLY_FINAL_MP4_SOURCE);
+    firstZip.resolve([]);
+    await archiveInProgress;
+    await delivery.archiveResult(id);
+    assert.equal(registry.get(id).resultSource,ORIGINAL_VIDEO_SOURCE);
+    assert.equal(registry.get(id).finishedAt,finishedAt);
+    await expectVideo(fixture);
+  }finally{
+    firstZip.resolve([]);
+    await archiveInProgress.catch(()=>{});
+    if(server)await new Promise(resolve=>server.close(resolve));
+    fs.rmSync(dir,{recursive:true,force:true});
+  }
 });
 
 test('Local fallback keeps original bytes separately and expires at the original finish time',async()=>{

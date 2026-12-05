@@ -41,8 +41,17 @@ export function withOriginalVideoArchive(graph){
 
 // Diagnostic clips can finish before the final render. Prefer the graph's
 // established final-video nodes, independently of provider response order.
-export function selectFinalVideoOutput(outputs){
+export function selectFinalVideoOutput(outputs,{expectedNodeId}={}){
   if(!Array.isArray(outputs))return undefined;
+  if(expectedNodeId){
+    const videos=outputs.filter(x=>isVideo(x)&&x.fileUrl);
+    const matching=videos.find(x=>String(x.nodeId)===expectedNodeId);
+    if(matching)return matching;
+    // Web history may omit node IDs. A single video from this workflow is
+    // usable because the final encoder is its only saved MP4 output.
+    if(videos.length===1&&(videos[0].nodeId==null||videos[0].nodeId===''))return videos[0];
+    return undefined;
+  }
   for(const id of ['490','393']){
     const output=outputs.find(x=>String(x?.nodeId)===id&&isVideo(x));
     if(output)return output;
