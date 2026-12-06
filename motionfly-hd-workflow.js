@@ -1,11 +1,13 @@
 // Execute the supplied editor workflow with its configured single-reference
 // switches. Editor-only Set/Get links are resolved without rebuilding the model.
 export const MOTIONFLY_HD_ID='motionflyHD';
-export const MOTIONFLY_HD_NAME='MotionFly · 1080 HD + ZIP';
+export const MOTIONFLY_HD_NAME='MotionFly · 1080 HD';
+export const MOTIONFLY_LEGACY_ZIP_NAME='MotionFly · 1080 HD + ZIP';
 export const MOTIONFLY_FINAL_VIDEO_NODE='490';
 export const MOTIONFLY_ZIP_NODE='496';
 export const MOTIONFLY_FINAL_MP4_SOURCE='motionfly-final-node-v1';
 export const MOTIONFLY_CANVAS_MP4_SOURCE='motionfly-canvas-preview-v1';
+export const isMotionFlyWorkflow=name=>name===MOTIONFLY_HD_NAME||name===MOTIONFLY_LEGACY_ZIP_NAME;
 export const isMotionFlyMp4Source=source=>[MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_CANVAS_MP4_SOURCE].includes(source);
 export const RETIRED_R4_WORKFLOWS=new Set(['r15','koh1AntiObject','r4Lab']);
 
@@ -66,9 +68,7 @@ export function compileMotionFlyHD(editor){
     graph[id]={class_type:node.type,inputs};
     visiting.delete(id);
   }
-  // Final HD, saved backup, and ZIP. Disconnected diagnostic previews and the
-  // disabled multi-photo branches do not change these outputs.
-  for(const root of [MOTIONFLY_FINAL_VIDEO_NODE,'493',MOTIONFLY_ZIP_NODE])emit(root);
+  emit(MOTIONFLY_FINAL_VIDEO_NODE);
   if(graph['30']?.class_type!=='LoadImage'||graph['33']?.class_type!=='VHS_LoadVideo')
     throw Error('MotionFly: input foto/video tidak cocok.');
   return graph;

@@ -4,7 +4,7 @@ import {akatzNodeClass} from './h3-akatz-motion.js';
 import {TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,turbo8NodeClass} from './h3-akatz-turbo8.js';
 import {AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 import {REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION,remakeNodeClass} from './h3-akatz-remake.js';
-import {MOTIONFLY_HD_NAME} from './motionfly-hd-workflow.js';
+import {isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
 const BASE_NODES={1:'UNETLoader',2:'CLIPLoader',3:'VAELoader',4:'VAELoader',5:'LoraLoaderModelOnly',
   6:'LoraLoaderModelOnly',7:'LoraLoaderModelOnly',8:'MiniMaxH3SigmaShift',30:'LoadImage',
   31:'ImagePadForOutpaint',40:'KSamplerSelect',41:'BasicScheduler',49:'ImageBatchMulti',
@@ -182,6 +182,6 @@ export function createRifeExecutionMonitor(options={}){
 }
 export function createMotionFlyExecutionMonitor(options={}){
   return createWorkflowExecutionMonitor({...options,
-    supports:task=>task.workflow===MOTIONFLY_HD_NAME&&Boolean(task.motionFlyPreviewPrefix)});
+    supports:task=>isMotionFlyWorkflow(task.workflow)&&Boolean(task.motionFlyPreviewPrefix)});
 }
 

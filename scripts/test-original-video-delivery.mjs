@@ -12,7 +12,7 @@ import {createMotionResultBucket,MOTION_VIDEO_RETENTION_MS} from '../motion-resu
 import {createMotionResultArchive} from '../motion-result-archive.js';
 import {createTaskRegistry} from '../task-registry.js';
 import {createOriginalVideoDelivery,withExtractedOriginal,ORIGINAL_VIDEO_SOURCE} from '../original-video-delivery.js';
-import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
+import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_HD_NAME,MOTIONFLY_LEGACY_ZIP_NAME} from '../motionfly-hd-workflow.js';
 
 const fixture=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(4096,31)]);
 const digest=createHash('sha256').update(fixture).digest('hex');
@@ -24,7 +24,8 @@ test('Live result UI uses the private preview and download even for ZIP-only out
   const context={getDeviceId:()=> 'fixture-device'};
   vm.runInNewContext(source.slice(start,end)+'\nthis.select=selectTaskOutputs;',context);
   const zipOutput={fileType:'zip',fileUrl:url},backup={fileType:'mp4',fileUrl:'https://files.example.test/backup.mp4'};
-  for(const outputs of [[backup],[zipOutput],[backup,zipOutput],[zipOutput,backup]]){
+  const direct={fileType:'mp4',fileUrl:'https://files.example.test/result?signature=fixture'};
+  for(const outputs of [[direct],[backup],[zipOutput],[backup,zipOutput],[zipOutput,backup]]){
     const result=context.select(outputs,'video',id,accountId);
     assert.equal(result.videoUrl,`/api/tasks/${id}/preview?accountId=${accountId}&deviceId=fixture-device`);
     assert.equal(result.videoUrl.replace('/preview?','/download?'),
@@ -176,13 +177,13 @@ test('Missing or invalid ZIP remains retryable and never marks the backup as ori
 });
 
 for(const resultSource of [MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_CANVAS_MP4_SOURCE])
-test('MotionFly serves '+resultSource+' before and after ZIP availability',async()=>{
+test('MotionFly serves '+resultSource+' as a standalone MP4',async()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'motionfly-final-node-'));
   const now=Date.parse('2026-11-11T00:00:00Z'),finishedAt=new Date(now-3600000).toISOString();
   const registry=createTaskRegistry({dir,encrypt:JSON.stringify,decrypt:JSON.parse,now:()=>now});
   const previewUrl='https://files.example.test/MotionFly.mp4';
   const preview=Buffer.from(fixture);preview[preview.length-1]=19;
-  registry.add({taskId:id,key:'fixture-credential',accountId,workflow:MOTIONFLY_HD_NAME,resultArchiveExpected:true});
+  registry.add({taskId:id,key:'fixture-credential',accountId,workflow:MOTIONFLY_HD_NAME});
   registry.update(id,{status:'success',finishedAt,resultUrl:previewUrl,resultSource});
   const {bucket,stored,uploads}=fixtureBucket(()=>now,{request:async requested=>{
     assert.equal(requested,previewUrl);
@@ -219,7 +220,6 @@ test('MotionFly serves '+resultSource+' before and after ZIP availability',async
       }
     }
     await expectVideo(preview);
-    registry.update(id,{status:'success',resultArchiveUrl:url});
     await delivery.archiveResult(id);
     assert.equal(registry.get(id).resultSource,resultSource);
     assert.equal(registry.get(id).finishedAt,finishedAt);
@@ -233,7 +233,7 @@ test('MotionFly serves '+resultSource+' before and after ZIP availability',async
 
 test('A ZIP fallback that finishes late preserves the published MotionFly MP4 selection',async()=>{
   const previewUrl='https://files.example.test/MotionFly.mp4';
-  const task={taskId:id,workflow:MOTIONFLY_HD_NAME,status:'success',finishedAt:new Date().toISOString(),resultArchiveUrl:url};
+  const task={taskId:id,workflow:MOTIONFLY_LEGACY_ZIP_NAME,status:'success',finishedAt:new Date().toISOString(),resultArchiveUrl:url};
   const registry={get:()=>task,update:(_id,patch)=>Object.assign(task,patch)};
   const delivery=createOriginalVideoDelivery({registry,bucket:{ready:false},
     archive:{storeOriginal:async()=>registry.update(id,{status:'success',

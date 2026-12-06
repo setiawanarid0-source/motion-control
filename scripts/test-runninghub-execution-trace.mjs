@@ -5,7 +5,10 @@ import {rifeProgressMessage} from '../rife-task-progress.js';
 import {createExecutionTrace,createH3ExecutionMonitor,createMotionFlyExecutionMonitor,allowedProgressUrl,
   h3NodeClass,observeRegisteredH3Progress} from '../runninghub-execution-trace.js';
 import {captureMotionFlyCanvasPreview} from '../runninghub-canvas-preview.js';
-import {MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
+import {MOTIONFLY_HD_NAME,MOTIONFLY_LEGACY_ZIP_NAME,MOTIONFLY_FINAL_VIDEO_NODE,
+  MOTIONFLY_CANVAS_MP4_SOURCE,isMotionFlyWorkflow} from '../motionfly-hd-workflow.js';
+import {selectFinalVideoOutput,selectOriginalVideoArchive} from '../runninghub-output.js';
+import {validProviderUrl} from '../motion-result-bucket.js';
 const plan={revision:'motion-transfer-native-1080-v2',samplerCount:1};
 assert.equal(h3NodeClass('1010',plan),'SamplerCustomAdvanced');
 assert.equal(h3NodeClass('1004',plan),'MiniMaxH3ReferenceToVideo');
@@ -104,16 +107,22 @@ canvasMonitor.closeAll();
 // The browser polls with an account-only credential object. Exercise the actual
 // status function and verify tracing resolves the task's workflow and node plan.
 const source=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
+const selectorSource=source.slice(source.indexOf('function selectTaskVideoOutput('),source.indexOf('function writeTaskState('));
 const statusSource=source.slice(source.indexOf('async function runningHubTaskState('),source.indexOf('let monitorBusy=false;'));
 const received=[];
 const stored={...task,key:'private-task-key',accountId:'private-account-id',status:'running'};
 let providerReply={code:804,data:{netWssUrl:url}};
 let lookups=0;
+let archiveClassifications=0;
 const registry={get(id){lookups++;assert.equal(id,task.taskId);return stored;}};
 const observer={observe(item,progress){received.push({item,progress});return true;}};
 const observe=(taskId,url)=>observeRegisteredH3Progress({taskId,url,registry,monitor:observer});
-const state=vm.runInNewContext(statusSource+';runningHubTaskState',{
+const state=vm.runInNewContext(selectorSource+statusSource+';runningHubTaskState',{
   rhJson:async()=>providerReply,observeH3Progress:observe,rifeProgressMessage,
+  MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_CANVAS_MP4_SOURCE,isMotionFlyWorkflow,
+  selectFinalVideoOutput,selectOriginalVideoArchive,validProviderUrl,
+  providerExecutionSeconds:()=>1067,
+  classifyOutputArchives:async outputs=>{archiveClassifications++;return outputs;},
   taskRegistry:{get(){return stored;}}
 });
 assert.equal((await state(task.taskId,{key:'private-task-key'},'private-account-id')).state,'running');
@@ -140,6 +149,21 @@ stored.status='running';
 assert.equal(observeRegisteredH3Progress({taskId:task.taskId,url,registry,
   monitor:{observe(){throw Error('optional diagnostics unavailable');}}}),false,
   'Observer failure cannot fail an accepted paid submission');
+
+const finalOutput={fileType:'mp4',fileUrl:'https://rh-hk-images.xiaoyaoyou.com/owner/output/final.mp4',nodeId:'490'};
+const legacyZip={fileType:'zip',fileUrl:'https://rh-hk-images.xiaoyaoyou.com/owner/output/archive.zip',nodeId:'496'};
+stored.workflow=MOTIONFLY_HD_NAME;
+providerReply={code:0,data:[legacyZip,finalOutput]};
+const completed=await state(task.taskId,{key:stored.key},stored.accountId);
+assert.equal(completed.state,'success');
+assert.equal(completed.outputs.length,1);
+assert.equal(completed.outputs[0].fileUrl,finalOutput.fileUrl);
+assert.equal(archiveClassifications,0);
+providerReply={code:0,data:[legacyZip]};
+assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).state,'waiting_output');
+stored.workflow=MOTIONFLY_LEGACY_ZIP_NAME;
+assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).state,'success');
+assert.equal(archiveClassifications,1);
 console.log('PASS: read-only H3 node timing, partial-stream timestamps, binary/privacy guards, trusted WSS destinations and terminal cleanup; no task submission');
 
 // Only the fixed private inventory profile may return its text outside the log.

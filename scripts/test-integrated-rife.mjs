@@ -15,7 +15,8 @@ const source=(frames,audio=true,w=1080,h=1920)=>({...h3PhotoPlan(w,h),inferenceP
 const native=s=>turbo8GraphForInputs({...models,source:s,imageName:'photo.png',videoName:'video.mp4'});
 const fly=compileMotionFlyHD(read('motionfly-hd-runninghub.json')),koh=read('current-api.json');
 for(const original of [koh,fly,native(source(361)),native(source(6,false)),native(source(48,true,1920,1080))]){
-  const before=JSON.stringify(original),g=withOriginalVideoArchive(withIntegratedRife60(original));
+  const before=JSON.stringify(original),interpolated=withIntegratedRife60(original);
+  const g=original===fly?interpolated:withOriginalVideoArchive(interpolated);
   assert.equal(JSON.stringify(original),before,'Source builders remain untouched');
   assert.equal(Object.values(g).filter(n=>n.class_type==='RIFEInterpolation').length,1);
   assert.deepEqual(g[id].inputs.images,original['490'].inputs.images);

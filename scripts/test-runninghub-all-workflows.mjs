@@ -97,6 +97,7 @@ try{
       rifeSource:workflowKey==='rife60'?{width:1920,height:1080}:undefined,h3Source});
     assert.match(result.taskId,/^\d{19}$/);assert.ok(result.submittedAt);
     assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
+    assert.equal(result.resultArchiveExpected,workflowKey!=='motionflyHD');
     if(workflowKey==='motionflyHD'){
       assert.match(result.motionFlyPreviewPrefix,/^MotionFly_[a-f0-9]{32}$/);
       assert.equal(created.at(-1)['490'].inputs.filename_prefix,result.motionFlyPreviewPrefix);
@@ -125,9 +126,18 @@ try{
     if(INTEGRATED_RIFE_WORKFLOWS.has(name))assert.equal(graph['490'].inputs.frame_rate,60);
   }
   assert.equal(submitted.rife60['2'].inputs.batch_size,8,'Actual Plus token payload receives the adaptive batch');
-  for(const graph of Object.values(submitted)){
+  for(const [name,graph] of Object.entries(submitted)){
+    if(name==='motionflyHD'){
+      const exporters=Object.entries(graph).filter(([,node])=>
+        ['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(node.class_type));
+      assert.deepEqual(exporters.map(([id])=>id),['490']);
+      assert.equal(graph['490'].inputs.format,'video/h264-mp4');
+      assert.equal(graph['490'].inputs.save_output,true);
+      assert.equal(graph['490'].inputs.no_preview,false);
+      continue;
+    }
     const zip=Object.values(graph).find(n=>n.class_type==='CompressImages');
-    assert.ok(zip,'All six active workflows must export their original MP4 in a ZIP');
+    assert.ok(zip,name+' exports its original MP4 in a ZIP');
     const select=graph[zip.inputs['images or video_path'][0]];
     assert.equal(select.class_type,'VHS_SelectFilename');assert.equal(select.inputs.index,-1);
     const video=graph[select.inputs.filenames[0]];
@@ -166,7 +176,7 @@ try{
   assert.deepEqual(hd['489'].inputs.width,['497',0]);
   assert.deepEqual(hd['489'].inputs.height,['498',0]);
   assert.ok(!JSON.stringify(hd).includes('nvidia_rtx_vsr'),'Actual Standard/Plus payloads cannot reintroduce VSR');
-  assert.deepEqual(hd['496'].inputs['images or video_path'],['494',0]);
+  assert.deepEqual(hd['490'].inputs.audio,['33',2]);
   for(const [frames,samplers] of [[482,5],[2401,21]]){
     const priorCount=created.length;
     await context.createTask({apiKey:key,workflowId:'unused-api-template',workflowKey:'minimaxH3Akatz',mode:'plus',

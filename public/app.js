@@ -309,7 +309,7 @@ function hasReadyRunningHubAccount(){
 }
 function readAkatzRecipe(){return $('#akatzRecipeSelect')?.value==='turbo8'?'turbo8':'remake';}
 function workflowName(){
-  if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD + ZIP';
+  if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
   if(state.workflow==='minimaxH3AkatzV3')return 'MiniMax H3 · Akatz v3 · 1080p';
   if(state.workflow==='minimaxH3Akatz')return readAkatzRecipe()==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':'MiniMax H3 · Akatz V1.5 Native · 1080p · Versi dasar';
   if(state.workflow==='minimaxH3')return 'MiniMax H3 · Motion Control · 1080p';
@@ -719,7 +719,7 @@ function selectTaskOutputs(outputs,kind,taskId,accountId){
   const archive=items.find(o=>isArchive(o)&&!isFrame(o));
   const frames=items.find(o=>isArchive(o)&&isFrame(o));
   const video=(kind==='diagnostic'?items.find(o=>String(o.nodeId)==='393'):null)
-    ||items.find(o=>String(o.fileType||'').toLowerCase().includes('video')||/\.mp4(?:\?|$)/i.test(String(o.fileUrl||'')));
+    ||items.find(o=>/video|^mp4$/i.test(String(o.fileType||''))||/\.mp4(?:\?|$)/i.test(String(o.fileUrl||'')));
   const referenceMask=kind==='diagnostic'
     ?(items.find(o=>String(o.nodeId)==='394')||items.find(o=>String(o.fileType||'').toLowerCase().includes('image')))
     :null;
