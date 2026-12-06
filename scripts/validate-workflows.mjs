@@ -54,19 +54,16 @@ assert.deepEqual(motionfly['308'].inputs.image,['30',0]);
 assert.deepEqual(motionfly['418'].inputs.reference_image,['308',0]);
 assert.equal(motionfly['418'].inputs.replacement_mode,false);
 assert.equal(motionfly['417'].inputs.context_length,101);assert.equal(motionfly['417'].inputs.context_overlap,32);
-for(const id of ['490','493']){
-  assert.equal(motionfly[id].inputs.crf,14);
-  assert.deepEqual(motionfly[id].inputs.audio,['33',2]);
-  assert.deepEqual(motionfly[id].inputs.frame_rate,['239',0]);
-  assert.deepEqual(motionfly[id].inputs.images,['489',0]);
-}
-assert.equal(motionfly['493'].inputs.save_output,false);
-assert.equal(motionfly['494'].class_type,'VHS_SelectFilename');
-assert.equal(motionfly['494'].inputs.index,-1);
-assert.deepEqual(motionfly['494'].inputs.filenames,['493',0]);
-assert.equal(motionfly['496'].class_type,'CompressImages');
-assert.deepEqual(motionfly['496'].inputs['images or video_path'],['494',0]);
-assert.equal(motionfly['496'].inputs.filename_prefix,'MotionFly_1080HD_ZIP_R2');
+const final=motionfly['490'].inputs;
+assert.equal(final.crf,14);
+assert.equal(final.format,'video/h264-mp4');
+assert.equal(final.save_output,true);
+assert.equal(final.no_preview,false);
+assert.deepEqual(final.audio,['33',2]);
+assert.deepEqual(final.frame_rate,['239',0]);
+assert.deepEqual(final.images,['489',0]);
+assert.deepEqual(Object.entries(motionfly).filter(([,node])=>node.class_type==='VHS_VideoCombine').map(([id])=>id),['490']);
+assert.ok(!Object.values(motionfly).some(node=>['CompressImages','VHS_SelectFilename'].includes(node.class_type)));
 assert.ok(!motionfly['500']&&!motionfly['501'],'Masks must be computed from this run, without old History dependencies');
 assert.ok(!Object.values(motionfly).some(node=>['SetNode','GetNode','ComfySwitchNode','Note'].includes(node.class_type)));
 for(const [id,node] of Object.entries(motionfly)){
@@ -76,4 +73,4 @@ for(const [id,node] of Object.entries(motionfly)){
 }
 const broken=structuredClone(editor);broken.nodes=broken.nodes.filter(n=>String(n.id)!=='30');
 assert.throws(()=>compileMotionFlyHD(broken),/input tidak tersedia/,'Missing photo must fail before a task is submitted');
-console.log('PASS: adaptive MotionFly reference/HD sizing; complete SAM3 generation, original 24 FPS, HD/audio/preview/ZIP connected; KOH (1) unchanged.');
+console.log('PASS: adaptive MotionFly reference and HD sizing, SAM3 generation, source FPS and audio, and one MP4 output from node 490.');

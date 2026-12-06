@@ -7,14 +7,22 @@ import {withIntegratedRife60} from '../integrated-rife.js';
 import {runningHubWorkflowContent} from '../runninghub-workflow-content.js';
 
 const read=file=>JSON.parse(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8'));
-const graph=withIntegratedRife60(compileMotionFlyHD(read('workflows/motionfly-hd-runninghub.json')));
+const motionFly=withIntegratedRife60(compileMotionFlyHD(read('workflows/motionfly-hd-runninghub.json')));
+const motionFlyEditor=JSON.parse(runningHubWorkflowContent(motionFly));
+const encoderNodes=motionFlyEditor.nodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type));
+assert.deepEqual(encoderNodes.map(n=>n.id),[490]);
+assert.deepEqual(encoderNodes[0].outputs,[]);
+assert.equal(encoderNodes[0].widgets_values_named.frame_rate,60);
+const graph=withIntegratedRife60(read('workflows/current-api.json'));
 const before=structuredClone(graph),fixed=withOriginalVideoArchive(graph);
 assert.deepEqual(graph,before,'Migration cannot mutate the inference recipe');
 const changed=Object.keys(fixed).filter(id=>JSON.stringify(fixed[id])!==JSON.stringify(before[id]));
-assert.deepEqual(changed,['493'],'MotionFly only changes the encoder feeding its ZIP');
-assert.equal(fixed['493'].class_type,'VideoCombineV2');
-assert.deepEqual(fixed['493'].inputs,before['493'].inputs,'Frames, audio, 60 FPS, CRF, color format and preview policy stay exact');
-assert.deepEqual(fixed['494'],before['494']);assert.deepEqual(fixed['496'],before['496']);
+assert.deepEqual(changed,['900001','900002','900003']);
+assert.equal(fixed['900001'].class_type,'VideoCombineV2');
+for(const field of ['images','audio','frame_rate','crf','pix_fmt','format'])
+  assert.deepEqual(fixed['900001'].inputs[field],before['490'].inputs[field],field);
+assert.deepEqual(fixed['900002'].inputs.filenames,['900001',0]);
+assert.deepEqual(fixed['900003'].inputs['images or video_path'],['900002',0]);
 assert.equal(withOriginalVideoArchive(fixed),fixed,'Already migrated graphs cannot add a second encoder or ZIP');
 assert.deepEqual(withRunningHubVideoOutputs(fixed),fixed);
 
@@ -35,9 +43,9 @@ for(const link of serialized.links){
   assert.equal(target.inputs[link[4]].link,link[0]);
 }
 assert.deepEqual(nodes.get(490).outputs,[],'Unlinked original VHS save keeps its current zero-output contract');
-assert.equal(nodes.get(493).type,'VideoCombineV2');
-assert.deepEqual(nodes.get(493).widgets_values_named,
-  Object.fromEntries(Object.entries(fixed['493'].inputs).filter(([,v])=>!Array.isArray(v))),
+assert.equal(nodes.get(900001).type,'VideoCombineV2');
+assert.deepEqual(nodes.get(900001).widgets_values_named,
+  Object.fromEntries(Object.entries(fixed['900001'].inputs).filter(([,v])=>!Array.isArray(v))),
   'Native serializer retains every explicit scalar widget');
 
 const originalEditor=read('workflows/motionfly-hd-runninghub.json');
@@ -55,4 +63,4 @@ for(const original of originalEditor.nodes){
 assert.deepEqual(withRunningHubVideoOutputsEditor(migrated),migrated);
 const invalid={'1':{class_type:'VHS_VideoCombine',inputs:{}},'2':{class_type:'VHS_SelectFilename',inputs:{filenames:['1',1]}}};
 assert.throws(()=>withRunningHubVideoOutputs(invalid),{code:'RH_WEB_INVALID_GRAPH'});
-console.log('PASS: removed-port migration preserves MotionFly frames/audio/60 FPS/encoding/ZIP, native prompt/editor links, registered ports, immutable recipes and idempotence');
+console.log('PASS: MotionFly has a single 60 FPS MP4 output. The other archive builder retains native editor links, encoding controls and idempotence.');

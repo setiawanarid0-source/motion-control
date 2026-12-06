@@ -10,7 +10,7 @@ import {createHash} from 'node:crypto';
 import axios from 'axios';
 import {validProviderUrl,MOTION_VIDEO_RETENTION_MS} from './motion-result-bucket.js';
 import {selectOriginalVideoArchive} from './runninghub-output.js';
-import {MOTIONFLY_HD_NAME,isMotionFlyMp4Source} from './motionfly-hd-workflow.js';
+import {MOTIONFLY_HD_NAME,isMotionFlyMp4Source,isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
 
 export const ORIGINAL_VIDEO_SOURCE='workflow-zip-v1';
 const run=promisify(execFile);
@@ -52,7 +52,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
   const pending=new Map();
   async function ensure(taskId){
     const id=String(taskId),task=registry.get(id);
-    if(!task||task.status!=='success'||isMotionFlyMp4Source(task.resultSource))return false;
+    if(!task||task.status!=='success'||task.workflow===MOTIONFLY_HD_NAME||isMotionFlyMp4Source(task.resultSource))return false;
     if(!Number.isFinite(Date.parse(task.finishedAt)))throw Error('Waktu selesai video belum tersedia.');
     if(clock()>=Date.parse(task.finishedAt)+MOTION_VIDEO_RETENTION_MS)throw Error('Masa simpan video sudah berakhir.');
     if(pending.has(id))return pending.get(id);
@@ -99,7 +99,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
       // Older MotionFly tasks can still look up their released MP4 when a
       // ZIP is missing. Verified ZIP copies keep their normal playback path.
       const task=registry.get(taskId);
-      if(task?.workflow===MOTIONFLY_HD_NAME&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)return false;
+      if(isMotionFlyWorkflow(task?.workflow)&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)return false;
       throw error;
     }
   }
