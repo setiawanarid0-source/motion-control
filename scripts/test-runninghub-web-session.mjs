@@ -621,7 +621,7 @@ test('output lookup keeps the exact task ID and does not substitute another rend
   assert.equal(late.code,0);assert.deepEqual(late.data,[]);
 }));
 
-test('settlement keeps exact-task results pending until both files are released',()=>fixture(async({service,calls,setHandler})=>{
+test('settlement keeps withheld exact-task outputs unavailable',()=>fixture(async({service,calls,setHandler})=>{
   const {key}=await service.connect(exported);calls.length=0;
   let released=false;
   setHandler(async config=>{
@@ -642,6 +642,10 @@ test('settlement keeps exact-task results pending until both files are released'
   assert.equal(receipt.taskStatus,'SUCCESS');
   assert.equal(receipt.resultStatus,'PENDING_SETTLEMENT');
   assert.equal(receipt.taskMetrics.taskCostTime,1067);
+  assert.deepEqual(receipt.outputPublication.history,[
+    {nodeId:null,fileType:'mp4',resultStatus:'PENDING_SETTLEMENT',hasFileUrl:true,pendingAssetCount:1},
+    {nodeId:null,fileType:'zip',resultStatus:'PENDING_SETTLEMENT',hasFileUrl:false,pendingAssetCount:1}
+  ]);
   assert.doesNotMatch(JSON.stringify([pending,receipt]),/private-pending-asset|unreleased.mp4/);
   released=true;
   const ready=await service.request('/task/openapi/outputs',key,{taskId:renderId});
@@ -651,6 +655,45 @@ test('settlement keeps exact-task results pending until both files are released'
   assert.deepEqual(ready.data.map(x=>x.taskCostTime),[1067,1067]);
   assert.ok(calls.every(x=>['/task/list','/api/output/v2/history'].includes(new URL(x.url).pathname)));
 }));
+
+test('a held ZIP does not block an independently published MotionFly final MP4',()=>fixture(async({service,calls,setHandler})=>{
+  const {key}=await service.connect(exported);
+  const prefix='MotionFly_'+'b'.repeat(32);
+  const fileUrl='https://rh-hk-images.xiaoyaoyou.com/owner/output/'+prefix+'_00001.mp4';
+  const mp4={taskId:renderId,outputType:'mp4',nodeId:'490',resultStatus:'AVAILABLE',fileUrl};
+  const zip={taskId:renderId,outputType:'zip',nodeId:'496',resultStatus:'PENDING_SETTLEMENT',pendingAssets:[]};
+  let history=[zip,mp4],taskResultStatus;
+  calls.length=0;
+  setHandler(async config=>{
+    const route=new URL(config.url).pathname;
+    if(route==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:'SUCCESS',
+      resultStatus:taskResultStatus}]}};
+    assert.equal(route,'/api/output/v2/history');
+    return {code:0,data:{records:history}};
+  });
+  const lookup=()=>service.request('/task/openapi/outputs',key,{taskId:renderId});
+  assert.deepEqual((await lookup()).data.map(x=>x.fileUrl),[fileUrl]);
+  history=[zip,{...mp4,nodeId:undefined}];
+  assert.deepEqual((await lookup()).data.map(x=>x.fileUrl),[fileUrl]);
+  for(history of [
+    [zip,{...mp4,resultStatus:undefined}],
+    [zip,{...mp4,fileUrl:'https://unrelated.invalid/output/'+prefix+'_00001.mp4'}],
+    [zip,{...mp4,nodeId:'493'}],
+    [zip,{...mp4,taskId:'2110000000000001234'}],
+    [{...zip,nodeId:undefined},mp4],
+    [{...zip,pendingAssets:['private-pending-asset']},mp4],
+    [zip,mp4,{...mp4,resultStatus:'PENDING_SETTLEMENT'}]
+  ]){
+    const output=await lookup();
+    assert.equal(output.resultStatus,'PENDING_SETTLEMENT');
+    assert.deepEqual(output.data,[]);
+  }
+  history=[zip,mp4];
+  taskResultStatus='PENDING_SETTLEMENT';
+  calls.length=0;
+  assert.equal((await lookup()).resultStatus,'PENDING_SETTLEMENT');
+  assert.deepEqual(calls.map(x=>new URL(x.url).pathname),['/task/list']);
+},{motionFlyOutputForTask:(_key,id)=>id===renderId?{prefix:'MotionFly_'+'b'.repeat(32),canvas:{}}:null}));
 
 test('MotionFly uses the authorized canvas MP4 before history exports and keeps settlement closed',async()=>{
   const prefix='MotionFly_'+'a'.repeat(32);
@@ -701,7 +744,7 @@ test('MotionFly uses the authorized canvas MP4 before history exports and keeps 
     calls.length=0;
     assert.equal((await fetchOutputs()).data[0].fileUrl,oldResult);
     assert.ok(calls.every(c=>new URL(c.url).hostname==='www.runninghub.ai'));
-  },{canvasPreviewForTask:(_key,id)=>id===renderId?canvas:null});
+  },{motionFlyOutputForTask:(_key,id)=>id===renderId?{prefix,canvas}:null});
 });
 
 test('web monitoring includes native task filters and recovers queued, running and failed accepted tasks without resubmission',()=>fixture(async({service,calls,setHandler})=>{
