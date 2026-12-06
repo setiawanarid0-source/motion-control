@@ -74,12 +74,17 @@ try{
     imageFile:{originalname:'reference.png'},videoFile:{originalname:'driver.mp4'}});
   assert.equal(native.length,2);assert.equal(native[0].instanceType,'default');assert.equal(native[1].instanceType,'plus');
   const prompts=native.map(payload=>JSON.parse(payload.promptContent));
-  assert.deepEqual(prompts[0].prompt,prompts[1].prompt,'Standard and Plus submit the exact same MotionFly+RIFE graph and overrides');
+  const prefix=prompt=>prompt.prompt['490'].inputs.filename_prefix;
+  const normalizePrefix=prompt=>JSON.parse(JSON.stringify(prompt).replaceAll(prefix(prompt),'MotionFly_fixture'));
+  for(const prompt of prompts)assert.match(prefix(prompt),/^MotionFly_[a-f0-9]{32}$/);
+  assert.notEqual(prefix(prompts[0]),prefix(prompts[1]),'Each submission has its own final preview filename');
+  assert.deepEqual(normalizePrefix(prompts[0]).prompt,normalizePrefix(prompts[1]).prompt,
+    'Standard and Plus preserve the same MotionFly+RIFE recipe and overrides');
   assert.equal(prompts[0].prompt['760060'].class_type,'RIFEInterpolation');
   const normalize=payload=>{const copy=structuredClone(payload);delete copy.instanceType;delete copy.clientId;
-    copy.promptContent=JSON.parse(copy.promptContent);delete copy.promptContent.client_id;return copy;};
-  assert.deepEqual(normalize(native[0]),normalize(native[1]),'Only instanceType and per-request UUIDs differ in native create');
-  console.log('PASS: real MotionFly native payload mode pair, identical graph hash '+createHash('sha256').update(JSON.stringify(prompts[0].prompt)).digest('hex')+'; provider stub only');
+    copy.promptContent=normalizePrefix(JSON.parse(copy.promptContent));delete copy.promptContent.client_id;return copy;};
+  assert.deepEqual(normalize(native[0]),normalize(native[1]),'Only machine and submission identifiers differ in native create');
+  console.log('PASS: real MotionFly native payload mode pair, matching graph hash '+createHash('sha256').update(JSON.stringify(normalizePrefix(prompts[0]).prompt)).digest('hex')+'; provider stub only');
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
 const buttonModes=[...html.matchAll(/class="mode-card(?: selected)?" data-mode="([^"]+)"/g)].map(x=>x[1]);
 assert.deepEqual(buttonModes,['standard','plus'],'Only Standard and Plus buttons, in that order');

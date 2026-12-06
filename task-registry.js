@@ -83,7 +83,8 @@ export function createTaskRegistry({dir,encrypt,decrypt,now=()=>Date.now()}){
       resultUrl:null,referenceMaskUrl:null,error:null,cameraQA:null,
       resultArchiveExpected:task.resultArchiveExpected===true,
       statusDetail:null,providerCode:null,deliveryNote:null,
-      providerRuntimeSeconds:null,providerTimingCheckedAt:null,inputDiagnostics:task.inputDiagnostics||null
+      providerRuntimeSeconds:null,providerTimingCheckedAt:null,inputDiagnostics:task.inputDiagnostics||null,
+      ...(task.motionFlyPreviewPrefix?{motionFlyPreviewPrefix:task.motionFlyPreviewPrefix}:{})
     };
     tasks.unshift(entry);
     commit(tasks);

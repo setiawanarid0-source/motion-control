@@ -10,7 +10,7 @@ import {createHash} from 'node:crypto';
 import axios from 'axios';
 import {validProviderUrl,MOTION_VIDEO_RETENTION_MS} from './motion-result-bucket.js';
 import {selectOriginalVideoArchive} from './runninghub-output.js';
-import {MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_MP4_SOURCE} from './motionfly-hd-workflow.js';
+import {MOTIONFLY_HD_NAME,isMotionFlyMp4Source} from './motionfly-hd-workflow.js';
 
 export const ORIGINAL_VIDEO_SOURCE='workflow-zip-v1';
 const run=promisify(execFile);
@@ -52,7 +52,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
   const pending=new Map();
   async function ensure(taskId){
     const id=String(taskId),task=registry.get(id);
-    if(!task||task.status!=='success'||task.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
+    if(!task||task.status!=='success'||isMotionFlyMp4Source(task.resultSource))return false;
     if(!Number.isFinite(Date.parse(task.finishedAt)))throw Error('Waktu selesai video belum tersedia.');
     if(clock()>=Date.parse(task.finishedAt)+MOTION_VIDEO_RETENTION_MS)throw Error('Masa simpan video sudah berakhir.');
     if(pending.has(id))return pending.get(id);
@@ -85,7 +85,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
         if(bucket.ready)await bucket.mirror(original,{sourceFile:receipt.file,sha256:receipt.sha256});
         else await archive.storeOriginal(original,receipt.file);
         // The published MP4 can arrive while a ZIP fallback is being copied.
-        if(registry.get(id)?.resultSource===MOTIONFLY_FINAL_MP4_SOURCE)return false;
+        if(isMotionFlyMp4Source(registry.get(id)?.resultSource))return false;
         registry.update(id,{status:'success',resultSource:ORIGINAL_VIDEO_SOURCE,resultArchiveUrl:zipUrl,
           resultOriginalSHA256:receipt.sha256,resultOriginalBytes:receipt.bytes});
         return true;

@@ -4,6 +4,8 @@ export const MOTIONFLY_HD_ID='motionflyHD';
 export const MOTIONFLY_HD_NAME='MotionFly · 1080 HD + ZIP';
 export const MOTIONFLY_FINAL_VIDEO_NODE='490';
 export const MOTIONFLY_FINAL_MP4_SOURCE='motionfly-final-node-v1';
+export const MOTIONFLY_CANVAS_MP4_SOURCE='motionfly-canvas-preview-v1';
+export const isMotionFlyMp4Source=source=>[MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_CANVAS_MP4_SOURCE].includes(source);
 export const RETIRED_R4_WORKFLOWS=new Set(['r15','koh1AntiObject','r4Lab']);
 
 export function compileMotionFlyHD(editor){

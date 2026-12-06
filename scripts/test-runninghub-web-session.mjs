@@ -7,6 +7,8 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import {createRunningHubWebSession,parseRunningHubSession,isRunningHubWebKey} from '../runninghub-web-session.js';
+import {captureMotionFlyCanvasPreview} from '../runninghub-canvas-preview.js';
+import {MOTIONFLY_CANVAS_MP4_SOURCE} from '../motionfly-hd-workflow.js';
 import {runningHubWebBalance,webBalanceNumber,webBalanceEncoding,webLedgerBalanceNumber} from '../runninghub-web-balance.js';
 import {canGenerateWithAccount,rankGenerationAccounts} from '../runninghub-account-priority.js';
 import {partitionAccountRefresh} from '../account-eligibility.js';
@@ -14,7 +16,7 @@ import {partitionAccountRefresh} from '../account-eligibility.js';
 const time=Date.UTC(2026,10,8),userId='2110000000000000001',renderId='2110000000000000999';
 const jwt=(sub=userId,exp=time/1000+3600)=>'eyJhbGciOiJIUzI1NiJ9.'+Buffer.from(JSON.stringify({sub,exp})).toString('base64url')+'.fixture-signature';
 const exported={site:'runninghub.ai',access:jwt(),refresh:'fixture-refresh-token',identify:'fixture_identify',comfyAuth:'fixture-comfy-token'};
-async function fixture(run){
+async function fixture(run,options={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-rh-web-')),calls=[],secret=crypto.randomBytes(32);
   let clock=time;
   const encrypt=value=>{
@@ -43,9 +45,11 @@ async function fixture(run){
     throw Error('Unexpected fixture route '+route);
   };
   const http={request:async config=>{
-    calls.push(config);return {status:200,data:await handler(config)};
+    calls.push(config);
+    const response=await handler(config);
+    return config.method==='GET'?response:{status:200,data:response};
   }};
-  const reopen=()=>createRunningHubWebSession({dir,encrypt,decrypt,http,now:()=>clock});
+  const reopen=()=>createRunningHubWebSession({dir,encrypt,decrypt,http,now:()=>clock,...options});
   const service=reopen();
   try{await run({dir,calls,service,encrypt,decrypt,reopen,advance:ms=>{clock+=ms;},setHandler:fn=>{handler=fn;}});}
   finally{fs.rmSync(dir,{recursive:true,force:true});}
@@ -647,6 +651,58 @@ test('settlement keeps exact-task results pending until both files are released'
   assert.deepEqual(ready.data.map(x=>x.taskCostTime),[1067,1067]);
   assert.ok(calls.every(x=>['/task/list','/api/output/v2/history'].includes(new URL(x.url).pathname)));
 }));
+
+test('MotionFly uses the authorized canvas MP4 before history exports and keeps settlement closed',async()=>{
+  const prefix='MotionFly_'+'a'.repeat(32);
+  const filename=prefix+'_00001-audio.mp4';
+  const fileUrl='https://rh-hk-images.xiaoyaoyou.com/owner/output/'+filename;
+  const progressUrl='wss://www.runninghub.ai/ws/c_instance?Rh-Comfy-Auth=fixture-socket-grant';
+  const clip={filename,subfolder:'',type:'output',format:'video/h264-mp4',cos_url:fileUrl};
+  const message={node:'490',output:{gifs:[clip]}};
+  assert.equal(captureMotionFlyCanvasPreview({...message,node:'493'},prefix,progressUrl),null);
+  assert.equal(captureMotionFlyCanvasPreview(message,'MotionFly_'+'b'.repeat(32),progressUrl),null);
+  assert.equal(captureMotionFlyCanvasPreview({node:'490',output:{gifs:[{...clip,type:'temp'}]}},prefix,progressUrl),null);
+  const canvas=captureMotionFlyCanvasPreview(message,prefix,progressUrl);
+  await fixture(async({service,calls,setHandler})=>{
+    const {key}=await service.connect(exported);
+    let pending=false,previewAllowed=true,redirect=fileUrl,history=[];
+    setHandler(async config=>{
+      const url=new URL(config.url);
+      if(url.pathname==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:'SUCCESS'}]}};
+      if(url.pathname==='/api/output/v2/history')return {code:0,data:pending?
+        [{taskId:renderId,resultStatus:'PENDING_SETTLEMENT',fileUrl}]:history};
+      if(url.origin==='https://www.runninghub.ai'&&url.pathname==='/view'){
+        assert.equal(url.searchParams.get('filename'),filename);
+        assert.equal(url.searchParams.get('type'),'output');
+        assert.equal(url.searchParams.get('Rh-Comfy-Auth'),'fixture-socket-grant');
+        assert.equal(config.maxRedirects,0);
+        return previewAllowed?{status:302,headers:{location:redirect}}:{status:403};
+      }
+      assert.equal(url.href,fileUrl);
+      assert.equal(config.headers.Authorization,undefined);
+      return {status:206,headers:{'content-type':'video/mp4'}};
+    });
+    const fetchOutputs=()=>service.request('/task/openapi/outputs',key,{taskId:renderId});
+    const direct=await fetchOutputs();
+    assert.deepEqual(direct.data,[{fileUrl,fileType:'mp4',nodeId:'490',
+      resultSource:MOTIONFLY_CANVAS_MP4_SOURCE,taskCostTime:null}]);
+    assert.doesNotMatch(JSON.stringify(direct),/fixture-socket-grant|fixture_identify/);
+    calls.length=0;
+    pending=true;
+    assert.equal((await fetchOutputs()).resultStatus,'PENDING_SETTLEMENT');
+    assert.ok(calls.every(c=>c.method==='POST'),'A pending result must not reach the preview endpoint');
+    pending=false;
+    previewAllowed=false;
+    const oldResult='https://example.com/released.mp4';
+    history=[{taskId:renderId,fileUrl:oldResult,outputType:'mp4',nodeId:'490'}];
+    assert.equal((await fetchOutputs()).data[0].fileUrl,oldResult);
+    previewAllowed=true;
+    redirect='https://unrelated.invalid/output/'+filename;
+    calls.length=0;
+    assert.equal((await fetchOutputs()).data[0].fileUrl,oldResult);
+    assert.ok(calls.every(c=>new URL(c.url).hostname==='www.runninghub.ai'));
+  },{canvasPreviewForTask:(_key,id)=>id===renderId?canvas:null});
+});
 
 test('web monitoring includes native task filters and recovers queued, running and failed accepted tasks without resubmission',()=>fixture(async({service,calls,setHandler})=>{
   const {key}=await service.connect(exported);let state='QUEUED';

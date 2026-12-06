@@ -14,6 +14,8 @@ import {createRunningHubDailyCredit} from './runninghub-daily-credit.js';
 import {RH_POOL_INTERVAL_MS,RH_RENEW_BEFORE_MS,RH_POOL_CACHE_TTL_MS,RH_RECONNECT_CODES,nextRunningHubMaintenance} from './runninghub-maintenance.js';
 import {extractTaskFailure} from './task-failure.js';
 import {safeTaskMetrics,nativeTaskExecutionSeconds} from './rife-task-audit.js';
+import {resolveMotionFlyCanvasPreview} from './runninghub-canvas-preview.js';
+import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_VIDEO_NODE} from './motionfly-hd-workflow.js';
 
 export const RH_WEB_ORIGIN='https://www.runninghub.ai';
 export const isRunningHubWebKey=key=>/^rhweb:[a-f0-9]{64}$/.test(String(key||''));
@@ -75,7 +77,7 @@ const METHODS=new Set(['/uc/getUserInfo','/uc/point/summary','/uc/token/refresh'
   '/task/create','/task/list','/task/cancel','/task/failedReason',
   '/api/output/v2/history']);
 
-export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=()=>Date.now()}){
+export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=()=>Date.now(),canvasPreviewForTask=()=>null}){
   const file=path.join(dir,'runninghub-web-sessions.enc'),refreshing=new Map(),creating=new Map(),comfyRefreshing=new Map(),submitting=new Map();
   const dailyCredits=createRunningHubDailyCredit({get,remember,post,now});
   function read(){
@@ -469,6 +471,12 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
         typeof previous==='boolean'?change.fieldValue===true||change.fieldValue==='true':change.fieldValue;
     }
     graph=withRunningHubVideoOutputs(graph);
+    const finalVideo=payload.motionFlyCanvasPreview&&graph[MOTIONFLY_FINAL_VIDEO_NODE];
+    // A workspace can receive multiple jobs. Bind the final node's filename
+    // to this submission before validating and saving the native canvas.
+    const motionFlyPreviewPrefix=finalVideo?.inputs?.save_output===true?
+      'MotionFly_'+crypto.randomBytes(16).toString('hex'):null;
+    if(motionFlyPreviewPrefix)finalVideo.inputs.filename_prefix=motionFlyPreviewPrefix;
     const workflowContent=runningHubWorkflowContent(graph);
     const workflowId=await workspace(key),clientId=crypto.randomUUID().replaceAll('-','');
     const promptContent=JSON.stringify({client_id:clientId,prompt:graph,
@@ -502,6 +510,8 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     // The editor handles 424 as its explicit concurrency-limit rejection.
     if(Number(result.code)===424&&!result.taskId&&!result.data?.taskId)
       return {...result,msg:'TASK_QUEUE_MAXED'};
+    if(motionFlyPreviewPrefix&&Number(result.code)===0&&result.data?.taskId)
+      return {...result,data:{...result.data,motionFlyPreviewPrefix}};
     return result;
   }
   async function submit(key,payload,options){
@@ -559,6 +569,10 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(task.taskStatus!=='SUCCESS')return {code:804,msg:'RUNNING',
       ...(typeof task.netWssUrl==='string'&&task.netWssUrl.length<=4096?{data:{netWssUrl:task.netWssUrl}}:{})};
     const executionSeconds=nativeTaskExecutionSeconds(task);
+    const settlement=seconds=>({code:0,resultStatus:'PENDING_SETTLEMENT',taskCostTime:seconds,
+      msg:'Render selesai. RunningHub menunggu penyelesaian tagihan sebelum melepas file.',data:[]});
+    if(task.resultStatus==='PENDING_SETTLEMENT')return settlement(executionSeconds);
+    let published=[];
     let fromId='';
     for(let page=0;page<10;page++){
       const data=requireSuccess(await post(key,'/api/output/v2/history',{size:20,current:1,
@@ -566,16 +580,25 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
       const rows=recordList(data),matches=rows.filter(x=>String(x.taskId)===String(id));
       if(matches.some(x=>x.resultStatus==='PENDING_SETTLEMENT')){
         const seconds=executionSeconds??matches.map(nativeTaskExecutionSeconds).find(value=>value!==null)??null;
-        return {code:0,resultStatus:'PENDING_SETTLEMENT',taskCostTime:seconds,
-          msg:'Render selesai. RunningHub menunggu penyelesaian tagihan sebelum melepas file.',data:[]};
+        return settlement(seconds);
       }
       const ready=matches.filter(x=>x.fileUrl);
-      if(ready.length)return {code:0,msg:'SUCCESS',data:ready.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
-        nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)}))};
+      if(ready.length){
+        published=ready;
+        break;
+      }
       const next=rows.at(-1)?.taskId;
       if(!rows.length||!next||String(next)===fromId)break;
       fromId=String(next);
     }
+    const canvas=canvasPreviewForTask(key,String(id));
+    if(canvas){
+      const fileUrl=await resolveMotionFlyCanvasPreview(canvas,get(key),http);
+      if(fileUrl)return {code:0,msg:'SUCCESS',data:[{fileUrl,fileType:'mp4',nodeId:MOTIONFLY_FINAL_VIDEO_NODE,
+        taskCostTime:executionSeconds,resultSource:MOTIONFLY_CANVAS_MP4_SOURCE}]};
+    }
+    if(published.length)return {code:0,msg:'SUCCESS',data:published.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
+      nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)}))};
     // An accepted render can finish before its files appear in history.
     return {code:0,msg:'Render selesai. Menunggu file hasil dari RunningHub.',data:[]};
   }

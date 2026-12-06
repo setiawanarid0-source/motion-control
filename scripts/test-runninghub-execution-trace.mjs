@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import {rifeProgressMessage} from '../rife-task-progress.js';
-import {createExecutionTrace,createH3ExecutionMonitor,allowedProgressUrl,h3NodeClass,observeRegisteredH3Progress} from '../runninghub-execution-trace.js';
+import {createExecutionTrace,createH3ExecutionMonitor,createMotionFlyExecutionMonitor,allowedProgressUrl,
+  h3NodeClass,observeRegisteredH3Progress} from '../runninghub-execution-trace.js';
+import {captureMotionFlyCanvasPreview} from '../runninghub-canvas-preview.js';
+import {MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
 const plan={revision:'motion-transfer-native-1080-v2',samplerCount:1};
 assert.equal(h3NodeClass('1010',plan),'SamplerCustomAdvanced');
 assert.equal(h3NodeClass('1004',plan),'MiniMaxH3ReferenceToVideo');
@@ -76,6 +79,28 @@ assert.equal(akatzMonitor.observe({...task,workflow:'MiniMax H3 · Akatz V1.5 Na
   inputDiagnostics:{revision:'akatz-native-1080-v1',samplerCount:1}},url),true,
   'Akatz must receive the same read-only node timing stream as existing H3');
 akatzMonitor.closeAll();
+const motionFlyTask={taskId:'2113333333333333341',workflow:MOTIONFLY_HD_NAME,
+  motionFlyPreviewPrefix:'MotionFly_'+'a'.repeat(32),status:'running'};
+const previewCandidates=[];
+const canvasMonitor=createMotionFlyExecutionMonitor({WebSocketImpl:Socket,
+  nodeOutput:(task,progressUrl,message)=>{
+    const preview=captureMotionFlyCanvasPreview(message,task.motionFlyPreviewPrefix,progressUrl);
+    if(preview)previewCandidates.push(preview.filename);
+  }});
+assert.ok(observeRegisteredH3Progress({registry:{get:()=>motionFlyTask},
+  taskId:motionFlyTask.taskId,url,monitor:canvasMonitor}));
+const canvasSocket=Socket.instances.at(-1);
+const motionFlyFilename=motionFlyTask.motionFlyPreviewPrefix+'_00001-audio.mp4';
+const canvasOutput=node=>JSON.stringify({type:'executed',data:{node,output:{gifs:[
+  {filename:motionFlyFilename,format:'video/h264-mp4',type:'output'}
+]}}});
+canvasSocket.listeners.message({data:canvasOutput('493')});
+assert.deepEqual(previewCandidates,[]);
+canvasSocket.listeners.message({data:canvasOutput('490')});
+canvasSocket.listeners.message({data:JSON.stringify({type:'execution_success',data:{}})});
+assert.deepEqual(previewCandidates,[motionFlyFilename]);
+assert.equal(canvasSocket.closed,true);
+canvasMonitor.closeAll();
 // The browser polls with an account-only credential object. Exercise the actual
 // status function and verify tracing resolves the task's workflow and node plan.
 const source=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
