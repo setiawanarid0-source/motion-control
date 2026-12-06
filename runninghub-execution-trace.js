@@ -1,9 +1,10 @@
-// Optional, read-only provider progress. Polling remains authoritative.
-// Binary preview frames, URLs, prompts, error text and credentials are ignored.
+// Observe progress and final MotionFly output from the accepted task stream.
+// Diagnostics never include provider URLs, binary frames, prompts or credentials.
 import {akatzNodeClass} from './h3-akatz-motion.js';
 import {TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,turbo8NodeClass} from './h3-akatz-turbo8.js';
 import {AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 import {REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION,remakeNodeClass} from './h3-akatz-remake.js';
+import {MOTIONFLY_HD_NAME} from './motionfly-hd-workflow.js';
 const BASE_NODES={1:'UNETLoader',2:'CLIPLoader',3:'VAELoader',4:'VAELoader',5:'LoraLoaderModelOnly',
   6:'LoraLoaderModelOnly',7:'LoraLoaderModelOnly',8:'MiniMaxH3SigmaShift',30:'LoadImage',
   31:'ImagePadForOutpaint',40:'KSamplerSelect',41:'BasicScheduler',49:'ImageBatchMulti',
@@ -75,10 +76,11 @@ export function observeRegisteredH3Progress({taskId,url,registry,monitor}){
     const task=registry.get(String(taskId));
     if(!task||['success','failed'].includes(task.status))return false;
     return monitor.observe({taskId:task.taskId,workflow:task.workflow,
-      inputDiagnostics:task.inputDiagnostics},url);
+      inputDiagnostics:task.inputDiagnostics,
+      ...(task.motionFlyPreviewPrefix?{motionFlyPreviewPrefix:task.motionFlyPreviewPrefix}:{})},url);
   }catch{return false;}
 }
-export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>Date.now(),emit,diagnosticText}){
+export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>Date.now(),emit,diagnosticText,nodeOutput}){
   let current=null,startedAt=0,partial=true,lastValue=null,finished=false;
   const send=(event,fields={})=>emit({taskId:String(taskId),event,...fields});
   const nodeId=v=>(typeof v==='string'||typeof v==='number')&&/^\d{1,7}$/.test(String(v))?String(v):null;
@@ -102,6 +104,9 @@ export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>
       if(Array.isArray(text)&&text.length===1&&typeof text[0]==='string'&&text[0].length>0&&text[0].length<=8000){
         try{diagnosticText({taskId:String(taskId),text:text[0]});}catch{}
       }
+    }else if(message.type==='executed'&&nodeOutput){
+      const node=nodeId(data.node);
+      if(node)try{nodeOutput({node,output:data.output});}catch{}
     }else if(message.type==='executing'){
       if(data.node===null){finishNode();return;}
       const node=nodeId(data.node);if(node)select(node,false);
@@ -129,7 +134,7 @@ export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>
     }
   },close(){if(!finished&&current!==null)partial=true;finishNode();finished=true;},get finished(){return finished;}};
 }
-function createWorkflowExecutionMonitor({supports,nodeClass,WebSocketImpl=globalThis.WebSocket,log=()=>{},now=()=>Date.now(),diagnosticText }={}){
+function createWorkflowExecutionMonitor({supports,nodeClass,WebSocketImpl=globalThis.WebSocket,log=()=>{},now=()=>Date.now(),diagnosticText,nodeOutput}={}){
   const connections=new Map(),attempts=new Map();
   function close(id){
     const c=connections.get(id);if(!c)return;
@@ -144,7 +149,8 @@ function createWorkflowExecutionMonitor({supports,nodeClass,WebSocketImpl=global
     if(previous.count>=3||now()-previous.at<30000&&previous.count)return false;
     attempts.set(id,{count:previous.count+1,at:now()});
     let socket;try{socket=new WebSocketImpl(url);}catch{log({taskId:id,event:'stream_unavailable'});return false;}
-    const trace=createExecutionTrace({taskId:id,plan:task.inputDiagnostics,nodeClass,now,emit:log,diagnosticText});
+    const trace=createExecutionTrace({taskId:id,plan:task.inputDiagnostics,nodeClass,now,emit:log,diagnosticText,
+      nodeOutput:nodeOutput&&((message)=>nodeOutput(task,url,message))});
     const timeout=setTimeout(()=>close(id),2*60*60*1000);timeout.unref?.();
     const connection={socket,trace,timeout};connections.set(id,connection);
     socket.addEventListener('open',()=>log({taskId:id,event:'stream_open'}));
@@ -173,5 +179,9 @@ export function rifeNodeClass(node){return ({1:'VHS_LoadVideo',2:'RIFEInterpolat
 export function createRifeExecutionMonitor(options={}){
   return createWorkflowExecutionMonitor({...options,nodeClass:rifeNodeClass,
     supports:task=>/^RIFE ·/.test(String(task?.workflow))});
+}
+export function createMotionFlyExecutionMonitor(options={}){
+  return createWorkflowExecutionMonitor({...options,
+    supports:task=>task.workflow===MOTIONFLY_HD_NAME&&Boolean(task.motionFlyPreviewPrefix)});
 }
 

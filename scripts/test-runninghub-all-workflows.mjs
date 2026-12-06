@@ -88,7 +88,7 @@ try{
   const filePath=path.join(dir,'source.bin');fs.writeFileSync(filePath,'fixture-original-media');
   const media={path:filePath,originalname:'source.bin',mimetype:'video/mp4',size:22};
   const source={...h3PhotoPlan(1143,2048),fps:24,totalFrames:49,hasAudio:true,sceneCuts:[],driverCanvas:[736,1280],file:media};
-  const submitted={},pairs={};
+  const submitted={},pairs={},motionFlyPrefixes=new Set();
   for(const workflowKey of Object.keys(workflowGraphs))for(const mode of ['standard','plus']){
     const h3Source=workflowKey==='minimaxH3'?{...source,inferenceProfile:H3_DEFAULT_PROFILE}:
       workflowKey.startsWith('minimaxH3Akatz')?{...source,inferenceProfile:AKATZ_PROFILE}:undefined;
@@ -97,6 +97,12 @@ try{
       rifeSource:workflowKey==='rife60'?{width:1920,height:1080}:undefined,h3Source});
     assert.match(result.taskId,/^\d{19}$/);assert.ok(result.submittedAt);
     assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
+    if(workflowKey==='motionflyHD'){
+      assert.match(result.motionFlyPreviewPrefix,/^MotionFly_[a-f0-9]{32}$/);
+      assert.equal(created.at(-1)['490'].inputs.filename_prefix,result.motionFlyPreviewPrefix);
+      assert.ok(!motionFlyPrefixes.has(result.motionFlyPreviewPrefix));
+      motionFlyPrefixes.add(result.motionFlyPreviewPrefix);
+    }
     (pairs[workflowKey]||={})[mode]=created.at(-1);
     submitted[workflowKey]=created.at(-1);
   }
@@ -109,6 +115,7 @@ try{
       assert.equal(plus['2'].inputs.batch_size,8,'Plus preserves the existing adaptive RIFE batch');
       plus['2'].inputs.batch_size=standard['2'].inputs.batch_size;
     }
+    if(name==='motionflyHD')plus['490'].inputs.filename_prefix=standard['490'].inputs.filename_prefix;
     assert.deepEqual(standard,plus,name+' recipe, links and output must be preserved between machines');
   }
   assert.deepEqual([...INTEGRATED_RIFE_WORKFLOWS],['current','motionflyHD'],'Only KOH and MotionFly retain automatic RIFE');

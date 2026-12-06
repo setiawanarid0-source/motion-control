@@ -34,8 +34,11 @@ import {H3_DEFAULT_PROFILE,prepareH3Input,h3GraphForInputs,h3ExecutionPlan} from
 import {providerExecutionSeconds,taskTimingReport,auditCompletedH3Timings} from './runninghub-task-timing.js';
 import {selectFinalVideoOutput,selectOriginalVideoArchive,selectFrameDiagnosticArchive,withOriginalVideoArchive} from './runninghub-output.js';
 import {createOriginalVideoDelivery,ORIGINAL_VIDEO_SOURCE} from './original-video-delivery.js';
-import {compileMotionFlyHD,MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_FINAL_MP4_SOURCE} from './motionfly-hd-workflow.js';
-import {createH3ExecutionMonitor,createRifeExecutionMonitor,observeRegisteredH3Progress} from './runninghub-execution-trace.js';
+import {compileMotionFlyHD,MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_FINAL_MP4_SOURCE,
+  MOTIONFLY_CANVAS_MP4_SOURCE} from './motionfly-hd-workflow.js';
+import {createH3ExecutionMonitor,createRifeExecutionMonitor,createMotionFlyExecutionMonitor,
+  observeRegisteredH3Progress} from './runninghub-execution-trace.js';
+import {captureMotionFlyCanvasPreview} from './runninghub-canvas-preview.js';
 import {safeH3Profile,safeH3FaceFocus,safeH3Conditioning,safeH3Result} from './h3-safe-benchmark.js';
 import {longH3Profile,longH3Result,longH3ModelChoices,runLongH3Deployment} from './h3-long-benchmark.js';
 import {consistencyH3Profile,consistencyModelChoices,installConsistencyTrial} from './h3-consistency-trial.js';
@@ -154,7 +157,9 @@ function decrypt(token) {
 const tokenMigration=migrateRunningHubAccessTokens({dir:DATA_DIR,encrypt,decrypt});
 console.info('RunningHub access-token migration',JSON.stringify(tokenMigration));
 const taskRegistry=createTaskRegistry({dir:DATA_DIR,encrypt,decrypt});
-const runningHubWeb=createRunningHubWebSession({dir:DATA_DIR,encrypt,decrypt});
+const motionFlyCanvasOutputs=new Map();
+const runningHubWeb=createRunningHubWebSession({dir:DATA_DIR,encrypt,decrypt,
+  canvasPreviewForTask:(key,id)=>taskRegistry.get(id)?.key===key?motionFlyCanvasOutputs.get(id):null});
 const motionResults=createMotionResultArchive({dir:path.join(DATA_DIR,'motion-results')});
 const bucketResults=createMotionResultBucket();
 const classifyOutputArchives=createOutputArchiveClassifier({validUrl:validProviderUrl});
@@ -248,13 +253,17 @@ function writeTaskState(taskId,result){
   if(result.state==='success'){
     const outputs=Array.isArray(result.outputs)?result.outputs:[];
     const video=selectTaskVideoOutput(outputs,previous);
+    const canvas=video?.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE;
+    const savedCanvas=previous?.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE;
     const zip=selectOriginalVideoArchive(outputs);
     const frames=selectFrameDiagnosticArchive(outputs);
     const mask=outputs.find(x=>String(x.nodeId)==='394');
-    patch.resultUrl=video?.fileUrl||previous?.resultUrl||(zip&&previous?.accountId?
+    patch.resultUrl=(savedCanvas&&!canvas?previous.resultUrl:video?.fileUrl)||previous?.resultUrl||(zip&&previous?.accountId?
       '/api/tasks/'+encodeURIComponent(taskId)+'/preview?accountId='+encodeURIComponent(previous.accountId):null);
-    if(video&&previous?.workflow===MOTIONFLY_HD_NAME&&previous.resultSource!==ORIGINAL_VIDEO_SOURCE)
-      patch.resultSource=MOTIONFLY_FINAL_MP4_SOURCE;
+    if(video&&previous?.workflow===MOTIONFLY_HD_NAME){
+      if(canvas)patch.resultSource=MOTIONFLY_CANVAS_MP4_SOURCE;
+      else if(!savedCanvas&&previous.resultSource!==ORIGINAL_VIDEO_SOURCE)patch.resultSource=MOTIONFLY_FINAL_MP4_SOURCE;
+    }
     if(zip){patch.resultArchiveUrl=zip.fileUrl;patch.resultArchiveExpected=true;}
     if(frames){patch.frameArchiveUrl=frames.fileUrl;patch.hasFrameDiagnostics=true;}
     patch.referenceMaskUrl=mask?.fileUrl||null;
@@ -293,18 +302,31 @@ const h3ExecutionMonitor=createH3ExecutionMonitor({
 const recordRifeProgress=createRifeProgressRecorder({registry:taskRegistry,
   log:report=>console.info('RIFE execution trace',JSON.stringify(report))});
 const rifeExecutionMonitor=createRifeExecutionMonitor({log:recordRifeProgress});
+const motionFlyExecutionMonitor=createMotionFlyExecutionMonitor({
+  nodeOutput:(task,progressUrl,message)=>{
+    const preview=captureMotionFlyCanvasPreview(message,task.motionFlyPreviewPrefix,progressUrl);
+    if(preview)motionFlyCanvasOutputs.set(task.taskId,preview);
+  },
+  log:({taskId,event})=>{
+    if(event!=='execution_success'||!motionFlyCanvasOutputs.has(taskId))return;
+    const task=taskRegistry.get(taskId);
+    if(task)void runningHubTaskState(taskId,task,task.accountId)
+      .then(result=>writeTaskState(taskId,result)).catch(()=>{});
+  }});
 const observeH3Progress=(taskId,url)=>observeRegisteredH3Progress({
   taskId,url,registry:taskRegistry,monitor:h3ExecutionMonitor})||observeRegisteredH3Progress({
-  taskId,url,registry:taskRegistry,monitor:rifeExecutionMonitor});
+  taskId,url,registry:taskRegistry,monitor:rifeExecutionMonitor})||observeRegisteredH3Progress({
+  taskId,url,registry:taskRegistry,monitor:motionFlyExecutionMonitor});
 async function runningHubTaskState(taskId,account,accountId){
   const data=await rhJson('/task/openapi/outputs',account.key,{apiKey:account.key,taskId},30000);
   // The provider can return a progress URL while an existing task is running.
-  // This observer never creates a job and cannot change status or billing.
+  // The observer never creates a job or changes provider billing.
   if(data?.data&&!Array.isArray(data.data)&&typeof data.data.netWssUrl==='string')
     observeH3Progress(taskId,data.data.netWssUrl);
   const code=Number(data?.code);
   if(code===0&&data?.resultStatus!=='PENDING_SETTLEMENT'&&Array.isArray(data?.data)&&data.data.length){
     const outputs=await classifyOutputArchives(data.data.map(x=>({fileUrl:x.fileUrl,fileType:x.fileType,nodeId:x.nodeId??null,
+      ...(x.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE?{resultSource:x.resultSource}:{}),
       ...(x.filename||x.fileName?{filename:String(x.filename||x.fileName)}:{})})).filter(x=>x.fileUrl));
     // RunningHub generates and interpolates final frames within the submitted workflow.
     // The website never runs an additional post-generation FPS conversion.
@@ -348,8 +370,12 @@ async function monitorRegisteredTasks(){
   monitorBusy=true;
   try{
     const active=taskRegistry.active().filter(task=>isRunningHubWebKey(task.key));
-    h3ExecutionMonitor.retain(active.map(t=>t.taskId));
-    rifeExecutionMonitor.retain(active.map(t=>t.taskId));
+    const ids=active.map(t=>t.taskId);
+    const activeIds=new Set(ids);
+    h3ExecutionMonitor.retain(ids);
+    rifeExecutionMonitor.retain(ids);
+    motionFlyExecutionMonitor.retain(ids);
+    for(const id of motionFlyCanvasOutputs.keys())if(!activeIds.has(id))motionFlyCanvasOutputs.delete(id);
     const pending=active.sort((a,b)=>Date.parse(a.lastCheckedAt||0)-Date.parse(b.lastCheckedAt||0)).slice(0,8);
     await Promise.all(pending.map(async item=>{
       try{
@@ -584,6 +610,7 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
       ...(workflowKey==='rife60' ? [] : [{ nodeId: '331', fieldName: 'seed', fieldValue: 50 }]),
     ],
     workflow: JSON.stringify(selectedGraph),
+    motionFlyCanvasPreview:workflowKey==='motionflyHD',
   };
   // Match the RunningHub instance selected by the user; keep queued legacy Lite unchanged.
   const instanceType=runningHubInstanceType(mode);
@@ -1020,6 +1047,7 @@ async function handleGeneration(req,res){
             accountName:account.name,key:account.key,workflow:submittedWorkflow.name,
             outputKind:workflowMeta[workflowKey].outputKind||'video',mode,
             resultArchiveExpected:task.resultArchiveExpected,
+            motionFlyPreviewPrefix:task.motionFlyPreviewPrefix,
             video:videoFile.originalname,submittedAt:task.submittedAt,
             status:task.taskStatus==='RUNNING'?'running':'queued',
             inputDiagnostics:h3Source?(workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzExecutionPlan(h3Source):workflowKey==='minimaxH3Akatz'?(h3Source.akatzRecipe==='remake'?remakeExecutionPlan(h3Source):turbo8ExecutionPlan(h3Source)):h3ExecutionPlan(h3Source)):
@@ -1232,13 +1260,16 @@ app.get('/api/generate/jobs/:jobId', (req,res)=>{
 });
 
 async function resolveTaskVideoUrl(account, taskId) {
+  const task=taskRegistry.get(taskId);
+  if(task?.accountId===account.id&&task.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE&&
+    validProviderUrl(task.resultUrl)&&Date.now()-Date.parse(task.finishedAt)<MOTION_VIDEO_RETENTION_MS)
+    return task.resultUrl;
   const data = await rhJson('/task/openapi/outputs', account.key, { apiKey: account.key, taskId }, 30000);
   if (!data || Number(data.code) !== 0 || data.resultStatus==='PENDING_SETTLEMENT' || !Array.isArray(data.data) || !data.data.length) {
     const err = new Error(data?.msg || 'Video belum tersedia.');
     err.statusCode = 409;
     throw err;
   }
-  const task=taskRegistry.get(taskId);
   const output=selectTaskVideoOutput(data.data,task);
   if(task?.workflow===MOTIONFLY_HD_NAME&&output){
     if(task.accountId===account.id&&task.resultSource!==ORIGINAL_VIDEO_SOURCE)

@@ -12,7 +12,7 @@ import {createMotionResultBucket,MOTION_VIDEO_RETENTION_MS} from '../motion-resu
 import {createMotionResultArchive} from '../motion-result-archive.js';
 import {createTaskRegistry} from '../task-registry.js';
 import {createOriginalVideoDelivery,withExtractedOriginal,ORIGINAL_VIDEO_SOURCE} from '../original-video-delivery.js';
-import {MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
+import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_HD_NAME} from '../motionfly-hd-workflow.js';
 
 const fixture=Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom'),Buffer.alloc(4096,31)]);
 const digest=createHash('sha256').update(fixture).digest('hex');
@@ -175,14 +175,15 @@ test('Missing or invalid ZIP remains retryable and never marks the backup as ori
   assert.equal(attempts,2);assert.equal(task.resultSource,undefined);
 });
 
-test('MotionFly plays and downloads the same published MP4 before and after ZIP availability',async()=>{
+for(const resultSource of [MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_CANVAS_MP4_SOURCE])
+test('MotionFly serves '+resultSource+' before and after ZIP availability',async()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'motionfly-final-node-'));
   const now=Date.parse('2026-11-11T00:00:00Z'),finishedAt=new Date(now-3600000).toISOString();
   const registry=createTaskRegistry({dir,encrypt:JSON.stringify,decrypt:JSON.parse,now:()=>now});
   const previewUrl='https://files.example.test/MotionFly.mp4';
   const preview=Buffer.from(fixture);preview[preview.length-1]=19;
   registry.add({taskId:id,key:'fixture-credential',accountId,workflow:MOTIONFLY_HD_NAME,resultArchiveExpected:true});
-  registry.update(id,{status:'success',finishedAt,resultUrl:previewUrl,resultSource:MOTIONFLY_FINAL_MP4_SOURCE});
+  registry.update(id,{status:'success',finishedAt,resultUrl:previewUrl,resultSource});
   const {bucket,stored,uploads}=fixtureBucket(()=>now,{request:async requested=>{
     assert.equal(requested,previewUrl);
     return {data:Readable.from([preview]),headers:{'content-type':'video/mp4'}};
@@ -220,7 +221,7 @@ test('MotionFly plays and downloads the same published MP4 before and after ZIP 
     await expectVideo(preview);
     registry.update(id,{status:'success',resultArchiveUrl:url});
     await delivery.archiveResult(id);
-    assert.equal(registry.get(id).resultSource,MOTIONFLY_FINAL_MP4_SOURCE);
+    assert.equal(registry.get(id).resultSource,resultSource);
     assert.equal(registry.get(id).finishedAt,finishedAt);
     assert.equal(uploads.length,1);
     await expectVideo(preview);
