@@ -14,13 +14,26 @@ import {createRunningHubDailyCredit} from './runninghub-daily-credit.js';
 import {RH_POOL_INTERVAL_MS,RH_RENEW_BEFORE_MS,RH_POOL_CACHE_TTL_MS,RH_RECONNECT_CODES,nextRunningHubMaintenance} from './runninghub-maintenance.js';
 import {extractTaskFailure} from './task-failure.js';
 import {safeTaskMetrics,nativeTaskExecutionSeconds} from './rife-task-audit.js';
-import {resolveMotionFlyCanvasPreview} from './runninghub-canvas-preview.js';
-import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_VIDEO_NODE} from './motionfly-hd-workflow.js';
+import {publishedRunningHubMp4Filename,resolveMotionFlyCanvasPreview} from './runninghub-canvas-preview.js';
+import {MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_ZIP_NODE} from './motionfly-hd-workflow.js';
 
 export const RH_WEB_ORIGIN='https://www.runninghub.ai';
 export const isRunningHubWebKey=key=>/^rhweb:[a-f0-9]{64}$/.test(String(key||''));
 const taskId=value=>/^\d{10,25}$/.test(String(value||''));
 const recordList=data=>Array.isArray(data)?data:Array.isArray(data?.records)?data.records:[];
+const assetNode=row=>row.nodeId==null?'':String(row.nodeId);
+const assetType=row=>typeof row.outputType==='string'?row.outputType.toLowerCase():'';
+const releaseStatus=value=>typeof value==='string'&&/^[A-Z_]{1,40}$/.test(value)?value:null;
+const pendingSettlement=row=>row.resultStatus==='PENDING_SETTLEMENT';
+const heldZip=row=>assetType(row)==='zip'&&assetNode(row)===MOTIONFLY_ZIP_NODE&&
+  (row.pendingAssets==null||Array.isArray(row.pendingAssets)&&row.pendingAssets.length===0);
+function releasedMotionFlyMp4(row,prefix){
+  if(row.resultStatus!=='AVAILABLE'||assetType(row)!=='mp4')return false;
+  const filename=publishedRunningHubMp4Filename(row.fileUrl);
+  const node=assetNode(row);
+  return Boolean(filename&&(node===MOTIONFLY_FINAL_VIDEO_NODE||
+    !node&&/^MotionFly_[a-f0-9]{32}$/.test(prefix)&&filename.startsWith(prefix+'_')));
+}
 const authFailure=response=>[401,412].includes(Number(response?.code))||
   Number(response?.code)===403&&response?.msg==='TOKEN_MISSION';
 const RENEW_BEFORE_MS=RH_RENEW_BEFORE_MS; // Same ten-minute window as the native web client.
@@ -77,7 +90,7 @@ const METHODS=new Set(['/uc/getUserInfo','/uc/point/summary','/uc/token/refresh'
   '/task/create','/task/list','/task/cancel','/task/failedReason',
   '/api/output/v2/history']);
 
-export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=()=>Date.now(),canvasPreviewForTask=()=>null}){
+export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=()=>Date.now(),motionFlyOutputForTask=()=>null}){
   const file=path.join(dir,'runninghub-web-sessions.enc'),refreshing=new Map(),creating=new Map(),comfyRefreshing=new Map(),submitting=new Map();
   const dailyCredits=createRunningHubDailyCredit({get,remember,post,now});
   function read(){
@@ -545,8 +558,9 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
       taskMetrics:safeTaskMetrics(record),
       taskStatus:typeof record?.taskStatus==='string'&&/^[A-Z_]{1,30}$/.test(record.taskStatus)?record.taskStatus:null};
     if(record?.taskStatus==='SUCCESS'){
-      const output=await outputs(key,id,record);
+      const output=await outputs(key,id,record,true);
       result.outputs=output.data||[];
+      result.outputPublication=output.outputPublication;
       if(output.resultStatus==='PENDING_SETTLEMENT'){
         result.resultStatus=output.resultStatus;
         if(output.taskCostTime!==null)result.taskMetrics.taskCostTime=output.taskCostTime;
@@ -558,7 +572,7 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     }
     return result;
   }
-  async function outputs(key,id,record){
+  async function outputs(key,id,record,audit=false){
     const task=record??await detail(key,id);
     if(!task)return {code:802,msg:'Task tidak ditemukan pada akun access token ini.'};
     if(['QUEUED','PENDING'].includes(task.taskStatus))return {code:813,msg:'QUEUED'};
@@ -569,38 +583,56 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(task.taskStatus!=='SUCCESS')return {code:804,msg:'RUNNING',
       ...(typeof task.netWssUrl==='string'&&task.netWssUrl.length<=4096?{data:{netWssUrl:task.netWssUrl}}:{})};
     const executionSeconds=nativeTaskExecutionSeconds(task);
+    const motionFly=motionFlyOutputForTask(key,String(id));
+    const evidence=rows=>audit?{outputPublication:{
+      taskResultStatus:releaseStatus(task.resultStatus),
+      history:rows.map(row=>({
+        nodeId:/^\d{1,10}$/.test(assetNode(row))?assetNode(row):null,
+        fileType:/^[a-z0-9]{1,12}$/.test(assetType(row))?assetType(row):null,
+        resultStatus:releaseStatus(row.resultStatus),
+        hasFileUrl:typeof row.fileUrl==='string'&&row.fileUrl.length>0,
+        pendingAssetCount:Array.isArray(row.pendingAssets)?row.pendingAssets.length:null
+      })),
+      canvasPreviewReceived:Boolean(motionFly?.canvas)
+    }}:{};
     const settlement=seconds=>({code:0,resultStatus:'PENDING_SETTLEMENT',taskCostTime:seconds,
       msg:'Render selesai. RunningHub menunggu penyelesaian tagihan sebelum melepas file.',data:[]});
-    if(task.resultStatus==='PENDING_SETTLEMENT')return settlement(executionSeconds);
-    let published=[];
+    if(pendingSettlement(task))return {...settlement(executionSeconds),...evidence([])};
+    let matches=[];
     let fromId='';
     for(let page=0;page<10;page++){
       const data=requireSuccess(await post(key,'/api/output/v2/history',{size:20,current:1,
         taskType:['WORKFLOW','WEBAPP','API','CORPAPI','ExclAPI'],fromId}),get(key));
-      const rows=recordList(data),matches=rows.filter(x=>String(x.taskId)===String(id));
-      if(matches.some(x=>x.resultStatus==='PENDING_SETTLEMENT')){
-        const seconds=executionSeconds??matches.map(nativeTaskExecutionSeconds).find(value=>value!==null)??null;
-        return settlement(seconds);
-      }
-      const ready=matches.filter(x=>x.fileUrl);
-      if(ready.length){
-        published=ready;
-        break;
-      }
+      const rows=recordList(data);
+      matches.push(...rows.filter(x=>String(x.taskId)===String(id)));
+      if(matches.some(x=>pendingSettlement(x)||x.fileUrl))break;
       const next=rows.at(-1)?.taskId;
       if(!rows.length||!next||String(next)===fromId)break;
       fromId=String(next);
     }
-    const canvas=canvasPreviewForTask(key,String(id));
-    if(canvas){
-      const fileUrl=await resolveMotionFlyCanvasPreview(canvas,get(key),http);
-      if(fileUrl)return {code:0,msg:'SUCCESS',data:[{fileUrl,fileType:'mp4',nodeId:MOTIONFLY_FINAL_VIDEO_NODE,
+    const publication=evidence(matches);
+    const held=matches.filter(pendingSettlement);
+    let published=matches.filter(x=>x.fileUrl);
+    if(held.length){
+      // A separate ZIP hold can coexist with a published final MP4. An
+      // ambiguous hold or a withheld video never reaches the canvas endpoint.
+      published=motionFly&&held.every(heldZip)?
+        published.filter(row=>releasedMotionFlyMp4(row,motionFly.prefix)):[];
+      if(!published.length){
+        const seconds=executionSeconds??matches.map(nativeTaskExecutionSeconds).find(value=>value!==null)??null;
+        return {...settlement(seconds),...publication};
+      }
+    }
+    if(!held.length&&motionFly?.canvas){
+      const fileUrl=await resolveMotionFlyCanvasPreview(motionFly.canvas,get(key),http);
+      if(fileUrl)return {code:0,msg:'SUCCESS',...publication,data:[{fileUrl,fileType:'mp4',nodeId:MOTIONFLY_FINAL_VIDEO_NODE,
         taskCostTime:executionSeconds,resultSource:MOTIONFLY_CANVAS_MP4_SOURCE}]};
     }
-    if(published.length)return {code:0,msg:'SUCCESS',data:published.map(x=>({fileUrl:x.fileUrl,fileType:x.outputType,
-      nodeId:x.nodeId==null?'':String(x.nodeId),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)}))};
+    if(published.length)return {code:0,msg:'SUCCESS',...publication,data:published.map(x=>({
+      fileUrl:x.fileUrl,fileType:x.outputType,nodeId:assetNode(x),taskCostTime:executionSeconds??nativeTaskExecutionSeconds(x)
+    }))};
     // An accepted render can finish before its files appear in history.
-    return {code:0,msg:'Render selesai. Menunggu file hasil dari RunningHub.',data:[]};
+    return {code:0,msg:'Render selesai. Menunggu file hasil dari RunningHub.',...publication,data:[]};
   }
   async function request(route,key,body){
     if(route==='/uc/openapi/accountStatus')return {code:0,data:{...await status(key),

@@ -159,7 +159,11 @@ console.info('RunningHub access-token migration',JSON.stringify(tokenMigration))
 const taskRegistry=createTaskRegistry({dir:DATA_DIR,encrypt,decrypt});
 const motionFlyCanvasOutputs=new Map();
 const runningHubWeb=createRunningHubWebSession({dir:DATA_DIR,encrypt,decrypt,
-  canvasPreviewForTask:(key,id)=>taskRegistry.get(id)?.key===key?motionFlyCanvasOutputs.get(id):null});
+  motionFlyOutputForTask:(key,id)=>{
+    const task=taskRegistry.get(id);
+    return task?.key===key&&task.workflow===MOTIONFLY_HD_NAME?
+      {prefix:task.motionFlyPreviewPrefix,canvas:motionFlyCanvasOutputs.get(id)}:null;
+  }});
 const motionResults=createMotionResultArchive({dir:path.join(DATA_DIR,'motion-results')});
 const bucketResults=createMotionResultBucket();
 const classifyOutputArchives=createOutputArchiveClassifier({validUrl:validProviderUrl});

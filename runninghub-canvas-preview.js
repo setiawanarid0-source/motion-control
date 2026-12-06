@@ -3,15 +3,29 @@ import {MOTIONFLY_FINAL_VIDEO_NODE} from './motionfly-hd-workflow.js';
 const prefixPattern=/^MotionFly_[a-f0-9]{32}$/;
 const videoName=/^[A-Za-z0-9_.-]{1,240}\.mp4$/i;
 const cdnHost=/^rh(?:-[a-z0-9]+)*-images(?:-[a-z0-9]+)*\.xiaoyaoyou\.com$/i;
+const cosHost=/^rh(?:-[a-z0-9]+)*-images-\d+\.cos\.[a-z0-9-]+\.myqcloud\.com$/i;
+
+function outputVideoUrl(value){
+  if(typeof value!=='string'||value.length>4096)return null;
+  try{
+    const url=new URL(value);
+    return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&!url.hash&&
+      url.pathname.split('/').includes('output')?url:null;
+  }catch{return null;}
+}
+
+export function publishedRunningHubMp4Filename(value){
+  const url=outputVideoUrl(value);
+  if(!url||!cdnHost.test(url.hostname)&&!cosHost.test(url.hostname))return null;
+  const filename=url.pathname.split('/').at(-1);
+  return videoName.test(filename)?filename:null;
+}
 
 function publishedVideoUrl(value,filename){
   if(typeof value!=='string'||value.length>2048)return null;
-  try{
-    const url=new URL(value);
-    return url.protocol==='https:'&&!url.username&&!url.password&&!url.port&&!url.search&&!url.hash&&
-      cdnHost.test(url.hostname)&&url.pathname.split('/').includes('output')&&
-      url.pathname.endsWith('/'+filename)?url.href:null;
-  }catch{return null;}
+  const url=outputVideoUrl(value);
+  return url&&!url.search&&cdnHost.test(url.hostname)&&
+    url.pathname.endsWith('/'+filename)?url.href:null;
 }
 
 export function captureMotionFlyCanvasPreview({node,output},prefix,progressUrl){
