@@ -661,7 +661,7 @@ test('a held ZIP does not block an independently published MotionFly final MP4',
   const prefix='MotionFly_'+'b'.repeat(32);
   const fileUrl='https://rh-hk-images.xiaoyaoyou.com/owner/output/'+prefix+'_00001.mp4';
   const mp4={taskId:renderId,outputType:'mp4',nodeId:'490',resultStatus:'AVAILABLE',fileUrl};
-  const zip={taskId:renderId,outputType:'zip',nodeId:'496',resultStatus:'PENDING_SETTLEMENT',pendingAssets:[]};
+  const zip={taskId:renderId,outputType:'zip',resultStatus:'PENDING_SETTLEMENT',pendingAssets:['pending-archive']};
   let history=[zip,mp4],taskResultStatus;
   calls.length=0;
   setHandler(async config=>{
@@ -680,8 +680,9 @@ test('a held ZIP does not block an independently published MotionFly final MP4',
     [zip,{...mp4,fileUrl:'https://unrelated.invalid/output/'+prefix+'_00001.mp4'}],
     [zip,{...mp4,nodeId:'493'}],
     [zip,{...mp4,taskId:'2110000000000001234'}],
-    [{...zip,nodeId:undefined},mp4],
-    [{...zip,pendingAssets:['private-pending-asset']},mp4],
+    [{...zip,outputType:undefined},mp4],
+    [{...zip,nodeId:'490'},mp4],
+    [{...zip,pendingAssets:['pending-archive','unknown-asset']},mp4],
     [zip,mp4,{...mp4,resultStatus:'PENDING_SETTLEMENT'}]
   ]){
     const output=await lookup();

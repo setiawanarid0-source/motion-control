@@ -25,8 +25,8 @@ const assetNode=row=>row.nodeId==null?'':String(row.nodeId);
 const assetType=row=>typeof row.outputType==='string'?row.outputType.toLowerCase():'';
 const releaseStatus=value=>typeof value==='string'&&/^[A-Z_]{1,40}$/.test(value)?value:null;
 const pendingSettlement=row=>row.resultStatus==='PENDING_SETTLEMENT';
-const heldZip=row=>assetType(row)==='zip'&&assetNode(row)===MOTIONFLY_ZIP_NODE&&
-  (row.pendingAssets==null||Array.isArray(row.pendingAssets)&&row.pendingAssets.length===0);
+const heldZip=row=>assetType(row)==='zip'&&(!assetNode(row)||assetNode(row)===MOTIONFLY_ZIP_NODE)&&
+  (row.pendingAssets==null||Array.isArray(row.pendingAssets)&&row.pendingAssets.length<=1);
 function releasedMotionFlyMp4(row,prefix){
   if(row.resultStatus!=='AVAILABLE'||assetType(row)!=='mp4')return false;
   const filename=publishedRunningHubMp4Filename(row.fileUrl);
