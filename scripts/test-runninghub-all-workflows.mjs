@@ -88,7 +88,7 @@ try{
   const filePath=path.join(dir,'source.bin');fs.writeFileSync(filePath,'fixture-original-media');
   const media={path:filePath,originalname:'source.bin',mimetype:'video/mp4',size:22};
   const source={...h3PhotoPlan(1143,2048),fps:24,totalFrames:49,hasAudio:true,sceneCuts:[],driverCanvas:[736,1280],file:media};
-  const submitted={},pairs={},motionFlyPrefixes=new Set();
+  const submitted={},pairs={};
   for(const workflowKey of Object.keys(workflowGraphs))for(const mode of ['standard','plus']){
     const h3Source=workflowKey==='minimaxH3'?{...source,inferenceProfile:H3_DEFAULT_PROFILE}:
       workflowKey.startsWith('minimaxH3Akatz')?{...source,inferenceProfile:AKATZ_PROFILE}:undefined;
@@ -97,13 +97,8 @@ try{
       rifeSource:workflowKey==='rife60'?{width:1920,height:1080}:undefined,h3Source});
     assert.match(result.taskId,/^\d{19}$/);assert.ok(result.submittedAt);
     assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
-    assert.equal(result.resultArchiveExpected,workflowKey!=='motionflyHD');
-    if(workflowKey==='motionflyHD'){
-      assert.match(result.motionFlyPreviewPrefix,/^MotionFly_[a-f0-9]{32}$/);
-      assert.equal(created.at(-1)['490'].inputs.filename_prefix,result.motionFlyPreviewPrefix);
-      assert.ok(!motionFlyPrefixes.has(result.motionFlyPreviewPrefix));
-      motionFlyPrefixes.add(result.motionFlyPreviewPrefix);
-    }
+    assert.equal(result.resultArchiveExpected,true);
+    if(workflowKey==='motionflyHD')assert.equal(result.motionFlyPreviewPrefix,undefined);
     (pairs[workflowKey]||={})[mode]=created.at(-1);
     submitted[workflowKey]=created.at(-1);
   }
@@ -116,7 +111,6 @@ try{
       assert.equal(plus['2'].inputs.batch_size,8,'Plus preserves the existing adaptive RIFE batch');
       plus['2'].inputs.batch_size=standard['2'].inputs.batch_size;
     }
-    if(name==='motionflyHD')plus['490'].inputs.filename_prefix=standard['490'].inputs.filename_prefix;
     assert.deepEqual(standard,plus,name+' recipe, links and output must be preserved between machines');
   }
   assert.deepEqual([...INTEGRATED_RIFE_WORKFLOWS],['current','motionflyHD'],'Only KOH and MotionFly retain automatic RIFE');
@@ -127,15 +121,6 @@ try{
   }
   assert.equal(submitted.rife60['2'].inputs.batch_size,8,'Actual Plus token payload receives the adaptive batch');
   for(const [name,graph] of Object.entries(submitted)){
-    if(name==='motionflyHD'){
-      const exporters=Object.entries(graph).filter(([,node])=>
-        ['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(node.class_type));
-      assert.deepEqual(exporters.map(([id])=>id),['490']);
-      assert.equal(graph['490'].inputs.format,'video/h264-mp4');
-      assert.equal(graph['490'].inputs.save_output,true);
-      assert.equal(graph['490'].inputs.no_preview,false);
-      continue;
-    }
     const zip=Object.values(graph).find(n=>n.class_type==='CompressImages');
     assert.ok(zip,name+' exports its original MP4 in a ZIP');
     const select=graph[zip.inputs['images or video_path'][0]];
@@ -177,6 +162,9 @@ try{
   assert.deepEqual(hd['489'].inputs.height,['498',0]);
   assert.ok(!JSON.stringify(hd).includes('nvidia_rtx_vsr'),'Actual Standard/Plus payloads cannot reintroduce VSR');
   assert.deepEqual(hd['490'].inputs.audio,['33',2]);
+  assert.deepEqual(hd['493'].inputs.audio,['33',2]);
+  assert.deepEqual(hd['494'].inputs.filenames,['493',0]);
+  assert.deepEqual(hd['496'].inputs['images or video_path'],['494',0]);
   for(const [frames,samplers] of [[482,5],[2401,21]]){
     const priorCount=created.length;
     await context.createTask({apiKey:key,workflowId:'unused-api-template',workflowKey:'minimaxH3Akatz',mode:'plus',

@@ -94,15 +94,19 @@ test('ZIP extraction preserves exact MP4 bytes, checks CRC and cleans temporary 
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-test('Existing task upgrades old cached preview; preview and download serve identical original bytes and ranges',async()=>{
+for(const workflow of [MOTIONFLY_HD_NAME,MOTIONFLY_LEGACY_ZIP_NAME])
+test(workflow+' serves the original MP4, including HTTP ranges, with a competing preview',async()=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'original-delivery-test-'));
   let now=Date.parse('2026-11-11T00:00:00Z'),lookups=0,downloads=0;
   const finishedAt=new Date(now-3600000).toISOString();
   const registry=createTaskRegistry({dir,encrypt:JSON.stringify,decrypt:JSON.parse,now:()=>now});
-  registry.add({taskId:id,key:'fixture-credential',accountId,workflow:'MotionFly · 1080 HD + ZIP'});
-  registry.update(id,{status:'success',finishedAt,resultUrl:'https://files.example.test/backup.mp4'});
+  const current=workflow===MOTIONFLY_HD_NAME;
+  registry.add({taskId:id,key:'fixture-credential',accountId,workflow,resultArchiveExpected:current});
+  const backup={resultUrl:'https://files.example.test/backup.mp4',
+    ...(current?{resultSource:MOTIONFLY_FINAL_MP4_SOURCE}:{})};
+  registry.update(id,{status:'waiting_output',...backup});
   const {bucket,stored,uploads}=fixtureBucket(()=>now);
-  const oldKey=bucket.key(registry.get(id));stored.set(oldKey,Buffer.from('OLD PREVIEW'));
+  const oldKey=bucket.key({...registry.get(id),finishedAt});stored.set(oldKey,Buffer.from('OLD PREVIEW'));
   const archive=createMotionResultArchive({dir:path.join(dir,'local'),clock:()=>now});
   const data=zip(dir);
   const delivery=createOriginalVideoDelivery({registry,bucket,archive,clock:()=>now,
@@ -113,6 +117,11 @@ test('Existing task upgrades old cached preview; preview and download serve iden
       request:async()=>{downloads++;return {data:Readable.from([data]),headers:{}};}})});
   let server;
   try{
+    if(current){
+      await assert.rejects(delivery.ensureForPlayback(id),{statusCode:409});
+      assert.equal(downloads,0);
+    }
+    registry.update(id,{status:'success',finishedAt});
     assert.deepEqual(await Promise.all([delivery.ensure(id),delivery.ensure(id)]),[true,true]);
     const original=registry.get(id),originalKey=bucket.key(original);
     assert.notEqual(originalKey,oldKey);assert.equal(stored.get(oldKey).toString(),'OLD PREVIEW');
@@ -130,17 +139,17 @@ test('Existing task upgrades old cached preview; preview and download serve iden
     // Mount the actual two production handlers, with the same storage and
     // registry. Neither handler may silently fall back to the old MP4.
     const source=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
+    const access=source.slice(source.indexOf('function registeredAccount('),source.indexOf('function selectTaskVideoOutput('));
     const begin=source.indexOf('async function streamBucketVideo(');
     const end=source.indexOf('// Handle mobile upload interruptions',begin);
     const app=express();
     const context={app,taskRegistry:registry,bucketResults:bucket,motionResults:archive,
       originalDelivery:restarted,ORIGINAL_VIDEO_SOURCE,console,
-      getPersistentAccounts:()=>({accounts:[]}),
-      taskAccount:(_req,taskId,requested)=>taskId===id&&requested===accountId?{id:accountId}:null,
+      getPersistentAccounts:()=>({accounts:[{id:'wrong-account',key:'different-credential'}]}),
       readLegacyFinal40:()=>assert.fail('Old cached output must not win'),
       readCorrected:()=>assert.fail('Old corrected output must not win'),
       resolveTaskVideoUrl:()=>assert.fail('Old provider output must not win'),axios:{get:()=>assert.fail('No backup request')}};
-    vm.runInNewContext(source.slice(begin,end),context);
+    vm.runInNewContext(access+source.slice(begin,end),context);
     server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
     const base='http://127.0.0.1:'+server.address().port+'/api/tasks/'+id;
     for(const action of ['preview','download']){
@@ -161,18 +170,18 @@ test('Existing task upgrades old cached preview; preview and download serve iden
   }finally{if(server)await new Promise(resolve=>server.close(resolve));fs.rmSync(dir,{recursive:true,force:true});}
 });
 
-test('Missing or invalid ZIP remains retryable and never marks the backup as original',async()=>{
-  const task={taskId:id,accountId,status:'success',workflow:'MotionFly · 1080 HD + ZIP',finishedAt:new Date().toISOString()};
+test('Missing or invalid MotionFly ZIP remains retryable without falling back to the published preview',async()=>{
+  const task={taskId:id,accountId,status:'success',workflow:MOTIONFLY_HD_NAME,resultArchiveExpected:true,finishedAt:new Date().toISOString()};
   const registry={get:()=>task,update:(_id,patch)=>Object.assign(task,patch)};
   const bucket={ready:true,exists:async()=>false,mirror:()=>assert.fail('No invalid original upload')};
   let attempts=0;
   const delivery=createOriginalVideoDelivery({registry,bucket,archive:{},outputs:async()=>[],
     extract:async()=>{attempts++;throw Error('ZIP unavailable');}});
-  await assert.rejects(delivery.ensure(id),/ZIP video asli belum tersedia/);
+  await assert.rejects(delivery.ensureForPlayback(id),/ZIP video asli belum tersedia/);
   assert.equal(task.resultSource,undefined);
   task.resultArchiveUrl=url;
-  await assert.rejects(delivery.ensure(id),/ZIP unavailable/);
-  await assert.rejects(delivery.ensure(id),/ZIP unavailable/);
+  await assert.rejects(delivery.ensureForPlayback(id),/ZIP unavailable/);
+  await assert.rejects(delivery.ensureForPlayback(id),/ZIP unavailable/);
   assert.equal(attempts,2);assert.equal(task.resultSource,undefined);
 });
 

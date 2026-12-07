@@ -10,7 +10,7 @@ import {createHash} from 'node:crypto';
 import axios from 'axios';
 import {validProviderUrl,MOTION_VIDEO_RETENTION_MS} from './motion-result-bucket.js';
 import {selectOriginalVideoArchive} from './runninghub-output.js';
-import {MOTIONFLY_HD_NAME,isMotionFlyMp4Source,isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
+import {MOTIONFLY_HD_NAME,isMotionFlyMp4Source,isMotionFlyWorkflow,motionFlyRequiresOriginal} from './motionfly-hd-workflow.js';
 
 export const ORIGINAL_VIDEO_SOURCE='workflow-zip-v1';
 const run=promisify(execFile);
@@ -52,14 +52,16 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
   const pending=new Map();
   async function ensure(taskId){
     const id=String(taskId),task=registry.get(id);
-    if(!task||task.status!=='success'||task.workflow===MOTIONFLY_HD_NAME||isMotionFlyMp4Source(task.resultSource))return false;
+    if(!task||task.status!=='success')return false;
+    const originalRequired=motionFlyRequiresOriginal(task);
+    if(!originalRequired&&(task.workflow===MOTIONFLY_HD_NAME||isMotionFlyMp4Source(task.resultSource)))return false;
     if(!Number.isFinite(Date.parse(task.finishedAt)))throw Error('Waktu selesai video belum tersedia.');
     if(clock()>=Date.parse(task.finishedAt)+MOTION_VIDEO_RETENTION_MS)throw Error('Masa simpan video sudah berakhir.');
     if(pending.has(id))return pending.get(id);
     const promise=(async()=>{
       if(task.resultSource===ORIGINAL_VIDEO_SOURCE&&
         (bucket.ready?await bucket.exists(task):archive.readOriginal(task)))return true;
-      if(task.resultSource==='provider-video-v1'&&!task.resultArchiveUrl)return false;
+      if(!originalRequired&&task.resultSource==='provider-video-v1'&&!task.resultArchiveUrl)return false;
       let zipUrl=task.resultArchiveUrl;
       if(!zipUrl){
         let descriptors;
@@ -85,7 +87,7 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
         if(bucket.ready)await bucket.mirror(original,{sourceFile:receipt.file,sha256:receipt.sha256});
         else await archive.storeOriginal(original,receipt.file);
         // The published MP4 can arrive while a ZIP fallback is being copied.
-        if(isMotionFlyMp4Source(registry.get(id)?.resultSource))return false;
+        if(!originalRequired&&isMotionFlyMp4Source(registry.get(id)?.resultSource))return false;
         registry.update(id,{status:'success',resultSource:ORIGINAL_VIDEO_SOURCE,resultArchiveUrl:zipUrl,
           resultOriginalSHA256:receipt.sha256,resultOriginalBytes:receipt.bytes});
         return true;
@@ -94,6 +96,10 @@ export function createOriginalVideoDelivery({registry,bucket,archive,outputs,
     pending.set(id,promise);return promise;
   }
   async function ensureForPlayback(taskId){
+    if(motionFlyRequiresOriginal(registry.get(taskId))){
+      if(await ensure(taskId))return true;
+      throw Object.assign(Error('MP4 asli masih disiapkan.'),{statusCode:409});
+    }
     try{return await ensure(taskId);}
     catch(error){
       // Older MotionFly tasks can still look up their released MP4 when a

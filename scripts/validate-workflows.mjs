@@ -62,8 +62,15 @@ assert.equal(final.no_preview,false);
 assert.deepEqual(final.audio,['33',2]);
 assert.deepEqual(final.frame_rate,['239',0]);
 assert.deepEqual(final.images,['489',0]);
-assert.deepEqual(Object.entries(motionfly).filter(([,node])=>node.class_type==='VHS_VideoCombine').map(([id])=>id),['490']);
-assert.ok(!Object.values(motionfly).some(node=>['CompressImages','VHS_SelectFilename'].includes(node.class_type)));
+const original=motionfly['493'].inputs;
+for(const field of ['images','audio','frame_rate','crf','pix_fmt','format'])
+  assert.deepEqual(original[field],final[field]);
+assert.equal(original.save_output,false);
+assert.equal(motionfly['494'].class_type,'VHS_SelectFilename');
+assert.equal(motionfly['494'].inputs.index,-1);
+assert.deepEqual(motionfly['494'].inputs.filenames,['493',0]);
+assert.equal(motionfly['496'].class_type,'CompressImages');
+assert.deepEqual(motionfly['496'].inputs['images or video_path'],['494',0]);
 assert.ok(!motionfly['500']&&!motionfly['501'],'Masks must be computed from this run, without old History dependencies');
 assert.ok(!Object.values(motionfly).some(node=>['SetNode','GetNode','ComfySwitchNode','Note'].includes(node.class_type)));
 for(const [id,node] of Object.entries(motionfly)){
@@ -73,4 +80,4 @@ for(const [id,node] of Object.entries(motionfly)){
 }
 const broken=structuredClone(editor);broken.nodes=broken.nodes.filter(n=>String(n.id)!=='30');
 assert.throws(()=>compileMotionFlyHD(broken),/input tidak tersedia/,'Missing photo must fail before a task is submitted');
-console.log('PASS: adaptive MotionFly reference and HD sizing, SAM3 generation, source FPS and audio, and one MP4 output from node 490.');
+console.log('PASS: MotionFly preserves HD sizing, SAM3 generation, source FPS and audio, and exports the original preview MP4 through nodes 493, 494 and 496.');
