@@ -113,6 +113,6 @@ assert.deepEqual(geometry({width:320,height:480},{width:1920,height:1080}).refer
 const preserved=structuredClone(graph);
 for(const id of ['89','308','489','497','498','499','502'])delete preserved[id];
 assert.equal(createHash('sha256').update(JSON.stringify(preserved)).digest('hex'),
-  '68529176d9d2017f87a421e57e747b2c1b58e7b30b468095861fdcc70189f868',
-  'Models, prompts, sampler, source FPS, audio and the MP4 encoder retain their existing settings');
+  '21c0188f377a36cd3c9342f95f4532ee22425511d7fdc8b9a45ca77cfc9d1ee6',
+  'Models, prompts, sampler, source FPS, audio and the original video export retain the established settings');
 console.log('PASS: MotionFly preserves reference sizing, photo aspect, masks, latents, HD output and audio. Geometry only.');

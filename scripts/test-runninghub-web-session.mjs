@@ -523,7 +523,8 @@ test('audits the actual MotionFly/RIFE editor and native billing rules without s
       const editor=JSON.parse(config.data.workflowContent);
       assert.equal(editor.nodes.length,workflowAudit.nodeCount);
       assert.equal(editor.nodes.find(n=>n.id===760060).type,'RIFEInterpolation');
-      assert.deepEqual(editor.nodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type)).map(n=>n.id),[490]);
+      assert.deepEqual(editor.nodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type)).map(n=>n.id),
+        [490,493,494,496]);
       return {code:0,data:{billingVersion:'NEW',canCreateTask:config.data.instanceType==='default'}};
     }
     throw Error('No create, save, upload or cancel may occur in this audit');

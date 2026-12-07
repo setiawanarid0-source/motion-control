@@ -35,7 +35,7 @@ import {providerExecutionSeconds,taskTimingReport,auditCompletedH3Timings} from 
 import {selectFinalVideoOutput,selectOriginalVideoArchive,selectFrameDiagnosticArchive,withOriginalVideoArchive} from './runninghub-output.js';
 import {createOriginalVideoDelivery,ORIGINAL_VIDEO_SOURCE} from './original-video-delivery.js';
 import {compileMotionFlyHD,MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_FINAL_MP4_SOURCE,
-  MOTIONFLY_CANVAS_MP4_SOURCE,isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
+  MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_ZIP_NODE,isMotionFlyWorkflow,motionFlyRequiresOriginal} from './motionfly-hd-workflow.js';
 import {createH3ExecutionMonitor,createRifeExecutionMonitor,createMotionFlyExecutionMonitor,
   observeRegisteredH3Progress} from './runninghub-execution-trace.js';
 import {captureMotionFlyCanvasPreview} from './runninghub-canvas-preview.js';
@@ -161,7 +161,7 @@ const motionFlyCanvasOutputs=new Map();
 const runningHubWeb=createRunningHubWebSession({dir:DATA_DIR,encrypt,decrypt,
   motionFlyOutputForTask:(key,id)=>{
     const task=taskRegistry.get(id);
-    return task?.key===key&&isMotionFlyWorkflow(task.workflow)?
+    return task?.key===key&&isMotionFlyWorkflow(task.workflow)&&!motionFlyRequiresOriginal(task)?
       {prefix:task.motionFlyPreviewPrefix,canvas:motionFlyCanvasOutputs.get(id)}:null;
   }});
 const motionResults=createMotionResultArchive({dir:path.join(DATA_DIR,'motion-results')});
@@ -170,7 +170,12 @@ const classifyOutputArchives=createOutputArchiveClassifier({validUrl:validProvid
 const originalDelivery=createOriginalVideoDelivery({registry:taskRegistry,bucket:bucketResults,archive:motionResults,
   outputs:async task=>{
     const data=await rhJson('/task/openapi/outputs',task.key,{apiKey:task.key,taskId:task.taskId},30000);
-    if(Number(data?.code)!==0||!Array.isArray(data.data))throw Error('Keluaran RunningHub belum tersedia.');
+    if(Number(data?.code)!==0||data.resultStatus==='PENDING_SETTLEMENT'||!Array.isArray(data.data))
+      throw Error('Keluaran RunningHub belum tersedia.');
+    if(motionFlyRequiresOriginal(task)){
+      const zip=selectMotionFlyOriginal(data.data);
+      return zip?[zip]:[];
+    }
     return classifyOutputArchives(data.data);
   }});
 const privateMedia=createPrivateMediaBucket();
@@ -224,16 +229,15 @@ const h3AkatzModels={
 };
 const h3AkatzTurbo8Model=createH3AppearanceModel({dir:path.join(os.tmpdir(),'vanta-h3-akatz-turbo8-cache'),
   registryFile:path.join(DATA_DIR,'h3-akatz-turbo8-loras.json'),request:rhJson,asset:TURBO8_ASSET});
-function registeredAccount(taskId,accountId=''){
+function registeredAccount(taskId){
   const item=taskRegistry.get(String(taskId));
   if(!item)return null;
-  if(accountId&&item.accountId!==accountId)return null;
   return {id:item.accountId,name:item.accountName,key:item.key,registered:true};
 }
 function taskAccount(req,taskId,accountId){
   if(!accountId)return null; // Preserve the original account-scoped media access check.
-  const fromRegistry=registeredAccount(taskId,accountId);
-  if(fromRegistry)return fromRegistry;
+  const fromRegistry=registeredAccount(taskId);
+  if(fromRegistry)return fromRegistry.id===accountId?fromRegistry:null;
   // Backwards compatible for legacy tasks not yet registered in the vault.
   return getPersistentAccounts(req).accounts.find(a=>a.id===accountId)
     ||taskRegistry.getRetiredAccount(accountId)||null;
@@ -242,6 +246,10 @@ function selectTaskVideoOutput(outputs,task){
   if(!isMotionFlyWorkflow(task?.workflow))return selectFinalVideoOutput(outputs);
   return selectFinalVideoOutput(outputs.filter(x=>validProviderUrl(x?.fileUrl)),
     {expectedNodeId:MOTIONFLY_FINAL_VIDEO_NODE});
+}
+function selectMotionFlyOriginal(outputs){
+  return selectOriginalVideoArchive(outputs.filter(output=>validProviderUrl(output.fileUrl)&&
+    (output.nodeId==null||output.nodeId===''||String(output.nodeId)===MOTIONFLY_ZIP_NODE)));
 }
 function writeTaskState(taskId,result){
   const now=new Date().toISOString();
@@ -256,14 +264,18 @@ function writeTaskState(taskId,result){
   }
   if(result.state==='success'){
     const outputs=Array.isArray(result.outputs)?result.outputs:[];
-    const video=selectTaskVideoOutput(outputs,previous);
+    const originalRequired=motionFlyRequiresOriginal(previous);
+    const video=originalRequired?null:selectTaskVideoOutput(outputs,previous);
     const canvas=video?.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE;
     const savedCanvas=previous?.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE;
-    const zip=previous?.workflow===MOTIONFLY_HD_NAME?null:selectOriginalVideoArchive(outputs);
+    const zip=originalRequired?selectMotionFlyOriginal(outputs):
+      previous?.workflow===MOTIONFLY_HD_NAME?null:selectOriginalVideoArchive(outputs);
     const frames=selectFrameDiagnosticArchive(outputs);
     const mask=outputs.find(x=>String(x.nodeId)==='394');
-    patch.resultUrl=(savedCanvas&&!canvas?previous.resultUrl:video?.fileUrl)||previous?.resultUrl||(zip&&previous?.accountId?
-      '/api/tasks/'+encodeURIComponent(taskId)+'/preview?accountId='+encodeURIComponent(previous.accountId):null);
+    const archivePreview=zip&&previous?.accountId?
+      '/api/tasks/'+encodeURIComponent(taskId)+'/preview?accountId='+encodeURIComponent(previous.accountId):null;
+    patch.resultUrl=originalRequired?archivePreview:
+      (savedCanvas&&!canvas?previous.resultUrl:video?.fileUrl)||previous?.resultUrl||archivePreview;
     if(video&&isMotionFlyWorkflow(previous?.workflow)){
       if(canvas)patch.resultSource=MOTIONFLY_CANVAS_MP4_SOURCE;
       else if(!savedCanvas&&previous.resultSource!==ORIGINAL_VIDEO_SOURCE)patch.resultSource=MOTIONFLY_FINAL_MP4_SOURCE;
@@ -335,6 +347,12 @@ async function runningHubTaskState(taskId,account,accountId){
     // RunningHub generates and interpolates final frames within the submitted workflow.
     // The website never runs an additional post-generation FPS conversion.
     const task=taskRegistry.get(taskId);
+    if(motionFlyRequiresOriginal(task)){
+      const original=selectMotionFlyOriginal(descriptors);
+      const providerRuntimeSeconds=providerExecutionSeconds(data);
+      return original?{state:'success',outputs:[original],rawCode:code,providerRuntimeSeconds}:
+        {state:'waiting_output',rawCode:code,providerRuntimeSeconds,message:'Menunggu MP4 asli dari RunningHub.'};
+    }
     const motionFly=isMotionFlyWorkflow(task?.workflow);
     const mp4Only=task?.workflow===MOTIONFLY_HD_NAME;
     const outputs=mp4Only?descriptors:await classifyOutputArchives(descriptors);
@@ -559,7 +577,6 @@ async function uploadToRunningHub(apiKey, file) {
 }
 
 async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sourceFps, rifeSource, h3Source, onBeforeSubmit, onModelPreparation }) {
-  const motionFly=workflowKey==='motionflyHD';
   const h3=['minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3'].includes(workflowKey);
   const isAkatz=workflowKey==='minimaxH3Akatz'||workflowKey==='minimaxH3AkatzV3';
   const isRemake=workflowKey==='minimaxH3Akatz'&&h3Source?.akatzRecipe==='remake';
@@ -603,7 +620,7 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
     selectedGraph=h3GraphForInputs(selectedGraph,{imageName,videoName,source:h3Source});
   }
   if(INTEGRATED_RIFE_WORKFLOWS.has(workflowKey))selectedGraph=withIntegratedRife60(selectedGraph);
-  if(!motionFly)selectedGraph=withOriginalVideoArchive(selectedGraph);
+  selectedGraph=withOriginalVideoArchive(selectedGraph);
   const payload = {
     // Akatz preserves each planned seed through a STRING expression override
     // and an INT graph link; direct noise_seed overrides became strings.
@@ -618,7 +635,6 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
       ...(workflowKey==='rife60' ? [] : [{ nodeId: '331', fieldName: 'seed', fieldValue: 50 }]),
     ],
     workflow: JSON.stringify(selectedGraph),
-    motionFlyCanvasPreview:motionFly,
   };
   // Match the RunningHub instance selected by the user; keep queued legacy Lite unchanged.
   const instanceType=runningHubInstanceType(mode);
@@ -671,7 +687,7 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
     const tips = data?.data?.promptTips;
     throw new Error(data?.msg || tips || 'RunningHub gagal membuat task.');
   }
-  return { ...data.data, submittedAt, resultArchiveExpected:!motionFly };
+  return { ...data.data, submittedAt, resultArchiveExpected:true };
 }
 
 const upload = multer({
@@ -1269,6 +1285,8 @@ app.get('/api/generate/jobs/:jobId', (req,res)=>{
 
 async function resolveTaskVideoUrl(account, taskId) {
   const task=taskRegistry.get(taskId);
+  if(motionFlyRequiresOriginal(task))
+    throw Object.assign(Error('MP4 asli belum tersedia.'),{statusCode:409});
   if(task?.accountId===account.id&&task.resultSource===MOTIONFLY_CANVAS_MP4_SOURCE&&
     validProviderUrl(task.resultUrl)&&Date.now()-Date.parse(task.finishedAt)<MOTION_VIDEO_RETENTION_MS)
     return task.resultUrl;
@@ -1394,7 +1412,12 @@ app.post('/api/tasks/:taskId',async(req,res)=>{
   if(!account)return res.status(409).json({state:'check_error',message:'Koneksi pemantauan akan dicoba kembali.'});
   try{
     const data=await runningHubTaskState(taskId,account,accountId||account.id);
-    if(taskRegistry.get(taskId))writeTaskState(taskId,data);
+    const task=taskRegistry.get(taskId);
+    if(task){
+      const stored=writeTaskState(taskId,data);
+      if(data.state==='success'&&motionFlyRequiresOriginal(task))
+        data.outputs=[{fileUrl:stored.resultUrl,fileType:'mp4'}];
+    }
     res.json(data);
   }catch(error){
     res.json(recordTaskStatusError(taskId,error));
@@ -1471,7 +1494,7 @@ app.get('/api/tasks/:taskId/preview', async (req, res) => {
   const account = taskAccount(req,req.params.taskId,accountId);
   if (!account) return res.status(404).json({ error: 'Task tidak tersedia untuk akun ini.' });
   try{await originalDelivery.ensureForPlayback(req.params.taskId);}
-  catch{return res.status(502).json({error:'Video asli dari ZIP belum siap. Muat ulang untuk mencoba kembali.'});}
+  catch(error){return res.status(error.statusCode||502).json({error:'MP4 asli belum siap. Muat ulang untuk mencoba kembali.'});}
   if(await streamBucketVideo(req,res))return;
   const originalTask=taskRegistry.get(req.params.taskId);
   if(originalTask?.resultSource===ORIGINAL_VIDEO_SOURCE){
@@ -1523,7 +1546,7 @@ app.get('/api/tasks/:taskId/download', async (req, res) => {
   const account = taskAccount(req,req.params.taskId,accountId);
   if (!account) return res.status(404).json({ error: 'Task tidak tersedia untuk akun ini.' });
   try{await originalDelivery.ensureForPlayback(req.params.taskId);}
-  catch{return res.status(502).json({error:'Video asli dari ZIP belum siap. Muat ulang untuk mencoba kembali.'});}
+  catch(error){return res.status(error.statusCode||502).json({error:'MP4 asli belum siap. Muat ulang untuk mencoba kembali.'});}
   if(await streamBucketVideo(req,res,{download:true}))return;
   const originalTask=taskRegistry.get(req.params.taskId);
   if(originalTask?.resultSource===ORIGINAL_VIDEO_SOURCE){

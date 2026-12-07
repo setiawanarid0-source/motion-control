@@ -7,12 +7,16 @@ import {withIntegratedRife60} from '../integrated-rife.js';
 import {runningHubWorkflowContent} from '../runninghub-workflow-content.js';
 
 const read=file=>JSON.parse(fs.readFileSync(new URL('../'+file,import.meta.url),'utf8'));
-const motionFly=withIntegratedRife60(compileMotionFlyHD(read('workflows/motionfly-hd-runninghub.json')));
+const motionFly=withOriginalVideoArchive(withIntegratedRife60(compileMotionFlyHD(read('workflows/motionfly-hd-runninghub.json'))));
 const motionFlyEditor=JSON.parse(runningHubWorkflowContent(motionFly));
 const encoderNodes=motionFlyEditor.nodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type));
-assert.deepEqual(encoderNodes.map(n=>n.id),[490]);
+assert.deepEqual(encoderNodes.map(n=>[n.id,n.type]),[
+  [490,'VHS_VideoCombine'],[493,'VideoCombineV2'],[494,'VHS_SelectFilename'],[496,'CompressImages']]);
 assert.deepEqual(encoderNodes[0].outputs,[]);
-assert.equal(encoderNodes[0].widgets_values_named.frame_rate,60);
+assert.equal(encoderNodes[1].outputs[0].type,'VHS_FILENAMES');
+assert.equal(encoderNodes[1].widgets_values_named.frame_rate,60);
+assert.ok(motionFlyEditor.links.some(link=>link[1]===493&&link[3]===494&&link[5]==='VHS_FILENAMES'));
+assert.ok(motionFlyEditor.links.some(link=>link[1]===494&&link[3]===496));
 const graph=withIntegratedRife60(read('workflows/current-api.json'));
 const before=structuredClone(graph),fixed=withOriginalVideoArchive(graph);
 assert.deepEqual(graph,before,'Migration cannot mutate the inference recipe');

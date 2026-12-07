@@ -6,7 +6,7 @@ import {createExecutionTrace,createH3ExecutionMonitor,createMotionFlyExecutionMo
   h3NodeClass,observeRegisteredH3Progress} from '../runninghub-execution-trace.js';
 import {captureMotionFlyCanvasPreview} from '../runninghub-canvas-preview.js';
 import {MOTIONFLY_HD_NAME,MOTIONFLY_LEGACY_ZIP_NAME,MOTIONFLY_FINAL_VIDEO_NODE,
-  MOTIONFLY_CANVAS_MP4_SOURCE,isMotionFlyWorkflow} from '../motionfly-hd-workflow.js';
+  MOTIONFLY_CANVAS_MP4_SOURCE,MOTIONFLY_ZIP_NODE,isMotionFlyWorkflow,motionFlyRequiresOriginal} from '../motionfly-hd-workflow.js';
 import {selectFinalVideoOutput,selectOriginalVideoArchive} from '../runninghub-output.js';
 import {validProviderUrl} from '../motion-result-bucket.js';
 const plan={revision:'motion-transfer-native-1080-v2',samplerCount:1};
@@ -120,6 +120,7 @@ const observe=(taskId,url)=>observeRegisteredH3Progress({taskId,url,registry,mon
 const state=vm.runInNewContext(selectorSource+statusSource+';runningHubTaskState',{
   rhJson:async()=>providerReply,observeH3Progress:observe,rifeProgressMessage,
   MOTIONFLY_HD_NAME,MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_CANVAS_MP4_SOURCE,isMotionFlyWorkflow,
+  MOTIONFLY_ZIP_NODE,motionFlyRequiresOriginal,
   selectFinalVideoOutput,selectOriginalVideoArchive,validProviderUrl,
   providerExecutionSeconds:()=>1067,
   classifyOutputArchives:async outputs=>{archiveClassifications++;return outputs;},
@@ -161,6 +162,21 @@ assert.equal(completed.outputs[0].fileUrl,finalOutput.fileUrl);
 assert.equal(archiveClassifications,0);
 providerReply={code:0,data:[legacyZip]};
 assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).state,'waiting_output');
+stored.resultArchiveExpected=true;
+for(const archive of [legacyZip,{...legacyZip,nodeId:null,fileType:'application/zip',
+  fileUrl:'https://rh-hk-images.xiaoyaoyou.com/owner/output/archive?signature=fixture'}]){
+  providerReply={code:0,data:[finalOutput,archive]};
+  const released=await state(task.taskId,{key:stored.key},stored.accountId);
+  assert.equal(released.state,'success');
+  assert.deepEqual([...released.outputs].map(output=>output.fileUrl),[archive.fileUrl]);
+}
+for(const data of [[finalOutput],[finalOutput,{...legacyZip,nodeId:'494'}]]){
+  providerReply={code:0,data};
+  assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).state,'waiting_output');
+}
+providerReply={code:0,data:[legacyZip,finalOutput],resultStatus:'PENDING_SETTLEMENT',taskCostTime:1067};
+assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).providerStatus,'PENDING_SETTLEMENT');
+providerReply={code:0,data:[legacyZip]};
 stored.workflow=MOTIONFLY_LEGACY_ZIP_NAME;
 assert.equal((await state(task.taskId,{key:stored.key},stored.accountId)).state,'success');
 assert.equal(archiveClassifications,1);

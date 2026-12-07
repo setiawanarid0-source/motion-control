@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import {createHash} from 'node:crypto';
 import {compileMotionFlyHD,MOTIONFLY_HD_ID} from './motionfly-hd-workflow.js';
 import {withIntegratedRife60} from './integrated-rife.js';
+import {withOriginalVideoArchive} from './runninghub-output.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
 
 // Keep numeric rules and short policy enums, never account identifiers,
@@ -31,7 +32,7 @@ function canonical(value){
 }
 export function motionFlyBillingWorkflow(){
   const base=JSON.parse(fs.readFileSync(new URL('./workflows/motionfly-hd-runninghub.json',import.meta.url),'utf8'));
-  const graph=withIntegratedRife60(compileMotionFlyHD(base));
+  const graph=withOriginalVideoArchive(withIntegratedRife60(compileMotionFlyHD(base)));
   graph['30'].inputs.image='vanta-billing-reference.png';
   graph['33'].inputs.video='vanta-billing-driver.mp4';
   graph['331'].inputs.seed=50;

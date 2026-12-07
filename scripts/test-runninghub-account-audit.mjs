@@ -50,7 +50,8 @@ assert.match(workflowAudit.graphSha256,/^[a-f0-9]{64}$/);
 const auditNodes=JSON.parse(workflowAudit.workflowContent).nodes;
 assert.equal(auditNodes.length,workflowAudit.nodeCount);
 assert.equal(auditNodes.find(n=>n.id===760060).type,'RIFEInterpolation');
-assert.deepEqual(auditNodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type)).map(n=>n.id),[490]);
+assert.deepEqual(auditNodes.filter(n=>['VHS_VideoCombine','VideoCombineV2','CompressImages','VHS_SelectFilename'].includes(n.type)).map(n=>n.id),
+  [490,493,494,496]);
 const evidence=billingScalars({profile:{id:999,email:'private@example.com',memberInfo:{memberCode:'0011'},powerValue:'1001'},
   pricing:{standard:{minimum:'3'},plus:{minimum:6},transitionCoinFirst:true,apiKey:123,accessToken:'fake-token',privateNote:'secret'},
   nested:{transactionId:12345,ruleType:'POINTS_FIRST'}});

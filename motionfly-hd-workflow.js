@@ -9,6 +9,7 @@ export const MOTIONFLY_FINAL_MP4_SOURCE='motionfly-final-node-v1';
 export const MOTIONFLY_CANVAS_MP4_SOURCE='motionfly-canvas-preview-v1';
 export const isMotionFlyWorkflow=name=>name===MOTIONFLY_HD_NAME||name===MOTIONFLY_LEGACY_ZIP_NAME;
 export const isMotionFlyMp4Source=source=>[MOTIONFLY_FINAL_MP4_SOURCE,MOTIONFLY_CANVAS_MP4_SOURCE].includes(source);
+export const motionFlyRequiresOriginal=task=>task?.workflow===MOTIONFLY_HD_NAME&&task.resultArchiveExpected===true;
 export const RETIRED_R4_WORKFLOWS=new Set(['r15','koh1AntiObject','r4Lab']);
 
 export function compileMotionFlyHD(editor){
@@ -68,7 +69,8 @@ export function compileMotionFlyHD(editor){
     graph[id]={class_type:node.type,inputs};
     visiting.delete(id);
   }
-  emit(MOTIONFLY_FINAL_VIDEO_NODE);
+  // Keep the original preview encoder and its file export branch.
+  for(const root of [MOTIONFLY_FINAL_VIDEO_NODE,MOTIONFLY_ZIP_NODE])emit(root);
   if(graph['30']?.class_type!=='LoadImage'||graph['33']?.class_type!=='VHS_LoadVideo')
     throw Error('MotionFly: input foto/video tidak cocok.');
   return graph;

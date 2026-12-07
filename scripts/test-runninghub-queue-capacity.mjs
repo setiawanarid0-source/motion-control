@@ -244,7 +244,7 @@ for(const accountId of ['one','auto']){
   assert.equal(saved.failureCode,'RUNNINGHUB_INSUFFICIENT_BALANCE');
   assert.equal(saved.submissionAccount.name,'Account 01');
   assert.match(saved.error,/Kredit komputasi.*tidak mencukupi/);
-  const expected=JSON.stringify(withIntegratedRife60(motionGraph));
+  const expected=JSON.stringify(withOriginalVideoArchive(withIntegratedRife60(motionGraph)));
   assert.equal(requests.at(-1).payload.workflow,expected,'Credit handling must preserve the MotionFly+RIFE graph');
   creditFailure={...saved};
 }
