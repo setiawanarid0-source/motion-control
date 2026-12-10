@@ -51,7 +51,7 @@ import {parseAkatzOptions} from './h3-akatz-options.js';
 import {AKATZ_PROFILE,AKATZ_REVISION,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO_ASSET,prepareAkatzInput,akatzGraphForInputs,akatzExecutionPlan,akatzSeedNodeInfo} from './h3-akatz-motion.js';
 import * as akatzV3 from './h3-akatz-v3-motion.js';
 import {installAkatzEditorDownload} from './h3-runninghub-export.js';
-import {TURBO8_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME,TURBO8_FACE_EDITOR_FILENAME,turbo8GraphForInputs,turbo8ExecutionPlan,turbo8SeedNodeInfo,turbo8EditorWorkflow,turbo8EditorForFrames} from './h3-akatz-turbo8.js';
+import {TURBO8_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME,TURBO8_FACE_EDITOR_FILENAME,TURBO8_TEXTURE_EDITOR_FILENAME,turbo8GraphForInputs,turbo8ExecutionPlan,turbo8SeedNodeInfo,turbo8EditorWorkflow,turbo8EditorForFrames} from './h3-akatz-turbo8.js';
 import {REMAKE_REVISION,REMAKE_EDITOR_FILENAME,prepareRemakeInput,remakeGraphForInputs,remakeExecutionPlan,remakeEditorForFrames} from './h3-akatz-remake.js';
 import {installFrameDiagnostics} from './h3-frame-diagnostics.js';
 import {createOutputArchiveClassifier} from './output-archive-roles.js';
@@ -802,7 +802,7 @@ installAkatzEditorDownload({app,getModelFiles:()=>({
 }),buildWorkflow:(models,req)=>(req.query.akatzRecipe==='remake'?remakeEditorForFrames:turbo8EditorForFrames)({...models,frames:req.query.frames?Number(req.query.frames):360,
   width:Number(req.query.width)||1080,height:Number(req.query.height)||1920,
   ...parseAkatzOptions('minimaxH3Akatz',req.query)}),
-  filename:req=>({remake:REMAKE_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME}[req.query.akatzRecipe]||TURBO8_EDITOR_FILENAME),
+  filename:req=>({remake:REMAKE_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME,'turbo8-texture':TURBO8_TEXTURE_EDITOR_FILENAME}[req.query.akatzRecipe]||TURBO8_EDITOR_FILENAME),
   requiresUploadedModels:req=>req.query.akatzRecipe!=='remake',
   validateRequest:req=>parseAkatzOptions('minimaxH3Akatz',req.query)});
 installFrameDiagnostics({app,registry:taskRegistry,getAccount:taskAccount,request:axios.get,validUrl:validProviderUrl,
@@ -1047,6 +1047,7 @@ async function handleGeneration(req,res){
     let rejectedByBilling=0;
     const submittedWorkflow=workflowKey==='minimaxH3Akatz'?{...workflowMeta[workflowKey],
       name:h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
+        h3Source.akatzRecipe==='turbo8-texture'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur foto':
         h3Source.akatzRecipe==='turbo8-face'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 wajah dan mimik':'MiniMax H3 · Akatz V1.5 Native · 1080p · Versi dasar'}:workflowMeta[workflowKey];
     for (const account of candidates) {
       try {
