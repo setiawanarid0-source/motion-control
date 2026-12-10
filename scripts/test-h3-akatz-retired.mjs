@@ -64,6 +64,38 @@ for(const [w,h,frames,audio] of [[862,1536,206,true],[1536,862,600,false],[2000,
     assert.equal(editor.links.find(l=>l[0]===port.link)[1],Number(semanticNode));
   }
 }
+// All moving windows keep the complete picture, both overlapping views and the unmodified driver.
+for(const [w,h,n] of [[862,1536,206],[1700,1000,614],[1080,1080,32]]){
+  const current=source({width:w,height:h,frames:n,audio:false});
+  const graph=build({...current,akatzRecipe:'turbo8-detail'}), prior=build({...current,akatzRecipe:'turbo8-texture'});
+  const [first,last]=[graph[35].inputs,graph[37].inputs];
+  assert.deepEqual(first.image,['30',0]);assert.deepEqual(last.image,['30',0]);
+  assert.equal(first.x,0);assert.equal(first.y,0);assert.equal(last.x+last.width,w);assert.equal(last.y+last.height,h);
+  assert.ok(first.x+first.width>last.x&&first.y+first.height>last.y);
+  for(const [id,node] of Object.entries(prior)){
+    const full=structuredClone(graph[id]);
+    if(node.class_type==='MiniMaxH3ReferenceToVideo'){
+      assert.deepEqual(full.inputs['ref_images.ref_image_2'],['36',0]);delete full.inputs['ref_images.ref_image_2'];
+      assert.deepEqual(full.inputs['ref_images.ref_image_3'],['38',0]);delete full.inputs['ref_images.ref_image_3'];
+    }
+    if(id==='87'){
+      assert.ok(full.inputs.string_a.endsWith(node.inputs.string_a));
+      full.inputs.string_a=node.inputs.string_a;
+    }
+    assert.deepEqual(full,node,'Preserve native motion, latent, output and seed in '+id);
+  }
+  const editor=turbo8EditorForFrames({...models,frames:n,width:w,height:h,akatzRecipe:'turbo8-detail'});
+  for(const node of editor.nodes.filter(a=>a.type==='MiniMaxH3ReferenceToVideo')){
+    for(const port of [2,3])assert.ok(node.inputs.find(p=>p.name==='ref_images.ref_image_'+port).link);
+  }
+}
+const {vaeControlGraph,vaeControlEditor,vaeControlPlan}=await import('../h3-akatz-vae-control.js');
+const cg=vaeControlGraph('rgb.mp4');
+assert.equal(vaeControlPlan().samplerCount,0);assert.ok(!Object.values(cg).some(n=>/Sampler|LoRA|CLIP/.test(n.class_type)));
+assert.deepEqual(cg[1012].inputs.pixels,['1000',0]);assert.deepEqual(cg[1013].inputs.samples,['1012',0]);
+assert.deepEqual([40,41,42].map(id=>cg[id].inputs.batch_index),[0,27,45]);
+assert.deepEqual([50,51,52].map(id=>cg[id].inputs.batch_index),[0,27,45]);
+assert.equal(cg[62].inputs.x,1088);assert.ok(vaeControlEditor().nodes.some(n=>n.id===5108));
 for(const flag of AKATZ_RETIRED_FLAGS){
   assert.throws(()=>parseAkatzOptions('minimaxH3Akatz',{[flag]:'true'}),{code:'AKATZ_VARIANT_RETIRED',statusCode:410,definitelyRejected:true});
   assert.throws(()=>build({...source({width:1080,height:1920,frames:1201,audio:true}),[flag]:true}),{code:'AKATZ_VARIANT_RETIRED'});
