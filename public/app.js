@@ -313,7 +313,11 @@ function readAkatzRecipe(){
 function workflowName(){
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
   if(state.workflow==='minimaxH3AkatzV3')return 'MiniMax H3 · Akatz v3 · 1080p';
-  if(state.workflow==='minimaxH3Akatz')return readAkatzRecipe()==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':'MiniMax H3 · Akatz V1.5 Native · 1080p · Versi dasar';
+  if(state.workflow==='minimaxH3Akatz'){
+    const recipe=readAkatzRecipe();
+    if(recipe==='remake')return 'MiniMax H3 · Akatz · Viggle Remake · 1080p';
+    return 'MiniMax H3 · Akatz V1.5 Native · 1080p · '+(recipe==='turbo8-face'?'Turbo8 wajah dan mimik':'Versi dasar');
+  }
   if(state.workflow==='minimaxH3')return 'MiniMax H3 · Motion Control · 1080p';
   if(state.workflow==='rife60')return 'RIFE Adaptive · hingga 60 FPS';
   return 'Current Workflow';
