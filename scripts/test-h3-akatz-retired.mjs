@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import express from 'express';
 import {h3PhotoPlan} from '../minimax-h3-motion.js';
 import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
+import {h3NodeClass} from '../runninghub-execution-trace.js';
 import {parseAkatzOptions,AKATZ_RETIRED_FLAGS,AKATZ_RETIRED_REVISIONS} from '../h3-akatz-options.js';
 import {installAkatzEditorDownload} from '../h3-runninghub-export.js';
 
@@ -25,6 +26,7 @@ assert.deepEqual(build(candidate),build(comparison));
 const plan=turbo8ExecutionPlan(candidate);
 assert.equal(plan.revision,TURBO8_FACE_REVISION);assert.deepEqual(plan.primaryFaceGuide,performance);
 assert.equal(turbo8NodeClass('1011',plan),'SamplerCustomAdvanced');
+assert.equal(h3NodeClass('1011',plan),'SamplerCustomAdvanced');
 assert.equal(turbo8ExecutionPlan(comparison).primaryFaceGuide,undefined);
 const exported=turbo8EditorForFrames({...models,frames:206,akatzRecipe:'turbo8-face'});
 assert.equal(exported.extra.vanta_export.source_revision,TURBO8_FACE_REVISION);
