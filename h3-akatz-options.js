@@ -19,7 +19,7 @@ export function parseAkatzOptions(_workflow,options={}){
       throw Object.assign(new Error('Pilihan workflow Akatz tidak valid.'),{statusCode:400,definitelyRejected:true});
   }
   assertAkatzBaseline(options);
-  if(options.akatzRecipe!=null&&!['turbo8','remake'].includes(options.akatzRecipe))
+  if(options.akatzRecipe!=null&&!['turbo8','turbo8-face','remake'].includes(options.akatzRecipe))
     throw Object.assign(new Error('Resep Akatz tidak valid.'),{statusCode:400,definitelyRejected:true});
   return {akatzExpression:false,akatzFaceControl:false,akatzSubjectMask:false,
     ...(options.akatzRecipe?{akatzRecipe:options.akatzRecipe}:{})};
