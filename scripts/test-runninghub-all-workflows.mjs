@@ -12,6 +12,7 @@ import {AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO_ASSET,akatzGra
 import * as akatzV3 from '../h3-akatz-v3-motion.js';
 import {TURBO8_ASSET,turbo8GraphForInputs,turbo8SeedNodeInfo,turbo8TemporalPlan} from '../h3-akatz-turbo8.js';
 import {remakeGraphForInputs,REMAKE_RECIPE} from '../h3-akatz-remake.js';
+import {VAE_CONTROL_RECIPE,vaeControlGraph} from '../h3-akatz-vae-control.js';
 import {rifeGraphForSourceFps,RIFE_TARGET_FPS} from '../rife-video.js';
 import {runningHubInstanceType} from '../runninghub-instance.js';
 import {compileMotionFlyHD} from '../motionfly-hd-workflow.js';
@@ -79,7 +80,7 @@ try{
   const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
   const begin=server.indexOf('async function createTask('),end=server.indexOf('const upload = multer(',begin);
   const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,isRunningHubWebKey,runningHubWeb,workflowGraphs,h3GraphForInputs,akatzGraphForInputs,akatzV3,akatzSeedNodeInfo,withOriginalVideoArchive,
-    turbo8GraphForInputs,turbo8SeedNodeInfo,h3AkatzTurbo8Model,remakeGraphForInputs,
+    turbo8GraphForInputs,turbo8SeedNodeInfo,h3AkatzTurbo8Model,remakeGraphForInputs,vaeControlGraph,
     AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,RIFE_TARGET_FPS,rifeGraphForSourceFps,runningHubInstanceType,h3AppearanceModel,h3CharacterModel,h3AkatzModels,
     DATA_DIR:dir,assertH3MotionContextSchema:async()=>{},
     uploadToRunningHub:(credential,file)=>runningHubWeb.upload(credential,file),
@@ -206,6 +207,22 @@ try{
     assert.ok(Object.values(graph).filter(n=>n.class_type==='RemakeNoise').every(n=>typeof n.inputs.seed==='number'));
   }
   context.h3AkatzModels=oldModels;context.h3AkatzTurbo8Model=oldTurbo;
+  for(const recipe of ['turbo8-detail',VAE_CONTROL_RECIPE]){
+    const isControl=recipe===VAE_CONTROL_RECIPE;
+    await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode:'standard',
+      imageFile:{...media,mimetype:'image/png'},videoFile:media,
+      h3Source:{...source,inferenceProfile:AKATZ_PROFILE,totalFrames:isControl?56:206,akatzRecipe:recipe}});
+    const graph=created.at(-1),nodes=Object.values(graph);
+    if(isControl){
+      assert.deepEqual(graph['1012'].inputs.pixels,['1000',0]);
+      assert.deepEqual(graph['1013'].inputs.samples,['1012',0]);
+      assert.ok(!nodes.some(n=>['SamplerCustomAdvanced','RHLoraLoader'].includes(n.class_type)));
+    }else{
+      const windows=nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
+      assert.equal(windows.length,2);
+      for(const n of windows)assert.deepEqual(n.inputs['ref_images.ref_image_3'],['38',0]);
+    }
+  }
   const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
   for(const name of Object.keys(workflowGraphs))assert.ok(html.includes('data-workflow="'+name+'"'));
   assert.equal(createHash('sha256').update(fs.readFileSync(new URL('../h3-akatz-v3-motion.js',import.meta.url))).digest('hex'),

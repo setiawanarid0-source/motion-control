@@ -8,6 +8,9 @@ import {extendTurbo8Graph,serializeTurbo8Editor} from './h3-akatz-turbo8-adaptiv
 import {assertAkatzBaseline,AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 const withAkatzVariant=(graph,source)=>{assertAkatzBaseline(source);return graph;};
 
+export const TURBO8_DETAIL_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_GERAK_RUNNINGHUB.json';
+export const TURBO8_DETAIL_REVISION='akatz-native-1080-turbo8-moving-detail-v1';
+const usesAlignedPhoto=source=>['turbo8-texture','turbo8-detail'].includes(source.akatzRecipe);
 export const TURBO8_TEXTURE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_RUNNINGHUB.json';
 export const TURBO8_TEXTURE_REVISION='akatz-native-1080-turbo8-aligned-photo-v1';
 export const TURBO8_FACE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json';
@@ -56,6 +59,30 @@ function textureReference(source){
 function photoScale(size){
   return {class_type:'ImageScale',inputs:{image:['30',0],upscale_method:'lanczos',width:size[0],height:size[1],crop:'disabled'}};
 }
+// Overlapping views cover the complete source photograph. Enlarging them only in
+// the reference encoder gives fine features more VAE cells and visual tokens.
+function detailViews(source){
+  const w=source.referenceWidth,h=source.referenceHeight,landscape=w>=h;
+  const long=Math.max(w,h),span=Math.ceil(long*.60);
+  const width=landscape?span:w,height=landscape?h:span;
+  const zoom=Math.min(2,1344/Math.max(width,height));
+  const size=[width,height].map(v=>Math.max(32,32*Math.round(v*zoom/32)));
+  return [0,long-span].map((offset,i)=>({cropId:String(35+2*i),scaleId:String(36+2*i),
+    width,height,x:landscape?offset:0,y:landscape?0:offset,size}));
+}
+function bindDetailViews(graph,source){
+  const views=detailViews(source);
+  for(const v of views){
+    graph[v.cropId]={class_type:'ImageCrop',inputs:{image:['30',0],width:v.width,height:v.height,x:v.x,y:v.y}};
+    graph[v.scaleId]={class_type:'ImageScale',inputs:{image:[v.cropId,0],upscale_method:'lanczos',width:v.size[0],height:v.size[1],crop:'disabled'}};
+  }
+  for(const n of Object.values(graph))if(n.class_type==='MiniMaxH3ReferenceToVideo'){
+    n.inputs['ref_images.ref_image_2']=[views[0].scaleId,0];
+    n.inputs['ref_images.ref_image_3']=[views[1].scaleId,0];
+  }
+  graph['87'].inputs.string_a='Use <Picture 1> for subject, room, and framing. <Picture 2> and <Picture 3> are overlapping detail views of that same photograph. Throughout the moving shot, retain the actual skin pattern, individual hair highlights, cloth texture and background surfaces from these views. Their cropped framing does not describe a separate shot. '+
+    graph['87'].inputs.string_a;
+}
 const photoScaleEditorSchema={
   inputs:[{name:'image',type:'IMAGE'},...['upscale_method','width','height','crop'].map((name,i)=>({
     name,type:['COMBO','INT','INT','COMBO'][i],widget:{name}}))],
@@ -63,7 +90,7 @@ const photoScaleEditorSchema={
   defaults:{upscale_method:'nearest-exact',width:512,height:512,crop:'disabled'}
 };
 function firstFrameGuidePlan(source){
-  if(source.akatzRecipe==='turbo8-texture'){
+  if(usesAlignedPhoto(source)){
     const {anchor}=textureReference(source);
     return {node:'1008',imageNode:'32',frameIndex:0,scope:'first_segment_only',source:'uploaded_edited_first_frame',
       padding:anchor.padding,paddedReference:anchor.canvas,encoderCanvas:anchor.canvas,
@@ -154,7 +181,7 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
   graph['32']={class_type:'ImagePadForOutpaint',inputs:{image:['30',0],
     ...guidePadding(source.referencePadRight,source.referencePadBottom)}};
   Object.assign(graph['1008'].inputs,{image:['32',0],vae:['3',0],frame_idx:0});
-  const texture=source.akatzRecipe==='turbo8-texture'?textureReference(source):null;
+  const texture=usesAlignedPhoto(source)?textureReference(source):null;
   if(texture){
     graph['33']=photoScale(texture.anchor.content);
     graph['32'].inputs={image:['33',0],...texture.anchor.padding};
@@ -183,6 +210,7 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
       delete node.inputs.audio;delete node.inputs.audio_vae;
     }
   }
+  if(source.akatzRecipe==='turbo8-detail')bindDetailViews(graph,source);
   const resolve=(value,seen=new Set())=>{
     if(!link(value))return value;
     const [id,port]=value,node=graph[id];
@@ -235,8 +263,9 @@ export function turbo8ExecutionPlan(source){
   const graph=turbo8GraphForInputs({imageName:'inspection.png',videoName:'inspection.mp4',source,
     characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
     turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
-  return {revision:source.akatzRecipe==='turbo8-texture'?TURBO8_TEXTURE_REVISION:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
-    ...(source.akatzRecipe==='turbo8-texture'?{textureReference:textureReference(source)}:{}),
+  return {revision:source.akatzRecipe==='turbo8-detail'?TURBO8_DETAIL_REVISION:source.akatzRecipe==='turbo8-texture'?TURBO8_TEXTURE_REVISION:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
+    ...(source.akatzRecipe==='turbo8-detail'?{detailPhotoViews:detailViews(source)}:{}),
+    ...(usesAlignedPhoto(source)?{textureReference:textureReference(source)}:{}),
     ...(source.performanceGuide?{primaryFaceGuide:source.performanceGuide}:{}),
     inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
     templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:12,audioShift:3,
@@ -254,7 +283,7 @@ export function turbo8ExecutionPlan(source){
     postDecodeResize:false,postRefinement:false,gpuExecutionQualified:false,visualAcceptance:'pending_owner_test'};
 }
 export function turbo8NodeClass(id,plan){
-  return [TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
+  return [TURBO8_DETAIL_REVISION,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
 }
 
 export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,width=1080,height=1920,akatzRecipe,akatzExpression=false,akatzFaceControl=false,akatzSubjectMask=false}){
@@ -268,9 +297,20 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
     if(node.class_type==='VHS_LoadAudioUpload')node.inputs.audio=['200',0];
     if(node.class_type==='VHS_LoadVideo'&&id!=='1000')node.inputs.video=['200',0];
   }
-  const editor=serializeTurbo8Editor(api,blueprint,source,akatzRecipe==='turbo8-texture'?{ImageScale:photoScaleEditorSchema}:{});
-  if(akatzRecipe==='turbo8-texture'){
-    editor.extra.vanta_export.source_revision=TURBO8_TEXTURE_REVISION;
+  const schemas=usesAlignedPhoto(source)?{ImageScale:photoScaleEditorSchema}:{};
+  if(akatzRecipe==='turbo8-detail'){
+    const native=JSON.parse(fs.readFileSync(new URL('./workflows/runninghub-web-node-schemas.json',import.meta.url))).nodes;
+    schemas.MiniMaxH3ReferenceToVideo=native.MiniMaxH3ReferenceToVideo;
+  }
+  const editor=serializeTurbo8Editor(api,blueprint,source,schemas);
+  if(usesAlignedPhoto(source)){
+    editor.extra.vanta_export.source_revision=akatzRecipe==='turbo8-detail'?TURBO8_DETAIL_REVISION:TURBO8_TEXTURE_REVISION;
+    if(akatzRecipe==='turbo8-detail'){
+      editor.extra.vanta_export.detail_views=detailViews(source);
+      for(const [id,label,y] of [[35,'Detail foto 1',3000],[36,'Referensi tampilan 2',3300],[37,'Detail foto 2',3700],[38,'Referensi tampilan 3',4000]]){
+        const node=editor.nodes.find(n=>n.id===id);node.title=label;node.pos=[-740,y];
+      }
+    }
     editor.extra.vanta_export.texture_reference=textureReference(source);
     for(const [id,title,y] of [[33,'Ukuran foto dalam bingkai keluaran',2200],[34,'Ukuran referensi foto resolusi tinggi',2600]]){
       const node=editor.nodes.find(n=>n.id===id);

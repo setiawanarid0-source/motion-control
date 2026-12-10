@@ -12,6 +12,7 @@ const WINDOW_NODES=['VHS_LoadVideo','ImageFromBatch','RepeatImageBatch','ImageBa
   'MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide','ImageFromBatch','MiniMaxH3AddGuide',
   'RandomNoise','CFGGuider','SamplerCustomAdvanced','VAEDecode','ImageFromBatch','ImageCrop'];
 export function h3NodeClass(node,plan){
+  if(plan?.revision==='akatz-texture-native-vae-control-v1')return plan.nodeClasses?.[String(node)]||null;
   if([REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION].includes(plan?.revision))return remakeNodeClass(node,plan);
   const turboNode=turbo8NodeClass(node,plan);
   if(turboNode)return turboNode;
