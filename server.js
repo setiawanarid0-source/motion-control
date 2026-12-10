@@ -52,8 +52,8 @@ import {AKATZ_PROFILE,AKATZ_REVISION,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO
 import * as akatzV3 from './h3-akatz-v3-motion.js';
 import {installAkatzEditorDownload} from './h3-runninghub-export.js';
 import {VAE_CONTROL_RECIPE,VAE_CONTROL_FILENAME,prepareVaeControl,vaeControlGraph,vaeControlPlan,vaeControlEditor} from './h3-akatz-vae-control.js';
-import {TURBO8_REF2V_MODEL,TURBO8_REF2V_EDITOR_FILENAME,TURBO8_CALIBRATED_EDITOR_FILENAME,TURBO8_DETAIL_EDITOR_FILENAME,TURBO8_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME,TURBO8_FACE_EDITOR_FILENAME,TURBO8_TEXTURE_EDITOR_FILENAME,turbo8GraphForInputs,turbo8ExecutionPlan,turbo8SeedNodeInfo,turbo8EditorWorkflow,turbo8EditorForFrames} from './h3-akatz-turbo8.js';
-import {REMAKE_REVISION,REMAKE_EDITOR_FILENAME,prepareRemakeInput,remakeGraphForInputs,remakeExecutionPlan,remakeEditorForFrames} from './h3-akatz-remake.js';
+import {TURBO8_REF2V_MODEL,TURBO8_REF2V_EDITOR_FILENAME,TURBO8_CALIBRATED_EDITOR_FILENAME,TURBO8_CALIBRATED_REVISION,TURBO8_DETAIL_EDITOR_FILENAME,TURBO8_ASSET,TURBO8_EDITOR_FILENAME,TURBO8_FACE_EDITOR_FILENAME,TURBO8_TEXTURE_EDITOR_FILENAME,turbo8GraphForInputs,turbo8ExecutionPlan,turbo8SeedNodeInfo,turbo8EditorWorkflow,turbo8EditorForFrames} from './h3-akatz-turbo8.js';
+import {REMAKE_EDITOR_FILENAME,prepareRemakeInput,remakeGraphForInputs,remakeExecutionPlan,remakeEditorForFrames} from './h3-akatz-remake.js';
 import {installFrameDiagnostics} from './h3-frame-diagnostics.js';
 import {createOutputArchiveClassifier} from './output-archive-roles.js';
 import {createRunningHubWebSession,isRunningHubWebKey,RH_AUTO_RENEW_INTERVAL_MS} from './runninghub-web-session.js';
@@ -77,12 +77,13 @@ const DATA_DIR = process.env.VANTA_DATA_DIR || '/data';
 const ACCOUNT_DIR = path.join(DATA_DIR, 'account-vaults');
 const GLOBAL_ACCOUNT_VAULT = path.join(DATA_DIR, 'accounts.enc');
 
+const DEFAULT_AKATZ_RECIPE='turbo8-calibrated';
 const workflowGraphs = {
   motionflyHD: compileMotionFlyHD(JSON.parse(fs.readFileSync(path.join(__dirname,'workflows/motionfly-hd-runninghub.json'),'utf8'))),
   current: JSON.parse(fs.readFileSync(path.join(__dirname, 'workflows/current-api.json'), 'utf8')),
   rife60: JSON.parse(fs.readFileSync(path.join(__dirname, 'workflows/rife60-api.json'), 'utf8')),
   minimaxH3: JSON.parse(fs.readFileSync(path.join(__dirname, 'workflows/minimax-h3-motion-control.json'), 'utf8')),
-  minimaxH3Akatz: {revision:TURBO8_REVISION},
+  minimaxH3Akatz: {revision:TURBO8_CALIBRATED_REVISION},
   minimaxH3AkatzV3: {revision:akatzV3.AKATZ_REVISION},
 };
 
@@ -101,9 +102,9 @@ const workflowMeta = {
   },
   minimaxH3Akatz: {
     id:'minimaxH3Akatz',name:'MiniMax H3 · Akatz · 1080p',
-    subtitle:'Repo Akatz · 6 langkah · 1080p · 24 FPS · Standard / Plus · durasi adaptif',
-    detail:'Resep sumber Akatz: H3 FL2VA + Viggle Remake, enam langkah. Foto frame pertama yang diedit menjadi acuan karakter; video memandu gerak, mimik dan kamera. Durasi adaptif, audio sumber, video native dan ZIP tiga frame PNG. Versi dasar Turbo8 tetap tersedia sebagai pembanding. Hasil visual resep baru belum dikonfirmasi.',
-    revision:REMAKE_REVISION,frameDiagnostics:true,
+    subtitle:'Native 1080p · 24 FPS · Standard / Plus · durasi adaptif',
+    detail:'Foto menjadi acuan tampilan karakter. Video referensi memandu gerak, mimik dan kamera. Hasil mencakup audio sumber, video native dan ZIP tiga frame PNG.',
+    revision:TURBO8_CALIBRATED_REVISION,frameDiagnostics:true,
     outputKind:'video',experimental:true
   },
   minimaxH3: {
@@ -811,8 +812,8 @@ installAkatzEditorDownload({app,getModelFiles:req=>({
   turboLoraFile:req.query.akatzRecipe==='turbo8-ref2v'?TURBO8_REF2V_MODEL.filename:h3AkatzTurbo8Model.cachedFile()
 }),buildWorkflow:(models,req)=>req.query.akatzRecipe===VAE_CONTROL_RECIPE?vaeControlEditor():(req.query.akatzRecipe==='remake'?remakeEditorForFrames:turbo8EditorForFrames)({...models,frames:req.query.frames?Number(req.query.frames):360,
   width:Number(req.query.width)||1080,height:Number(req.query.height)||1920,
-  ...parseAkatzOptions('minimaxH3Akatz',req.query)}),
-  filename:req=>({remake:REMAKE_EDITOR_FILENAME,[VAE_CONTROL_RECIPE]:VAE_CONTROL_FILENAME,'turbo8-ref2v':TURBO8_REF2V_EDITOR_FILENAME,'turbo8-calibrated':TURBO8_CALIBRATED_EDITOR_FILENAME,'turbo8-detail':TURBO8_DETAIL_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME,'turbo8-texture':TURBO8_TEXTURE_EDITOR_FILENAME}[req.query.akatzRecipe]||TURBO8_EDITOR_FILENAME),
+  akatzRecipe:DEFAULT_AKATZ_RECIPE,...parseAkatzOptions('minimaxH3Akatz',req.query)}),
+  filename:req=>({remake:REMAKE_EDITOR_FILENAME,[VAE_CONTROL_RECIPE]:VAE_CONTROL_FILENAME,'turbo8-ref2v':TURBO8_REF2V_EDITOR_FILENAME,'turbo8-calibrated':TURBO8_CALIBRATED_EDITOR_FILENAME,'turbo8-detail':TURBO8_DETAIL_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME,'turbo8-texture':TURBO8_TEXTURE_EDITOR_FILENAME}[req.query.akatzRecipe??DEFAULT_AKATZ_RECIPE]||TURBO8_EDITOR_FILENAME),
   requiresUploadedModels:req=>!['remake',VAE_CONTROL_RECIPE].includes(req.query.akatzRecipe),
   validateRequest:req=>parseAkatzOptions('minimaxH3Akatz',req.query)});
 installFrameDiagnostics({app,registry:taskRegistry,getAccount:taskAccount,request:axios.get,validUrl:validProviderUrl,
@@ -979,6 +980,7 @@ async function handleGeneration(req,res){
   const videoFile = req.files?.videoReference?.[0];
   let rifeSource=null;
   let h3Source=null;
+  let akatzPlan=null;
   let stagedReferences=null;
   const cleanup = () => {
     if(stagedReferences)discardReferences(stagedReferences).catch(e=>console.warn('Reference staging cleanup',e.message));
@@ -1012,7 +1014,8 @@ async function handleGeneration(req,res){
       if(workflowKey==='minimaxH3Akatz')h3Source.akatzRecipe=akatzOptions.akatzRecipe||'turbo8';
       if(req.h3SafeFaceFocus)h3Source.referenceFace=req.h3SafeFaceFocus;
       if(req.h3SafeConditioning)h3Source.sparseConditioningMode=req.h3SafeConditioning;
-      console.info('H3 media plan',JSON.stringify(workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzExecutionPlan(h3Source):workflowKey==='minimaxH3Akatz'?akatzSourcePlan(h3Source):h3ExecutionPlan(h3Source)));
+      if(workflowKey==='minimaxH3Akatz')akatzPlan=akatzSourcePlan(h3Source);
+      console.info('H3 media plan',JSON.stringify(workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzExecutionPlan(h3Source):akatzPlan??h3ExecutionPlan(h3Source)));
     }
     if(videoOnly){
       req.progress?.('analyzing');
@@ -1055,7 +1058,7 @@ async function handleGeneration(req,res){
     let lastError = null;
     let rejectedAtCapacity=0;
     let rejectedByBilling=0;
-    const submittedWorkflow=workflowKey==='minimaxH3Akatz'?{...workflowMeta[workflowKey],
+    const submittedWorkflow=workflowKey==='minimaxH3Akatz'?{...workflowMeta[workflowKey],revision:akatzPlan.revision,
       name:h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
         h3Source.akatzRecipe===VAE_CONTROL_RECIPE?'MiniMax H3 · Akatz · Kontrol VAE':
         h3Source.akatzRecipe==='turbo8-ref2v'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 Ref2V F':
@@ -1090,7 +1093,7 @@ async function handleGeneration(req,res){
             motionFlyPreviewPrefix:task.motionFlyPreviewPrefix,
             video:videoFile.originalname,submittedAt:task.submittedAt,
             status:task.taskStatus==='RUNNING'?'running':'queued',
-            inputDiagnostics:h3Source?(workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzExecutionPlan(h3Source):workflowKey==='minimaxH3Akatz'?akatzSourcePlan(h3Source):h3ExecutionPlan(h3Source)):
+            inputDiagnostics:h3Source?(workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzExecutionPlan(h3Source):akatzPlan??h3ExecutionPlan(h3Source)):
               videoOnly?{revision:'rife-target-fps-v1',width:rifeSource.width,height:rifeSource.height,
                 sourceFps:rifeSource.sourceFps,targetFps:RIFE_TARGET_FPS,
                 durationSeconds:rifeSource.durationSeconds,adaptive:rifeSource.adaptive,
@@ -1271,6 +1274,8 @@ app.post('/api/generate', upload.fields([
     const id=String(req.headers['x-vanta-request-id']||crypto.randomUUID());
     if(!/^[a-f0-9]{8}-[a-f0-9]{4}-[1-8][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i.test(id))
       return res.status(400).json({error:'ID upload tidak valid.'});
+    // Freeze the current recipe on new submissions. Older queued jobs keep their original fallback.
+    if(workflowKey==='minimaxH3Akatz')req.body.akatzRecipe??=DEFAULT_AKATZ_RECIPE;
     const staged=await generationQueue.stage({jobId:id,deviceId,body:req.body||{},image,video});
     res.setHeader('Cache-Control','no-store');
     res.status(202).json(staged);

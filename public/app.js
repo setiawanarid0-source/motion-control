@@ -308,7 +308,7 @@ function hasReadyRunningHubAccount(){
   return state.accounts.some(account=>account.canGenerate===true&&(selected==='auto'||account.id===selected));
 }
 function readAkatzRecipe(){
-  return $('#akatzRecipeSelect')?.value||'remake';
+  return $('#akatzRecipeSelect')?.value||'turbo8-calibrated';
 }
 function workflowName(){
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
@@ -1302,7 +1302,7 @@ $('#akatzRecipeSelect')?.addEventListener('change',()=>{
     turbo8:'Versi dasar Turbo8 aktif · 8 langkah.',
     'turbo8-vae-control':'Pemeriksaan encoder dan decoder pada klip kontrol RGB 56 frame.',
     'turbo8-ref2v':'Uji F · Model gerak Ref2V delapan langkah. Foto memandu tampilan dan video asli memandu gerak di setiap segmen.',
-    'turbo8-calibrated':'Uji E · Foto dan gerak mengikuti resep C. Pengaturan sampling video mengikuti model Turbo8 768p, dengan keluaran native 1080p.',
+    'turbo8-calibrated':'Turbo8 E memakai foto sebagai acuan tampilan di setiap segmen. Video referensi memandu gerak dan mimik.',
     'turbo8-detail':'Uji D · Seluruh segmen menerima tampilan foto lengkap dan dua cuplikan detail dari foto asli.',
     'turbo8-texture':'Uji C · Foto mengikuti bingkai yang sama di awal dan di setiap segmen video.',
     'turbo8-face':'Kandidat 8 langkah. Vanta menyiapkan gerak wajah dari foto dan video Anda sebelum generate.'
