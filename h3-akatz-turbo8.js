@@ -8,9 +8,17 @@ import {extendTurbo8Graph,serializeTurbo8Editor} from './h3-akatz-turbo8-adaptiv
 import {assertAkatzBaseline,AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 const withAkatzVariant=(graph,source)=>{assertAkatzBaseline(source);return graph;};
 
+export const TURBO8_CALIBRATED_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_E_RUNNINGHUB.json';
+export const TURBO8_CALIBRATED_REVISION='akatz-native-1080-turbo8-motion-calibration-v1';
 export const TURBO8_DETAIL_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_GERAK_RUNNINGHUB.json';
 export const TURBO8_DETAIL_REVISION='akatz-native-1080-turbo8-moving-detail-v1';
-const usesAlignedPhoto=source=>['turbo8-texture','turbo8-detail'].includes(source.akatzRecipe);
+const usesAlignedPhoto=source=>['turbo8-texture','turbo8-detail','turbo8-calibrated'].includes(source.akatzRecipe);
+const usesDetailViews=recipe=>recipe==='turbo8-detail';
+const textureRevision=recipe=>({
+  'turbo8-calibrated':TURBO8_CALIBRATED_REVISION,
+  'turbo8-detail':TURBO8_DETAIL_REVISION,
+  'turbo8-texture':TURBO8_TEXTURE_REVISION
+}[recipe]);
 export const TURBO8_TEXTURE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_RUNNINGHUB.json';
 export const TURBO8_TEXTURE_REVISION='akatz-native-1080-turbo8-aligned-photo-v1';
 export const TURBO8_FACE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json';
@@ -210,7 +218,9 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
       delete node.inputs.audio;delete node.inputs.audio_vae;
     }
   }
-  if(source.akatzRecipe==='turbo8-detail')bindDetailViews(graph,source);
+  // The publisher trained this 768p Turbo8 adapter at video/audio shifts 6/3.
+  if(source.akatzRecipe==='turbo8-calibrated')graph['8'].inputs.shift_video=6;
+  if(usesDetailViews(source.akatzRecipe))bindDetailViews(graph,source);
   const resolve=(value,seen=new Set())=>{
     if(!link(value))return value;
     const [id,port]=value,node=graph[id];
@@ -263,12 +273,12 @@ export function turbo8ExecutionPlan(source){
   const graph=turbo8GraphForInputs({imageName:'inspection.png',videoName:'inspection.mp4',source,
     characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
     turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
-  return {revision:source.akatzRecipe==='turbo8-detail'?TURBO8_DETAIL_REVISION:source.akatzRecipe==='turbo8-texture'?TURBO8_TEXTURE_REVISION:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
-    ...(source.akatzRecipe==='turbo8-detail'?{detailPhotoViews:detailViews(source)}:{}),
+  return {revision:textureRevision(source.akatzRecipe)??(source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION),
+    ...(usesDetailViews(source.akatzRecipe)?{detailPhotoViews:detailViews(source)}:{}),
     ...(usesAlignedPhoto(source)?{textureReference:textureReference(source)}:{}),
     ...(source.performanceGuide?{primaryFaceGuide:source.performanceGuide}:{}),
     inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
-    templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:12,audioShift:3,
+    templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:graph['8'].inputs.shift_video,audioShift:graph['8'].inputs.shift_audio,
       character:'Akatz V1.5',turbo:'FL2V Turbo 8-step v1.0 768p',turboSha256:TURBO8_ASSET.sha256},
     canvas:[source.canvasWidth,source.canvasHeight],output:[source.outputWidth,source.outputHeight],
     nativeWindowFrames:p.window,samplerCount:p.segments.length,segments:p.segments,seed:p.segments[0].seed,
@@ -283,7 +293,7 @@ export function turbo8ExecutionPlan(source){
     postDecodeResize:false,postRefinement:false,gpuExecutionQualified:false,visualAcceptance:'pending_owner_test'};
 }
 export function turbo8NodeClass(id,plan){
-  return [TURBO8_DETAIL_REVISION,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
+  return [TURBO8_CALIBRATED_REVISION,TURBO8_DETAIL_REVISION,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
 }
 
 export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,width=1080,height=1920,akatzRecipe,akatzExpression=false,akatzFaceControl=false,akatzSubjectMask=false}){
@@ -298,14 +308,15 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
     if(node.class_type==='VHS_LoadVideo'&&id!=='1000')node.inputs.video=['200',0];
   }
   const schemas=usesAlignedPhoto(source)?{ImageScale:photoScaleEditorSchema}:{};
-  if(akatzRecipe==='turbo8-detail'){
+  if(usesDetailViews(akatzRecipe)){
     const native=JSON.parse(fs.readFileSync(new URL('./workflows/runninghub-web-node-schemas.json',import.meta.url))).nodes;
     schemas.MiniMaxH3ReferenceToVideo=native.MiniMaxH3ReferenceToVideo;
   }
   const editor=serializeTurbo8Editor(api,blueprint,source,schemas);
   if(usesAlignedPhoto(source)){
-    editor.extra.vanta_export.source_revision=akatzRecipe==='turbo8-detail'?TURBO8_DETAIL_REVISION:TURBO8_TEXTURE_REVISION;
-    if(akatzRecipe==='turbo8-detail'){
+    editor.extra.vanta_export.source_revision=textureRevision(akatzRecipe);
+    if(akatzRecipe==='turbo8-calibrated')editor.extra.vanta_export.sampling_shift={video:6,audio:3};
+    if(usesDetailViews(akatzRecipe)){
       editor.extra.vanta_export.detail_views=detailViews(source);
       for(const [id,label,y] of [[35,'Detail foto 1',3000],[36,'Referensi tampilan 2',3300],[37,'Detail foto 2',3700],[38,'Referensi tampilan 3',4000]]){
         const node=editor.nodes.find(n=>n.id===id);node.title=label;node.pos=[-740,y];

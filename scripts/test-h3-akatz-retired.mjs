@@ -89,6 +89,20 @@ for(const [w,h,n] of [[862,1536,206],[1700,1000,614],[1080,1080,32]]){
     for(const port of [2,3])assert.ok(node.inputs.find(p=>p.name==='ref_images.ref_image_'+port).link);
   }
 }
+for(const frames of [49,206,605]){
+  const input={...source({width:862,height:1536,frames,audio:true}),akatzRecipe:'turbo8-calibrated'};
+  const before=build({...input,akatzRecipe:'turbo8-texture'});
+  const after=build(input);
+  assert.equal(before['8'].inputs.shift_video,12);
+  assert.equal(after['8'].inputs.shift_video,6);
+  assert.equal(after['8'].inputs.shift_audio,3);
+  const plan=turbo8ExecutionPlan(input);
+  assert.equal(plan.sampling.videoShift,6);assert.equal(plan.sampling.steps,8);
+  const editor=turbo8EditorForFrames({...models,frames,width:862,height:1536,akatzRecipe:input.akatzRecipe});
+  assert.equal(editor.nodes.find(n=>n.id===8).widgets_values_named.shift_video,6);
+  before['8'].inputs.shift_video=6;
+  assert.deepEqual(after,before,'E changes exactly the calibrated video shift for every duration');
+}
 const {vaeControlGraph,vaeControlEditor,vaeControlPlan}=await import('../h3-akatz-vae-control.js');
 const cg=vaeControlGraph('rgb.mp4');
 assert.equal(vaeControlPlan().samplerCount,0);assert.ok(!Object.values(cg).some(n=>/Sampler|LoRA|CLIP/.test(n.class_type)));

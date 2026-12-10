@@ -207,7 +207,7 @@ try{
     assert.ok(Object.values(graph).filter(n=>n.class_type==='RemakeNoise').every(n=>typeof n.inputs.seed==='number'));
   }
   context.h3AkatzModels=oldModels;context.h3AkatzTurbo8Model=oldTurbo;
-  for(const recipe of ['turbo8-detail',VAE_CONTROL_RECIPE]){
+  for(const recipe of ['turbo8-detail','turbo8-calibrated',VAE_CONTROL_RECIPE]){
     const isControl=recipe===VAE_CONTROL_RECIPE;
     await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode:'standard',
       imageFile:{...media,mimetype:'image/png'},videoFile:media,
@@ -217,6 +217,17 @@ try{
       assert.deepEqual(graph['1012'].inputs.pixels,['1000',0]);
       assert.deepEqual(graph['1013'].inputs.samples,['1012',0]);
       assert.ok(!nodes.some(n=>['SamplerCustomAdvanced','RHLoraLoader'].includes(n.class_type)));
+    }else if(recipe==='turbo8-calibrated'){
+      assert.equal(graph['8'].inputs.shift_video,6);
+      assert.equal(graph['8'].inputs.shift_audio,3);
+      assert.equal(graph['41'].inputs.steps,8);
+      const windows=nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
+      assert.equal(windows.length,2);
+      for(const n of windows){
+        const [picture]=n.inputs['ref_images.ref_image_1'];
+        assert.equal(graph[picture].class_type,'ImagePadForOutpaint');
+        assert.equal(n.inputs['ref_images.ref_image_2'],undefined);
+      }
     }else{
       const windows=nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
       assert.equal(windows.length,2);
