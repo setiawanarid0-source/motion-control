@@ -10,7 +10,7 @@ import {createH3AppearanceModel,FFP_ASSET,CHARACTER_ASSET} from '../h3-appearanc
 import {h3PhotoPlan,h3GraphForInputs,H3_DEFAULT_PROFILE} from '../minimax-h3-motion.js';
 import {AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO_ASSET,akatzGraphForInputs,akatzSeedNodeInfo} from '../h3-akatz-motion.js';
 import * as akatzV3 from '../h3-akatz-v3-motion.js';
-import {TURBO8_ASSET,turbo8GraphForInputs,turbo8SeedNodeInfo,turbo8TemporalPlan} from '../h3-akatz-turbo8.js';
+import {TURBO8_REF2V_MODEL,TURBO8_ASSET,turbo8GraphForInputs,turbo8SeedNodeInfo,turbo8TemporalPlan} from '../h3-akatz-turbo8.js';
 import {remakeGraphForInputs,REMAKE_RECIPE} from '../h3-akatz-remake.js';
 import {VAE_CONTROL_RECIPE,vaeControlGraph} from '../h3-akatz-vae-control.js';
 import {rifeGraphForSourceFps,RIFE_TARGET_FPS} from '../rife-video.js';
@@ -80,7 +80,7 @@ try{
   const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
   const begin=server.indexOf('async function createTask('),end=server.indexOf('const upload = multer(',begin);
   const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,isRunningHubWebKey,runningHubWeb,workflowGraphs,h3GraphForInputs,akatzGraphForInputs,akatzV3,akatzSeedNodeInfo,withOriginalVideoArchive,
-    turbo8GraphForInputs,turbo8SeedNodeInfo,h3AkatzTurbo8Model,remakeGraphForInputs,vaeControlGraph,
+    TURBO8_REF2V_MODEL,turbo8GraphForInputs,turbo8SeedNodeInfo,h3AkatzTurbo8Model,remakeGraphForInputs,vaeControlGraph,
     AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,RIFE_TARGET_FPS,rifeGraphForSourceFps,runningHubInstanceType,h3AppearanceModel,h3CharacterModel,h3AkatzModels,
     DATA_DIR:dir,assertH3MotionContextSchema:async()=>{},
     uploadToRunningHub:(credential,file)=>runningHubWeb.upload(credential,file),
@@ -207,8 +207,9 @@ try{
     assert.ok(Object.values(graph).filter(n=>n.class_type==='RemakeNoise').every(n=>typeof n.inputs.seed==='number'));
   }
   context.h3AkatzModels=oldModels;context.h3AkatzTurbo8Model=oldTurbo;
-  for(const recipe of ['turbo8-detail','turbo8-calibrated',VAE_CONTROL_RECIPE]){
+  for(const recipe of ['turbo8-detail','turbo8-calibrated','turbo8-ref2v',VAE_CONTROL_RECIPE]){
     const isControl=recipe===VAE_CONTROL_RECIPE;
+    if(recipe==='turbo8-ref2v')context.h3AkatzTurbo8Model={ensure:()=>{throw Error('F must use its public model');}};
     await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode:'standard',
       imageFile:{...media,mimetype:'image/png'},videoFile:media,
       h3Source:{...source,inferenceProfile:AKATZ_PROFILE,totalFrames:isControl?56:206,akatzRecipe:recipe}});
@@ -217,6 +218,12 @@ try{
       assert.deepEqual(graph['1012'].inputs.pixels,['1000',0]);
       assert.deepEqual(graph['1013'].inputs.samples,['1012',0]);
       assert.ok(!nodes.some(n=>['SamplerCustomAdvanced','RHLoraLoader'].includes(n.class_type)));
+    }else if(recipe==='turbo8-ref2v'){
+      assert.equal(graph['6'].class_type,'LoraLoaderModelOnly');
+      assert.equal(graph['6'].inputs.lora_name,TURBO8_REF2V_MODEL.filename);
+      assert.equal(graph['7'].class_type,'RHLoraLoader');
+      assert.equal(graph['8'].inputs.shift_video,12);
+      assert.equal(nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo').length,2);
     }else if(recipe==='turbo8-calibrated'){
       assert.equal(graph['8'].inputs.shift_video,6);
       assert.equal(graph['8'].inputs.shift_audio,3);

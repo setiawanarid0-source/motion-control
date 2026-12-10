@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import express from 'express';
 import {h3PhotoPlan} from '../minimax-h3-motion.js';
-import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
+import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_REF2V_MODEL,TURBO8_REF2V_REVISION,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
 import {parseAkatzOptions,AKATZ_RETIRED_FLAGS,AKATZ_RETIRED_REVISIONS} from '../h3-akatz-options.js';
 import {installAkatzEditorDownload} from '../h3-runninghub-export.js';
@@ -102,6 +102,26 @@ for(const frames of [49,206,605]){
   assert.equal(editor.nodes.find(n=>n.id===8).widgets_values_named.shift_video,6);
   before['8'].inputs.shift_video=6;
   assert.deepEqual(after,before,'E changes exactly the calibrated video shift for every duration');
+}
+for(const frames of [49,206,605]){
+  const ref2v={...source({width:862,height:1536,frames,audio:true}),akatzRecipe:'turbo8-ref2v'};
+  const before=build({...ref2v,akatzRecipe:'turbo8-texture'});
+  const after=turbo8GraphForInputs({source:ref2v,imageName:'photo.png',videoName:'video.mp4',characterLoraFile:models.characterLoraFile});
+  assert.deepEqual(after['6'],{class_type:'LoraLoaderModelOnly',inputs:{
+    model:['1',0],lora_name:TURBO8_REF2V_MODEL.filename,strength_model:1}});
+  assert.deepEqual({...before,6:after['6']},after,'F changes only the motion accelerator on every segment');
+  assert.deepEqual(after['7'].inputs.clip,['2',0]);
+  assert.throws(()=>turbo8GraphForInputs({source:ref2v,imageName:'photo.png',videoName:'video.mp4'}));
+  const plan=turbo8ExecutionPlan(ref2v);
+  assert.equal(plan.revision,TURBO8_REF2V_REVISION);
+  assert.equal(plan.sampling.turboMd5,TURBO8_REF2V_MODEL.md5);
+  assert.equal(plan.sampling.videoShift,12);
+  const editor=turbo8EditorForFrames({characterLoraFile:models.characterLoraFile,akatzRecipe:ref2v.akatzRecipe,frames,width:862,height:1536});
+  const loader=editor.nodes.find(n=>n.id===6);
+  assert.equal(loader.type,after['6'].class_type);
+  assert.equal(loader.widgets_values_named.lora_name,TURBO8_REF2V_MODEL.filename);
+  assert.deepEqual(loader.widgets_values,[TURBO8_REF2V_MODEL.filename,1]);
+  assert.equal(editor.extra.vanta_export.public_turbo_model.resourceId,TURBO8_REF2V_MODEL.resourceId);
 }
 const {vaeControlGraph,vaeControlEditor,vaeControlPlan}=await import('../h3-akatz-vae-control.js');
 const cg=vaeControlGraph('rgb.mp4');
