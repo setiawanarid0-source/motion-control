@@ -126,6 +126,9 @@ assert.match(html,/<option value="remake" selected>/,'New source recipe is the v
 nodes.get('#akatzRecipeSelect').value='turbo8';
 nodes.get('#akatzRecipeSelect').listener('change')();
 assert.match(nodes.get('#akatzRecipeStatus').textContent,/Versi dasar Turbo8/);
+nodes.get('#akatzRecipeSelect').value='turbo8-face';
+nodes.get('#akatzRecipeSelect').listener('change')();
+assert.match(nodes.get('#akatzRecipeStatus').textContent,/Kandidat 8 langkah/);
 nodes.get('#akatzRecipeSelect').value='remake';
 nodes.get('#akatzRecipeSelect').listener('change')();
 assert.match(nodes.get('#akatzRecipeStatus').textContent,/repo Akatz aktif/);

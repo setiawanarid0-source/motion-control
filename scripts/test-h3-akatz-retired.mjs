@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import express from 'express';
 import {h3PhotoPlan} from '../minimax-h3-motion.js';
-import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
+import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
 import {parseAkatzOptions,AKATZ_RETIRED_FLAGS,AKATZ_RETIRED_REVISIONS} from '../h3-akatz-options.js';
 import {installAkatzEditorDownload} from '../h3-runninghub-export.js';
 
@@ -16,6 +16,19 @@ for(const c of fixtures.cases){
   assert.equal(sha,c.sha256,'Retirement must preserve the accepted baseline payload');
   assert.ok(!Object.values(g).some(n=>/LivePortrait|ControlNet|SAM3|MaskToLatentSpace/.test(n.class_type)));
 }
+// The opt-in candidate changes the primary media before H3, keeping every sampler/seed intact.
+const performance={frames:206,guidedFrames:205,missingOrAmbiguous:1};
+const comparison=source({width:862,height:1536,frames:206,audio:true});
+const candidate={...comparison,akatzRecipe:'turbo8-face',performanceGuide:performance};
+assert.equal(parseAkatzOptions('minimaxH3Akatz',candidate).akatzRecipe,'turbo8-face');
+assert.deepEqual(build(candidate),build(comparison));
+const plan=turbo8ExecutionPlan(candidate);
+assert.equal(plan.revision,TURBO8_FACE_REVISION);assert.deepEqual(plan.primaryFaceGuide,performance);
+assert.equal(turbo8NodeClass('1011',plan),'SamplerCustomAdvanced');
+assert.equal(turbo8ExecutionPlan(comparison).primaryFaceGuide,undefined);
+const exported=turbo8EditorForFrames({...models,frames:206,akatzRecipe:'turbo8-face'});
+assert.equal(exported.extra.vanta_export.source_revision,TURBO8_FACE_REVISION);
+assert.match(exported.nodes.find(n=>n.id===1000).title,/panduan wajah/);
 for(const flag of AKATZ_RETIRED_FLAGS){
   assert.throws(()=>parseAkatzOptions('minimaxH3Akatz',{[flag]:'true'}),{code:'AKATZ_VARIANT_RETIRED',statusCode:410,definitelyRejected:true});
   assert.throws(()=>build({...source({width:1080,height:1920,frames:1201,audio:true}),[flag]:true}),{code:'AKATZ_VARIANT_RETIRED'});

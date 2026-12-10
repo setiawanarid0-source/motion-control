@@ -1,4 +1,8 @@
 import fs from 'node:fs';
+import path from 'node:path';
+import {execFile} from 'node:child_process';
+import {promisify} from 'node:util';
+import {fileURLToPath} from 'node:url';
 import {prepareH3Input} from './minimax-h3-motion.js';
 import {AKATZ_PROFILE} from './h3-akatz-motion.js';
 const clone=structuredClone;
@@ -7,6 +11,35 @@ const edge=v=>Array.isArray(v)&&v.length===2&&typeof v[0]==='string'&&Number.isS
 export function prepareTurbo8Input(video,mode,image){
   return prepareH3Input(video,mode,image,{inferenceProfile:AKATZ_PROFILE,identityFocus:false,nativeDriver:true,
     maxSeconds:null,maxGuideBytes:null,detectScenes:false});
+}
+
+const run=promisify(execFile);
+
+export async function prepareTurbo8FaceInput(video,mode,image){
+  const source=await prepareTurbo8Input(video,mode,image);
+  const output=path.join(path.dirname(source.file.path),'motion-face-guide.mp4');
+  const script=fileURLToPath(new URL('./scripts/akatz-face-performance.py',import.meta.url));
+  try{
+    const {stdout}=await run(process.env.VANTA_FACE_PYTHON||'/opt/vanta-face/bin/python',
+      [script,source.referenceFile.path,source.file.path,output],
+      {timeout:Math.min(2147483647,Math.max(300000,Math.ceil(source.duration*20000))),maxBuffer:1048576});
+    const report=JSON.parse(stdout);
+    const probe=await run('ffprobe',['-v','error','-show_streams','-of','json',output]);
+    const tracks=JSON.parse(probe.stdout).streams,stream=tracks.find(t=>t.codec_type==='video');
+    const [width,height]=source.driverCanvas;
+    if(report.frames!==source.totalFrames||!Number.isInteger(report.guidedFrames)||report.guidedFrames<1||
+      report.guidedFrames>report.frames||Number(stream?.nb_frames)!==source.totalFrames||
+      stream?.width!==width||stream?.height!==height||stream?.r_frame_rate!=='24/1'||
+      tracks.some(t=>t.codec_type==='audio')!==source.hasAudio)
+      throw Error('Jumlah frame, ukuran, atau audio panduan wajah berbeda dari video sumber.');
+    source.performanceGuide=report;
+    source.file={path:output,originalname:'motion-face-guide.mp4',mimetype:'video/mp4',size:(await fs.promises.stat(output)).size};
+    return source;
+  }catch(error){
+    await source.release();
+    const reason=error.stderr?.split('Panduan wajah Turbo8 gagal: ').at(-1)?.trim();
+    throw Error('Persiapan wajah Turbo8 gagal sebelum generate. '+(reason&&reason.length<250?reason:'Panduan wajah tidak dapat divalidasi.'));
+  }
 }
 
 // Extend the reviewed third continuation block, retaining raw five-frame AV

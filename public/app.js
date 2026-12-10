@@ -307,7 +307,9 @@ function hasReadyRunningHubAccount(){
   const selected=$('#accountSelect')?.value||'auto';
   return state.accounts.some(account=>account.canGenerate===true&&(selected==='auto'||account.id===selected));
 }
-function readAkatzRecipe(){return $('#akatzRecipeSelect')?.value==='turbo8'?'turbo8':'remake';}
+function readAkatzRecipe(){
+  return $('#akatzRecipeSelect')?.value||'remake';
+}
 function workflowName(){
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
   if(state.workflow==='minimaxH3AkatzV3')return 'MiniMax H3 · Akatz v3 · 1080p';
@@ -1256,7 +1258,7 @@ document.querySelector('.akatz-editor-download')?.addEventListener('click',async
     const workflow=await response.json();
     if(!Array.isArray(workflow.nodes)||!Array.isArray(workflow.links))throw Error('File workflow belum valid.');
     url=URL.createObjectURL(new Blob([JSON.stringify(workflow,null,2)+'\n'],{type:'application/json'}));
-    const save=document.createElement('a');save.href=url;save.download=readAkatzRecipe()==='remake'?'VANTA_AKATZ_SOURCE_VIGGLE_REMAKE_6STEP_RUNNINGHUB.json':'VANTA_AKATZ_TURBO8_TIGA_FRAME_ZIP_R2_RUNNINGHUB.json';
+    const save=document.createElement('a');save.href=url;save.download=({remake:'VANTA_AKATZ_SOURCE_VIGGLE_REMAKE_6STEP_RUNNINGHUB.json','turbo8-face':'VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json'}[readAkatzRecipe()]||'VANTA_AKATZ_TURBO8_TIGA_FRAME_ZIP_R2_RUNNINGHUB.json');
     document.body.append(save);save.click();save.remove();toast('Workflow diunduh.');
   }catch(error){toast(error.message||'Unduhan workflow gagal.',true);}
   finally{link.removeAttribute('aria-busy');if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -1282,7 +1284,12 @@ $$('.workflow-card').forEach(b=>b.onclick=()=>{
   if(state.workflow==='rife60')restoreRecentRifeFailure();
 });
 $('#akatzRecipeSelect')?.addEventListener('change',()=>{
-  $('#akatzRecipeStatus').textContent=readAkatzRecipe()==='remake'?'Resep repo Akatz aktif · 6 langkah. Hasil visual menunggu tes.':'Versi dasar Turbo8 aktif · 8 langkah.';
+  const descriptions={
+    remake:'Resep repo Akatz aktif · 6 langkah. Hasil visual menunggu tes.',
+    turbo8:'Versi dasar Turbo8 aktif · 8 langkah.',
+    'turbo8-face':'Kandidat 8 langkah. Vanta menyiapkan gerak wajah dari foto dan video Anda sebelum generate.'
+  };
+  $('#akatzRecipeStatus').textContent=descriptions[readAkatzRecipe()];
   updateGenerate();
 });
 $$('.mode-card').forEach(b=>b.onclick=()=>{

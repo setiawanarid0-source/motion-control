@@ -8,6 +8,8 @@ import {extendTurbo8Graph,serializeTurbo8Editor} from './h3-akatz-turbo8-adaptiv
 import {assertAkatzBaseline,AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 const withAkatzVariant=(graph,source)=>{assertAkatzBaseline(source);return graph;};
 
+export const TURBO8_FACE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json';
+export const TURBO8_FACE_REVISION='akatz-native-1080-turbo8-primary-face-v1';
 export const TURBO8_LEGACY_REVISION='akatz-native-1080-turbo8-template-r2';
 export const TURBO8_ADAPTIVE_REVISION='akatz-native-1080-turbo8-adaptive-v1';
 export const TURBO8_REVISION='akatz-native-1080-turbo8-firstframe-v2';
@@ -191,7 +193,9 @@ export function turbo8ExecutionPlan(source){
   const graph=turbo8GraphForInputs({imageName:'inspection.png',videoName:'inspection.mp4',source,
     characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
     turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
-  return {revision:TURBO8_REVISION,inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
+  return {revision:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
+    ...(source.performanceGuide?{primaryFaceGuide:source.performanceGuide}:{}),
+    inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
     templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:12,audioShift:3,
       character:'Akatz V1.5',turbo:'FL2V Turbo 8-step v1.0 768p',turboSha256:TURBO8_ASSET.sha256},
     canvas:[source.canvasWidth,source.canvasHeight],output:[source.outputWidth,source.outputHeight],
@@ -207,10 +211,10 @@ export function turbo8ExecutionPlan(source){
     postDecodeResize:false,postRefinement:false,gpuExecutionQualified:false,visualAcceptance:'pending_owner_test'};
 }
 export function turbo8NodeClass(id,plan){
-  return [TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
+  return [TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
 }
 
-export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,width=1080,height=1920,akatzExpression=false,akatzFaceControl=false,akatzSubjectMask=false}){
+export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,width=1080,height=1920,akatzRecipe,akatzExpression=false,akatzFaceControl=false,akatzSubjectMask=false}){
   const source={...h3PhotoPlan(width,height),fps:24,totalFrames:frames,hasAudio:true,...(akatzExpression===true?{akatzExpression:true}:{}),
     ...(akatzFaceControl===true?{akatzFaceControl:true}:{}),...(akatzSubjectMask===true?{akatzSubjectMask:true}:{})};
   const models={characterLoraFile,turboLoraFile};
@@ -223,6 +227,11 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
   }
   const editor=serializeTurbo8Editor(api,blueprint,source);
   editor.extra.vanta_export.first_frame_guide=firstFrameGuidePlan(source);
+  if(akatzRecipe==='turbo8-face'){
+    editor.extra.vanta_export.source_revision=TURBO8_FACE_REVISION;
+    editor.extra.vanta_export.video_input='24 FPS motion guide prepared with scripts/akatz-face-performance.py';
+    editor.nodes.find(n=>n.id===1000).title='Video panduan wajah 24 FPS yang telah disiapkan Vanta';
+  }
   return editor;
 }
 
