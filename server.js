@@ -25,6 +25,7 @@ import {readLegacyFinal40} from './legacy-final40-cache.js';
 import {createKieStudio} from './kie-studio.js';
 import {graphValidationError,isDefinitelyRejectedGraph} from './runninghub-graph-validation.js';
 import {prepareTurbo8Input,prepareTurbo8FaceInput} from './h3-akatz-turbo8-adaptive.js';
+import {readTurbo8Performance,performanceCoverage} from './h3-akatz-turbo8-performance.js';
 import {withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS} from './integrated-rife.js';
 import {verifyRifeInput,rifeGraphForSourceFps,rifeBatchSize,RIFE_TARGET_FPS} from './rife-video.js';
 import {prepareAdaptiveRifeVideo} from './rife-cadence.mjs';
@@ -627,6 +628,7 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
     catch(error){const failure=new Error(error?.message||'Persiapan model Akatz belum selesai.');
       failure.code='H3_MODEL_PREPARATION_FAILED';throw failure;}
     const build=workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzGraphForInputs:turbo8GraphForInputs;
+    h3Source.finishExpressionRead?.();
     selectedGraph=build({imageName,videoName,source:h3Source,characterLoraFile,turboLoraFile});
     }
   }else if(workflowKey==='minimaxH3'){
@@ -1018,6 +1020,7 @@ async function handleGeneration(req,res){
         await prepareH3Input(videoFile,mode,imageFile,{
           inferenceProfile:req.h3BenchmarkProfile||H3_DEFAULT_PROFILE,diagnosticOutputs:Boolean(req.h3BenchmarkProfile)});
       if(workflowKey==='minimaxH3Akatz')h3Source.akatzRecipe=akatzOptions.akatzRecipe||'turbo8';
+      if(h3Source.akatzRecipe==='turbo8-calibrated')readTurbo8Performance(h3Source);
       if(req.h3SafeFaceFocus)h3Source.referenceFace=req.h3SafeFaceFocus;
       if(req.h3SafeConditioning)h3Source.sparseConditioningMode=req.h3SafeConditioning;
       if(workflowKey==='minimaxH3Akatz')akatzPlan=akatzSourcePlan(h3Source);
@@ -1084,8 +1087,11 @@ async function handleGeneration(req,res){
           sourceFps:rifeSource?.sourceFps,
           rifeSource,
           h3Source,
-          onBeforeSubmit:()=>{req.submissionAttempted=true;req.progress?.('submitting',null,
-            {account:{id:account.id,name:account.name,mode}});},
+          onBeforeSubmit:()=>{
+            if(h3Source?.akatzRecipe==='turbo8-calibrated')
+              akatzPlan.performanceCues=performanceCoverage(akatzPlan.segments,h3Source.expressionCues);
+            req.submissionAttempted=true;req.progress?.('submitting',null,{account:{id:account.id,name:account.name,mode}});
+          },
           onModelPreparation:details=>req.progress?.('preparing_models',null,details),
         });
         // Task is accepted/paid: register it before any post-submit work.

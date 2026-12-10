@@ -212,7 +212,10 @@ try{
     if(recipe==='turbo8-ref2v')context.h3AkatzTurbo8Model={ensure:()=>{throw Error('F must use its public model');}};
     await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode:'standard',
       imageFile:{...media,mimetype:'image/png'},videoFile:media,
-      h3Source:{...source,inferenceProfile:AKATZ_PROFILE,totalFrames:isControl?56:206,akatzRecipe:recipe}});
+      h3Source:{...source,inferenceProfile:AKATZ_PROFILE,totalFrames:isControl?56:206,akatzRecipe:recipe,
+        ...(recipe==='turbo8-calibrated'?{finishExpressionRead(){
+          this.expressionCues=Array.from({length:103},(_,i)=>i>=90?3:1);
+        }}:{})}});
     const graph=created.at(-1),nodes=Object.values(graph);
     if(isControl){
       assert.deepEqual(graph['1012'].inputs.pixels,['1000',0]);
@@ -230,6 +233,10 @@ try{
       assert.equal(graph['41'].inputs.steps,8);
       const windows=nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
       assert.equal(windows.length,2);
+      assert.deepEqual(windows.map(n=>n.inputs.length),[124,90]);
+      assert.doesNotMatch(windows[0].inputs.prompt,/corners lifted/);
+      assert.match(windows[1].inputs.prompt,/mouth corners lifted slightly from 2\.54/);
+      assert.ok(!nodes.some(n=>n.class_type==='TextGenerate'));
       for(const n of windows){
         const [picture]=n.inputs['ref_images.ref_image_1'];
         assert.equal(graph[picture].class_type,'ImagePadForOutpaint');

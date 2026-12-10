@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import express from 'express';
-import {h3PhotoPlan} from '../minimax-h3-motion.js';
+import {h3PhotoPlan,h3ModelFrames} from '../minimax-h3-motion.js';
+import {performancePrompt,performanceCoverage} from '../h3-akatz-turbo8-performance.js';
 import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_REF2V_MODEL,TURBO8_REF2V_REVISION,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
 import {parseAkatzOptions,AKATZ_RETIRED_FLAGS,AKATZ_RETIRED_REVISIONS} from '../h3-akatz-options.js';
@@ -89,8 +90,9 @@ for(const [w,h,n] of [[862,1536,206],[1700,1000,614],[1080,1080,32]]){
     for(const port of [2,3])assert.ok(node.inputs.find(p=>p.name==='ref_images.ref_image_'+port).link);
   }
 }
-for(const frames of [49,206,605]){
-  const input={...source({width:862,height:1536,frames,audio:true}),akatzRecipe:'turbo8-calibrated'};
+for(const frames of [6,22,49,124,125,168,206,243,244,360,362,363,480,504,605,720,1440]){
+ for(const audio of [true,false]){
+  const input={...source({width:862,height:1536,frames,audio}),akatzRecipe:'turbo8-calibrated'};
   const before=build({...input,akatzRecipe:'turbo8-texture'});
   const after=build(input);
   assert.equal(before['8'].inputs.shift_video,12);
@@ -100,8 +102,54 @@ for(const frames of [49,206,605]){
   assert.equal(plan.sampling.videoShift,6);assert.equal(plan.sampling.steps,8);
   const editor=turbo8EditorForFrames({...models,frames,width:862,height:1536,akatzRecipe:input.akatzRecipe});
   assert.equal(editor.nodes.find(n=>n.id===8).widgets_values_named.shift_video,6);
-  before['8'].inputs.shift_video=6;
-  assert.deepEqual(after,before,'E changes exactly the calibrated video shift for every duration');
+  assert.equal(plan.textureReference.nativePhoto,true);
+  assert.deepEqual(after[31].inputs.image,['30',0],'Original pixels reach every reference encoder');
+  assert.deepEqual(after[32],before[32],'The first frame keeps the calibrated output crop');
+  assert.equal(after[86],undefined,'No second model generates an untimed appearance caption');
+  for(const id of [490,493,496,5108])assert.deepEqual(after[id],before[id],'Existing output path '+id);
+  assert.equal(plan.samplerCount,Object.values(before).filter(n=>n.class_type==='SamplerCustomAdvanced').length);
+  assert.equal(plan.segments.reduce((sum,s)=>sum+s.frames,0),frames);
+  let emitted=0;
+  for(const s of plan.segments){
+    const b=s.base,ref=after[b+5].inputs,padding=h3ModelFrames(s.inputFrames)-s.inputFrames;
+    assert.equal(s.start,emitted);emitted+=s.frames;
+    assert.equal(s.start-s.loadStart,s.contextFrames);
+    assert.equal(ref.length,Math.max(56,h3ModelFrames(s.inputFrames)));
+    assert.equal(ref.length,s.modelFrames);assert.ok(ref.length<=124);
+    assert.deepEqual(ref['ref_images.ref_image_1'],['31',0]);
+    assert.deepEqual(after[b+14].inputs,before[b+14].inputs,'Trim and overlap must match the source');
+    if(s.contextFrames)assert.deepEqual(after[b+7],before[b+7],'Preserve the preceding latent history');
+    const realBatch=String(b===1000?1006:b);
+    if(padding){
+      assert.equal(after[b+2].inputs.amount,padding);
+      assert.deepEqual(after[b+1].inputs,{image:[realBatch,0],batch_index:s.inputFrames-1,length:1});
+      assert.deepEqual(after[b+3].inputs.image1,[realBatch,0]);
+    }else assert.equal(after[b+2],undefined);
+    assert.deepEqual(ref['ref_videos.ref_video_1'],[padding?String(b+3):realBatch,0]);
+    const node=editor.nodes.find(n=>n.id===b+5);
+    assert.equal(node.widgets_values_named.length,ref.length);
+    assert.equal(node.widgets_values_named.prompt,ref.prompt);
+  }
+  assert.equal(turbo8NodeClass('490',{...plan,revision:'akatz-native-1080-turbo8-motion-calibration-v1'}),'VHS_VideoCombine');
+ }
+}
+// A late smile may only appear in prompts for windows containing that measured interval.
+const samples=Array.from({length:103},(_,i)=>i>=90?4:(i===42?9:1));
+const timed={...comparison,akatzRecipe:'turbo8-calibrated',expressionCues:samples},guided=build(timed);
+assert.match(guided[1005].inputs.prompt,/eyelids narrow around 3\.50 s/);
+assert.doesNotMatch(guided[1005].inputs.prompt,/smiling/);
+assert.match(guided[1045].inputs.prompt,/smiling from 2\.54 to 3\.63 s/);
+const tail=turbo8ExecutionPlan(timed).segments.at(-1);
+assert.deepEqual(performanceCoverage(turbo8ExecutionPlan(timed).segments,samples),{sampleRate:12,samplesRead:103,segmentsWithCues:2});
+assert.equal(performancePrompt(tail,samples.slice(0,80)),performancePrompt(tail));
+assert.equal(performancePrompt(tail,Array(103).fill(0)),performancePrompt(tail));
+for(const [w,h] of [[660,990],[1536,2732],[1536,862]]){
+  const input={...source({width:w,height:h,frames:168,audio:false}),akatzRecipe:'turbo8-calibrated'};
+  const {textureReference:current}=turbo8ExecutionPlan(input);
+  const {textureReference:prior}=turbo8ExecutionPlan({...input,akatzRecipe:'turbo8-texture'});
+  assert.ok(current.semantic.canvas[0]*current.semantic.canvas[1]<=prior.semantic.canvas[0]*prior.semantic.canvas[1]);
+  if(current.nativePhoto)assert.deepEqual(current.semantic.content,[w,h]);
+  else assert.deepEqual(current,prior);
 }
 for(const frames of [49,206,605]){
   const ref2v={...source({width:862,height:1536,frames,audio:true}),akatzRecipe:'turbo8-ref2v'};
