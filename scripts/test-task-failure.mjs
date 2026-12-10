@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {createTaskRegistry} from '../task-registry.js';
-import { extractTaskFailure,classifyH3Failure,auditFailedH3Tasks,H3_FAILURE_AUDIT_VERSION } from '../task-failure.js';
+import { extractTaskFailure,classifyH3Failure,auditFailedH3Tasks,H3_FAILURE_AUDIT_VERSION,
+  TURBO8_E_WORKFLOW,turbo8EAuditMessage } from '../task-failure.js';
 const sample={code:805,msg:'APIKEY_TASK_STATUS_ERROR',data:{failedReason:{
   node_id:'492',node_name:'video_stabilizer_classic',exception_type:'TypeError',
   exception_message:'wrong frames argument',traceback:'DO NOT EXPOSE',
@@ -167,3 +168,28 @@ try{
   assert.equal(await auditFailedH3Tasks({tasks:restarted.publicList(),query:async()=>{throw Error('Already audited');},
     queryV2:async()=>{throw Error('Already audited');},update:restarted.update}),0);
 }finally{fs.rmSync(dir,{recursive:true,force:true});}
+
+const eDir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-turbo8-e-history-'));
+try{
+  const options={dir:eDir,encrypt:JSON.stringify,decrypt:JSON.parse},registry=createTaskRegistry(options);
+  const oldE={...akatz,workflow:TURBO8_E_WORKFLOW,accountId:'fixture-account',key:'fixture-key'};
+  const generic={code:805,data:null},finishedAt='2026-12-10T18:03:00Z';
+  const receipt={code:0,data:{taskStatus:'FAILED',taskResultDesc:JSON.stringify({
+    node_id:'490',node_name:'VHS_VideoCombine',exception_type:'audit.RHAuditException',current_inputs:'private'})}};
+  const failure=extractTaskFailure(receipt),expected='RunningHub menolak hasil saat audit keluaran MP4 di node 490 (VHS_VideoCombine).';
+  assert.equal(turbo8EAuditMessage(oldE,extractTaskFailure(generic)),null);
+  assert.equal(turbo8EAuditMessage(akatz,failure),null);
+  assert.doesNotMatch(turbo8EAuditMessage(oldE,{...failure,nodeId:'18'}),/490|MP4/);
+  registry.add(oldE);
+  registry.update(oldE.taskId,{status:'failed',finishedAt,error:'RunningHub menyatakan task gagal.',
+    failureAuditCheckedAt:'old',failureV2CheckedAt:'old',failureCategory:'unclassified',failureAuditVersion:3});
+  const tasks=registry.publicList();
+  const other={...tasks[0],workflow:akatz.workflow,taskId:'2110000000000000101'};
+  assert.equal(await auditFailedH3Tasks({tasks:[other,...tasks],query:async t=>{assert.equal(t.taskId,oldE.taskId);return generic;},
+    queryV2:async()=>receipt,update:registry.update}),1);
+  const saved=createTaskRegistry(options).publicList()[0];
+  assert.equal(saved.failureCategory,'provider_audit');assert.equal(saved.failureAuditVersion,4);
+  assert.equal(saved.error,expected);assert.equal(saved.statusDetail,expected);assert.equal(saved.finishedAt,finishedAt);
+  assert.equal(turbo8EAuditMessage(saved,null),expected);
+  assert.equal(await auditFailedH3Tasks({tasks:[saved],query:assert.fail,queryV2:assert.fail,update:assert.fail}),0);
+}finally{fs.rmSync(eDir,{recursive:true,force:true});}

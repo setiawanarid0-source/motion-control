@@ -577,8 +577,15 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(!task)return {code:802,msg:'Task tidak ditemukan pada akun access token ini.'};
     if(['QUEUED','PENDING'].includes(task.taskStatus))return {code:813,msg:'QUEUED'};
     if(['FAILED','ERROR','CANCELED','CANCELLED'].includes(task.taskStatus)){
-      const failed=await post(key,'/task/failedReason',{taskId:String(id)});
-      return {code:805,msg:'Task web gagal.',data:{failedReason:failed?.data||task.errorMessage||task.errorType}};
+      const native=extractTaskFailure({data:task});
+      const nativeAuditFailure=native?.exceptionType==='audit.RHAuditException'?
+        {nodeId:native.nodeId,nodeName:native.nodeName,exceptionType:native.exceptionType}:null;
+      const failed=await post(key,'/task/failedReason',{taskId:String(id)}).catch(error=>{
+        if(!nativeAuditFailure)throw error;
+        return null;
+      });
+      return {code:805,msg:'Task web gagal.',data:{failedReason:failed?.data||task.errorMessage||task.errorType},
+        ...(nativeAuditFailure?{nativeAuditFailure}:{})};
     }
     if(task.taskStatus!=='SUCCESS')return {code:804,msg:'RUNNING',
       ...(typeof task.netWssUrl==='string'&&task.netWssUrl.length<=4096?{data:{netWssUrl:task.netWssUrl}}:{})};

@@ -2,6 +2,17 @@
 // Never return current_inputs, traceback, API keys, execution URLs, or raw task data.
 import {safeTaskMetrics,nativeTaskExecutionSeconds} from './rife-task-audit.js';
 export const H3_FAILURE_AUDIT_VERSION=3;
+export const TURBO8_E_WORKFLOW='MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur E';
+const auditVersion=workflow=>workflow===TURBO8_E_WORKFLOW?4:H3_FAILURE_AUDIT_VERSION;
+export function turbo8EAuditMessage(task,failure){
+  if(task?.workflow!==TURBO8_E_WORKFLOW)return null;
+  if(failure?.exceptionType==='audit.RHAuditException'){
+    return String(failure.nodeId)==='490'&&failure.nodeName==='VHS_VideoCombine'?
+      'RunningHub menolak hasil saat audit keluaran MP4 di node 490 (VHS_VideoCombine).':
+      'RunningHub menolak hasil saat audit tugas (RHAuditException).';
+  }
+  return task.failureCategory==='provider_audit'?task.error:null;
+}
 const scalar=(value,max=400)=>typeof value==='string'||typeof value==='number'?String(value).trim().slice(0,max):'';
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value)?value:null;
 function readReason(raw){
@@ -51,8 +62,9 @@ export function classifyH3Failure(result){
 }
 
 const safeCode=value=>/^[\w.-]{1,100}$/.test(String(value??''))?String(value):null;
-function evidenceScore(result){
+function evidenceScore(result,task){
   const f=result?.failure||extractTaskFailure(result);if(!f)return -1;
+  if(turbo8EAuditMessage(task,f))return 200;
   return (classifyH3Failure(result)==='unclassified'?0:100)+
     (f.exceptionType&&!/^(?:CRASH|ERROR|FAILED)$/i.test(f.exceptionType)?4:0)+
     (f.nodeId?2:0)+(f.nodeName?1:0)+(f.message?1:0);
@@ -76,7 +88,7 @@ export async function auditFailedH3Tasks({tasks,query,queryV2,update,log=()=>{},
     // Recipe labels change; all H3 families need the same terminal audit.
     /^MiniMax H3 · \S/.test(String(t.workflow))&&
     (!t.failureAuditCheckedAt||queryV2&&t.failureCategory==='unclassified'&&
-      (!t.failureV2CheckedAt||t.failureAuditVersion!==H3_FAILURE_AUDIT_VERSION))).slice(0,limit);
+      (!t.failureV2CheckedAt||t.failureAuditVersion!==auditVersion(t.workflow)))).slice(0,limit);
   for(const task of candidates){
     let result=null,modern=null,lookupSucceeded=false,detailLookupSucceeded=false;
     try{result=await query(task);lookupSucceeded=true;}catch{}
@@ -84,11 +96,11 @@ export async function auditFailedH3Tasks({tasks,query,queryV2,update,log=()=>{},
     // A generic CRASH is a label, not a diagnosis. Check the second source
     // once even if the first response contains a nonempty but unclassified
     // reason. The versioned checkpoint also repairs old false "checked" flags.
-    if(classifyH3Failure(result)==='unclassified'&&queryV2){
+    if(classifyH3Failure(result)==='unclassified'&&queryV2&&!turbo8EAuditMessage(task,extractTaskFailure(result))){
       try{
         modern=await queryV2(task);detailLookupSucceeded=true;lookupSucceeded=true;
         const detail=extractTaskFailure(modern);
-        if(detail&&evidenceScore(modern)>evidenceScore(result)){
+        if(detail&&evidenceScore(modern,task)>evidenceScore(result,task)){
           const previous=result?.failure||extractTaskFailure(result)||{};
           result={...modern,code:result?.code??modern?.code,
             failure:{...previous,...Object.fromEntries(Object.entries(detail).filter(([,value])=>value))}};
@@ -96,13 +108,15 @@ export async function auditFailedH3Tasks({tasks,query,queryV2,update,log=()=>{},
       }catch{} // A diagnostics outage never changes the terminal state.
       failureV2CheckedAt=now();
     }
-    const failure=result?.failure||extractTaskFailure(result),category=classifyH3Failure(result);
+    const failure=result?.failure||extractTaskFailure(result);
+    const message=turbo8EAuditMessage(task,failure),category=message?'provider_audit':classifyH3Failure(result);
+    const version=auditVersion(task.workflow);
     await update(task.taskId,{status:'failed',failureAuditCheckedAt:now(),failureCategory:category,
-      failureAuditVersion:H3_FAILURE_AUDIT_VERSION,
+      failureAuditVersion:version,...(message?{error:message,statusDetail:message}:{}),
       ...(failureV2CheckedAt?{failureV2CheckedAt}:{})});
     const record=object(modern?.data)||object(modern);
     log({taskId:String(task.taskId),category,lookupSucceeded,detailLookupSucceeded,
-      auditVersion:H3_FAILURE_AUDIT_VERSION,
+      auditVersion:version,
       providerCode:result?.code!==null&&result?.code!==undefined&&Number.isFinite(Number(result.code))?Number(result.code):null,
       nodeId:/^\d{1,7}$/.test(failure?.nodeId||'')?failure.nodeId:null,
       nodeName:/^[\w .|:-]{1,100}$/.test(failure?.nodeName||'')?failure.nodeName:null,
