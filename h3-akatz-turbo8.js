@@ -8,6 +8,8 @@ import {extendTurbo8Graph,serializeTurbo8Editor} from './h3-akatz-turbo8-adaptiv
 import {assertAkatzBaseline,AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 const withAkatzVariant=(graph,source)=>{assertAkatzBaseline(source);return graph;};
 
+export const TURBO8_TEXTURE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_RUNNINGHUB.json';
+export const TURBO8_TEXTURE_REVISION='akatz-native-1080-turbo8-aligned-photo-v1';
 export const TURBO8_FACE_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json';
 export const TURBO8_FACE_REVISION='akatz-native-1080-turbo8-primary-face-v1';
 export const TURBO8_LEGACY_REVISION='akatz-native-1080-turbo8-template-r2';
@@ -36,7 +38,37 @@ const file=name=>typeof name==='string'&&name.length>0&&name.length<=500&&!/[\u0
   !name.startsWith('/')&&!name.includes('://')&&!name.split('/').includes('..');
 const guidePadding=(right,bottom)=>({left:Math.floor(right/2),top:Math.floor(bottom/2),
   right:Math.ceil(right/2),bottom:Math.ceil(bottom/2),feathering:0});
+// Place the photo inside the very rectangle that the native output later crops.
+function photoFrame(contentWidth,contentHeight,canvasWidth,canvasHeight){
+  return {content:[contentWidth,contentHeight],canvas:[canvasWidth,canvasHeight],
+    padding:guidePadding(canvasWidth-contentWidth,canvasHeight-contentHeight)};
+}
+function textureReference(source){
+  const {outputWidth:w,outputHeight:h,canvasWidth:cw,canvasHeight:ch}=source;
+  const anchor=photoFrame(w,h,cw,ch);
+  // Keep a larger photo at close to source resolution for semantic conditioning.
+  // H3 accepts a 2048px short edge. Both grids represent the same normalized crop.
+  const scale=Math.max(1,Math.min(2048/Math.min(cw,ch),source.referenceWidth/w,source.referenceHeight/h));
+  const rw=32*Math.round(cw*scale/32),rh=32*Math.round(ch*scale/32);
+  const semantic=rw===cw&&rh===ch?anchor:photoFrame(Math.round(w*rw/cw),Math.round(h*rh/ch),rw,rh);
+  return {anchor,semantic,semanticNode:semantic===anchor?'32':'31'};
+}
+function photoScale(size){
+  return {class_type:'ImageScale',inputs:{image:['30',0],upscale_method:'lanczos',width:size[0],height:size[1],crop:'disabled'}};
+}
+const photoScaleEditorSchema={
+  inputs:[{name:'image',type:'IMAGE'},...['upscale_method','width','height','crop'].map((name,i)=>({
+    name,type:['COMBO','INT','INT','COMBO'][i],widget:{name}}))],
+  outputs:[{name:'IMAGE',type:'IMAGE'}],widgetOrder:['upscale_method','width','height','crop'],
+  defaults:{upscale_method:'nearest-exact',width:512,height:512,crop:'disabled'}
+};
 function firstFrameGuidePlan(source){
+  if(source.akatzRecipe==='turbo8-texture'){
+    const {anchor}=textureReference(source);
+    return {node:'1008',imageNode:'32',frameIndex:0,scope:'first_segment_only',source:'uploaded_edited_first_frame',
+      padding:anchor.padding,paddedReference:anchor.canvas,encoderCanvas:anchor.canvas,
+      internalConditioningResize:false,continuationImageReset:false};
+  }
   const padded=[source.referenceWidth+source.referencePadRight,source.referenceHeight+source.referencePadBottom];
   return {node:'1008',imageNode:'32',frameIndex:0,scope:'first_segment_only',source:'uploaded_edited_first_frame',
     padding:guidePadding(source.referencePadRight,source.referencePadBottom),paddedReference:padded,
@@ -122,6 +154,15 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
   graph['32']={class_type:'ImagePadForOutpaint',inputs:{image:['30',0],
     ...guidePadding(source.referencePadRight,source.referencePadBottom)}};
   Object.assign(graph['1008'].inputs,{image:['32',0],vae:['3',0],frame_idx:0});
+  const texture=source.akatzRecipe==='turbo8-texture'?textureReference(source):null;
+  if(texture){
+    graph['33']=photoScale(texture.anchor.content);
+    graph['32'].inputs={image:['33',0],...texture.anchor.padding};
+    if(texture.semanticNode==='31'){
+      graph['34']=photoScale(texture.semantic.content);
+      graph['31'].inputs={image:['34',0],...texture.semantic.padding};
+    }
+  }
   // API-uploaded weights require RH's loader. strength_clip=0 preserves the
   // template's model-only Turbo LoRA; the CLIP conditioning stays unchanged.
   graph['6']={class_type:'RHLoraLoader',inputs:{model:['1',0],clip:['2',0],lora_name:'',
@@ -131,6 +172,7 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
   for(const node of Object.values(graph)){
     if(node.class_type==='MiniMaxH3ReferenceToVideo'){
       node.inputs.width=source.canvasWidth;node.inputs.height=source.canvasHeight;
+      if(texture)node.inputs['ref_images.ref_image_1']=[texture.semanticNode,0];
       if(!source.hasAudio)for(const key of Object.keys(node.inputs))
         if(/^(ref_video_audios|ref_audios)\./.test(key))delete node.inputs[key];
     }
@@ -193,7 +235,8 @@ export function turbo8ExecutionPlan(source){
   const graph=turbo8GraphForInputs({imageName:'inspection.png',videoName:'inspection.mp4',source,
     characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
     turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
-  return {revision:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
+  return {revision:source.akatzRecipe==='turbo8-texture'?TURBO8_TEXTURE_REVISION:source.performanceGuide?TURBO8_FACE_REVISION:TURBO8_REVISION,
+    ...(source.akatzRecipe==='turbo8-texture'?{textureReference:textureReference(source)}:{}),
     ...(source.performanceGuide?{primaryFaceGuide:source.performanceGuide}:{}),
     inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
     templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:12,audioShift:3,
@@ -211,11 +254,11 @@ export function turbo8ExecutionPlan(source){
     postDecodeResize:false,postRefinement:false,gpuExecutionQualified:false,visualAcceptance:'pending_owner_test'};
 }
 export function turbo8NodeClass(id,plan){
-  return [TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
+  return [TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_REVISION,TURBO8_ADAPTIVE_REVISION,TURBO8_LEGACY_REVISION,...AKATZ_RETIRED_REVISIONS].includes(plan?.revision)?plan.nodeClasses?.[String(id)]||null:null;
 }
 
 export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,width=1080,height=1920,akatzRecipe,akatzExpression=false,akatzFaceControl=false,akatzSubjectMask=false}){
-  const source={...h3PhotoPlan(width,height),fps:24,totalFrames:frames,hasAudio:true,...(akatzExpression===true?{akatzExpression:true}:{}),
+  const source={...h3PhotoPlan(width,height),fps:24,totalFrames:frames,hasAudio:true,akatzRecipe,...(akatzExpression===true?{akatzExpression:true}:{}),
     ...(akatzFaceControl===true?{akatzFaceControl:true}:{}),...(akatzSubjectMask===true?{akatzSubjectMask:true}:{})};
   const models={characterLoraFile,turboLoraFile};
   const api=turbo8GraphForInputs({...models,source,imageName:'UPLOAD_PHOTO.png',videoName:'UPLOAD_VIDEO.mp4'});
@@ -225,7 +268,15 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
     if(node.class_type==='VHS_LoadAudioUpload')node.inputs.audio=['200',0];
     if(node.class_type==='VHS_LoadVideo'&&id!=='1000')node.inputs.video=['200',0];
   }
-  const editor=serializeTurbo8Editor(api,blueprint,source);
+  const editor=serializeTurbo8Editor(api,blueprint,source,akatzRecipe==='turbo8-texture'?{ImageScale:photoScaleEditorSchema}:{});
+  if(akatzRecipe==='turbo8-texture'){
+    editor.extra.vanta_export.source_revision=TURBO8_TEXTURE_REVISION;
+    editor.extra.vanta_export.texture_reference=textureReference(source);
+    for(const [id,title,y] of [[33,'Ukuran foto dalam bingkai keluaran',2200],[34,'Ukuran referensi foto resolusi tinggi',2600]]){
+      const node=editor.nodes.find(n=>n.id===id);
+      if(node){node.title=title;node.pos=[-740,y];}
+    }
+  }
   editor.extra.vanta_export.first_frame_guide=firstFrameGuidePlan(source);
   if(akatzRecipe==='turbo8-face'){
     editor.extra.vanta_export.source_revision=TURBO8_FACE_REVISION;

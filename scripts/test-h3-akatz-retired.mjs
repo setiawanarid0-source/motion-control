@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import express from 'express';
 import {h3PhotoPlan} from '../minimax-h3-motion.js';
-import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
+import {turbo8GraphForInputs,turbo8EditorForFrames,turbo8NodeClass,turbo8ExecutionPlan,TURBO8_TEXTURE_REVISION,TURBO8_FACE_REVISION,TURBO8_ASSET,TURBO8_EDITOR_FILENAME} from '../h3-akatz-turbo8.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
 import {parseAkatzOptions,AKATZ_RETIRED_FLAGS,AKATZ_RETIRED_REVISIONS} from '../h3-akatz-options.js';
 import {installAkatzEditorDownload} from '../h3-runninghub-export.js';
@@ -31,6 +31,39 @@ assert.equal(turbo8ExecutionPlan(comparison).primaryFaceGuide,undefined);
 const exported=turbo8EditorForFrames({...models,frames:206,akatzRecipe:'turbo8-face'});
 assert.equal(exported.extra.vanta_export.source_revision,TURBO8_FACE_REVISION);
 assert.match(exported.nodes.find(n=>n.id===1000).title,/panduan wajah/);
+// The cropped, native output and all appearance references use the same framing.
+for(const [w,h,frames,audio] of [[862,1536,206,true],[1536,862,600,false],[2000,4000,70,true]]){
+  const base=source({width:w,height:h,frames,audio});
+  const active={...base,akatzRecipe:'turbo8-texture'},g=build(active),old=build(base);
+  assert.equal(parseAkatzOptions('minimaxH3Akatz',active).akatzRecipe,active.akatzRecipe);
+  const report=turbo8ExecutionPlan(active);
+  assert.equal(report.revision,TURBO8_TEXTURE_REVISION);
+  assert.equal(h3NodeClass('33',report),'ImageScale');
+  const {anchor,semantic,semanticNode}=report.textureReference;
+  assert.deepEqual(g['33'].inputs,{image:['30',0],upscale_method:'lanczos',width:base.outputWidth,height:base.outputHeight,crop:'disabled'});
+  assert.deepEqual(g['32'].inputs,{image:['33',0],...anchor.padding});
+  assert.equal(anchor.padding.left,base.padLeft);assert.equal(anchor.padding.top,base.padTop);
+  assert.equal(anchor.content[0]+anchor.padding.left+anchor.padding.right,base.canvasWidth);
+  assert.equal(anchor.content[1]+anchor.padding.top+anchor.padding.bottom,base.canvasHeight);
+  if(w===2000){
+    assert.equal(semanticNode,'31');assert.ok(semantic.content[0]>1900);
+    assert.deepEqual(g['31'].inputs,{image:['34',0],...semantic.padding});
+    for(let k=0;k<2;k++)assert.ok(Math.abs(semantic.content[k]/semantic.canvas[k]-anchor.content[k]/anchor.canvas[k])<.001);
+  }else assert.equal(semanticNode,'32');
+  for(const [id,node] of Object.entries(g)){
+    if(['31','32','33','34'].includes(id))continue;
+    const original=structuredClone(old[id]);
+    if(node.class_type==='MiniMaxH3ReferenceToVideo')original.inputs['ref_images.ref_image_1']=[semanticNode,0];
+    assert.deepEqual(node,original,'Only photo conditioning may change: '+id);
+  }
+  const editor=turbo8EditorForFrames({...models,frames,width:w,height:h,akatzRecipe:active.akatzRecipe});
+  assert.equal(editor.extra.vanta_export.source_revision,report.revision);
+  assert.deepEqual(editor.nodes.find(n=>n.id===33).widgets_values,['lanczos',base.outputWidth,base.outputHeight,'disabled']);
+  for(const target of editor.nodes.filter(n=>n.type==='MiniMaxH3ReferenceToVideo')){
+    const port=target.inputs.find(x=>x.name==='ref_images.ref_image_1');
+    assert.equal(editor.links.find(l=>l[0]===port.link)[1],Number(semanticNode));
+  }
+}
 for(const flag of AKATZ_RETIRED_FLAGS){
   assert.throws(()=>parseAkatzOptions('minimaxH3Akatz',{[flag]:'true'}),{code:'AKATZ_VARIANT_RETIRED',statusCode:410,definitelyRejected:true});
   assert.throws(()=>build({...source({width:1080,height:1920,frames:1201,audio:true}),[flag]:true}),{code:'AKATZ_VARIANT_RETIRED'});

@@ -316,6 +316,7 @@ function workflowName(){
   if(state.workflow==='minimaxH3Akatz'){
     const recipe=readAkatzRecipe();
     if(recipe==='remake')return 'MiniMax H3 · Akatz · Viggle Remake · 1080p';
+    if(recipe==='turbo8-texture')return 'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur foto';
     return 'MiniMax H3 · Akatz V1.5 Native · 1080p · '+(recipe==='turbo8-face'?'Turbo8 wajah dan mimik':'Versi dasar');
   }
   if(state.workflow==='minimaxH3')return 'MiniMax H3 · Motion Control · 1080p';
@@ -1262,7 +1263,7 @@ document.querySelector('.akatz-editor-download')?.addEventListener('click',async
     const workflow=await response.json();
     if(!Array.isArray(workflow.nodes)||!Array.isArray(workflow.links))throw Error('File workflow belum valid.');
     url=URL.createObjectURL(new Blob([JSON.stringify(workflow,null,2)+'\n'],{type:'application/json'}));
-    const save=document.createElement('a');save.href=url;save.download=({remake:'VANTA_AKATZ_SOURCE_VIGGLE_REMAKE_6STEP_RUNNINGHUB.json','turbo8-face':'VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json'}[readAkatzRecipe()]||'VANTA_AKATZ_TURBO8_TIGA_FRAME_ZIP_R2_RUNNINGHUB.json');
+    const save=document.createElement('a');save.href=url;save.download=({remake:'VANTA_AKATZ_SOURCE_VIGGLE_REMAKE_6STEP_RUNNINGHUB.json','turbo8-face':'VANTA_AKATZ_TURBO8_FACE_GUIDE_RUNNINGHUB.json','turbo8-texture':'VANTA_AKATZ_TURBO8_TEKSTUR_RUNNINGHUB.json'}[readAkatzRecipe()]||'VANTA_AKATZ_TURBO8_TIGA_FRAME_ZIP_R2_RUNNINGHUB.json');
     document.body.append(save);save.click();save.remove();toast('Workflow diunduh.');
   }catch(error){toast(error.message||'Unduhan workflow gagal.',true);}
   finally{link.removeAttribute('aria-busy');if(url)setTimeout(()=>URL.revokeObjectURL(url),1000);}
@@ -1291,6 +1292,7 @@ $('#akatzRecipeSelect')?.addEventListener('change',()=>{
   const descriptions={
     remake:'Resep repo Akatz aktif · 6 langkah. Hasil visual menunggu tes.',
     turbo8:'Versi dasar Turbo8 aktif · 8 langkah.',
+    'turbo8-texture':'Uji C · Foto mengikuti bingkai yang sama di awal dan di setiap segmen video.',
     'turbo8-face':'Kandidat 8 langkah. Vanta menyiapkan gerak wajah dari foto dan video Anda sebelum generate.'
   };
   $('#akatzRecipeStatus').textContent=descriptions[readAkatzRecipe()];
