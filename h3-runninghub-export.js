@@ -109,7 +109,7 @@ export function installAkatzEditorDownload({app,getModelFiles,buildWorkflow=akat
     res.set('Cache-Control','no-store');
     try{
       validateRequest(_req);
-      const models=getModelFiles();
+      const models=getModelFiles(_req);
       if(requiresUploadedModels(_req)&&(!models.characterLoraFile||!models.turboLoraFile))
         return res.status(503).json({error:'Receipt kedua model Akatz belum tersedia untuk ekspor. Tidak ada model upload atau generate yang dijalankan.'});
       const workflow=withRunningHubVideoOutputsEditor(buildWorkflow(models,_req));

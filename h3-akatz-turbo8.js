@@ -8,13 +8,22 @@ import {extendTurbo8Graph,serializeTurbo8Editor} from './h3-akatz-turbo8-adaptiv
 import {assertAkatzBaseline,AKATZ_RETIRED_REVISIONS} from './h3-akatz-options.js';
 const withAkatzVariant=(graph,source)=>{assertAkatzBaseline(source);return graph;};
 
+export const TURBO8_REF2V_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_REF2V_F_RUNNINGHUB.json';
+export const TURBO8_REF2V_REVISION='akatz-native-1080-turbo8-reference-motion-v1';
+// The public resource is selectable by its native ComfyUI filename on RunningHub.
+export const TURBO8_REF2V_MODEL=Object.freeze({
+  resourceId:'2095709152613097474',
+  filename:'minimax_h3_ref2v_turbo_8step_v1.0_768p_comfyui_bf16_r.safetensors',
+  md5:'60706c318607eb9958da1cde2063903b'
+});
 export const TURBO8_CALIBRATED_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_E_RUNNINGHUB.json';
 export const TURBO8_CALIBRATED_REVISION='akatz-native-1080-turbo8-motion-calibration-v1';
 export const TURBO8_DETAIL_EDITOR_FILENAME='VANTA_AKATZ_TURBO8_TEKSTUR_GERAK_RUNNINGHUB.json';
 export const TURBO8_DETAIL_REVISION='akatz-native-1080-turbo8-moving-detail-v1';
-const usesAlignedPhoto=source=>['turbo8-texture','turbo8-detail','turbo8-calibrated'].includes(source.akatzRecipe);
+const usesAlignedPhoto=source=>['turbo8-texture','turbo8-detail','turbo8-calibrated','turbo8-ref2v'].includes(source.akatzRecipe);
 const usesDetailViews=recipe=>recipe==='turbo8-detail';
 const textureRevision=recipe=>({
+  'turbo8-ref2v':TURBO8_REF2V_REVISION,
   'turbo8-calibrated':TURBO8_CALIBRATED_REVISION,
   'turbo8-detail':TURBO8_DETAIL_REVISION,
   'turbo8-texture':TURBO8_TEXTURE_REVISION
@@ -173,7 +182,8 @@ function editorApi(){
 
 export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFile,turboLoraFile}){
   assertAkatzBaseline(source);
-  if(!file(imageName)||!file(videoName)||!lora(characterLoraFile)||!lora(turboLoraFile))
+  const usesPublicTurbo=source.akatzRecipe==='turbo8-ref2v';
+  if(!file(imageName)||!file(videoName)||!lora(characterLoraFile)||(!usesPublicTurbo&&!lora(turboLoraFile)))
     throw Error('Referensi atau receipt model Akatz Turbo8 belum valid.');
   const temporal=turbo8TemporalPlan(source);
   if(source.totalFrames>362){
@@ -200,7 +210,8 @@ export function turbo8GraphForInputs({imageName,videoName,source,characterLoraFi
   }
   // API-uploaded weights require RH's loader. strength_clip=0 preserves the
   // template's model-only Turbo LoRA; the CLIP conditioning stays unchanged.
-  graph['6']={class_type:'RHLoraLoader',inputs:{model:['1',0],clip:['2',0],lora_name:'',
+  if(usesPublicTurbo)graph['6'].inputs.lora_name=TURBO8_REF2V_MODEL.filename;
+  else graph['6']={class_type:'RHLoraLoader',inputs:{model:['1',0],clip:['2',0],lora_name:'',
     file_name:turboLoraFile,strength_model:1,strength_clip:0}};
   graph['7'].inputs.file_name=characterLoraFile;
   graph['1000'].inputs.video=videoName;
@@ -279,7 +290,9 @@ export function turbo8ExecutionPlan(source){
     ...(source.performanceGuide?{primaryFaceGuide:source.performanceGuide}:{}),
     inferenceProfile:source.inferenceProfile,frames:source.totalFrames,fps:24,
     templateSha256:TURBO8_TEMPLATE_SHA256,sampling:{steps:8,sampler:'er_sde',scheduler:'normal',videoShift:graph['8'].inputs.shift_video,audioShift:graph['8'].inputs.shift_audio,
-      character:'Akatz V1.5',turbo:'FL2V Turbo 8-step v1.0 768p',turboSha256:TURBO8_ASSET.sha256},
+      character:'Akatz V1.5',...(source.akatzRecipe==='turbo8-ref2v'?
+        {turbo:'Ref2V Turbo 8-step v1.0 768p',turboMd5:TURBO8_REF2V_MODEL.md5,publicModelId:TURBO8_REF2V_MODEL.resourceId}:
+        {turbo:'FL2V Turbo 8-step v1.0 768p',turboSha256:TURBO8_ASSET.sha256})},
     canvas:[source.canvasWidth,source.canvasHeight],output:[source.outputWidth,source.outputHeight],
     nativeWindowFrames:p.window,samplerCount:p.segments.length,segments:p.segments,seed:p.segments[0].seed,
     durationStrategy:'automatic_bounded_windows',applicationMaxSeconds:null,
@@ -301,7 +314,7 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
     ...(akatzFaceControl===true?{akatzFaceControl:true}:{}),...(akatzSubjectMask===true?{akatzSubjectMask:true}:{})};
   const models={characterLoraFile,turboLoraFile};
   const api=turbo8GraphForInputs({...models,source,imageName:'UPLOAD_PHOTO.png',videoName:'UPLOAD_VIDEO.mp4'});
-  const blueprint=turbo8EditorWorkflow(models),filename=blueprint.nodes.find(n=>n.type==='WidgetToString');
+  const blueprint=turbo8EditorWorkflow({...models,akatzRecipe}),filename=blueprint.nodes.find(n=>n.type==='WidgetToString');
   api['200']={class_type:'WidgetToString',inputs:{...clone(filename.widgets_values_named),any_input:['1000',0]}};
   for(const [id,node] of Object.entries(api)){
     if(node.class_type==='VHS_LoadAudioUpload')node.inputs.audio=['200',0];
@@ -315,6 +328,7 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
   const editor=serializeTurbo8Editor(api,blueprint,source,schemas);
   if(usesAlignedPhoto(source)){
     editor.extra.vanta_export.source_revision=textureRevision(akatzRecipe);
+    if(akatzRecipe==='turbo8-ref2v')editor.extra.vanta_export.public_turbo_model={...TURBO8_REF2V_MODEL};
     if(akatzRecipe==='turbo8-calibrated')editor.extra.vanta_export.sampling_shift={video:6,audio:3};
     if(usesDetailViews(akatzRecipe)){
       editor.extra.vanta_export.detail_views=detailViews(source);
@@ -337,23 +351,31 @@ export function turbo8EditorForFrames({characterLoraFile,turboLoraFile,frames,wi
   return editor;
 }
 
-export function turbo8EditorWorkflow({characterLoraFile,turboLoraFile}){
-  if(!lora(characterLoraFile)||!lora(turboLoraFile))throw Error('Receipt kedua model Akatz belum tersedia.');
+export function turbo8EditorWorkflow({characterLoraFile,turboLoraFile,akatzRecipe}){
+  const usesPublicTurbo=akatzRecipe==='turbo8-ref2v';
+  if(!lora(characterLoraFile)||(!usesPublicTurbo&&!lora(turboLoraFile)))throw Error('Receipt kedua model Akatz belum tersedia.');
   const editor=clone(template),nodes=new Map(editor.nodes.map(n=>[n.id,n]));
   nodes.get(7).widgets_values_named.file_name=characterLoraFile;
   const characterSchema=JSON.parse(fs.readFileSync(new URL('./workflows/runninghub-akatz-node-schemas.json',import.meta.url))).RHLoraLoader;
-  const n=nodes.get(6),oldOutputs=n.outputs,oldModelLink=n.inputs.find(i=>i.name==='model').link;
-  n.type='RHLoraLoader';n.title='TURBO8 - RECEIPT RUNNINGHUB';
-  n.properties={'Node name for S&R':'RHLoraLoader'};
-  n.inputs=clone(characterSchema.inputs).map(input=>({...input,link:null}));
-  n.outputs=clone(characterSchema.outputs).map((output,i)=>({...output,links:i===0?oldOutputs[0].links:[]}));
-  n.inputs.find(i=>i.name==='model').link=oldModelLink;
-  const clipSlot=n.inputs.findIndex(i=>i.name==='clip'),id=editor.last_link_id+1;
-  if(clipSlot<0)throw Error('Schema loader model Akatz tidak lengkap.');
-  n.inputs[clipSlot].link=id;nodes.get(2).outputs[0].links.push(id);
-  editor.links.push([id,2,0,6,clipSlot,'CLIP']);editor.last_link_id=id;
-  n.widgets_values_named={...clone(characterSchema.defaults),file_name:turboLoraFile,strength_model:1,strength_clip:0};
-  n.widgets_values=characterSchema.widgetOrder.map(key=>n.widgets_values_named[key]);
+  const n=nodes.get(6);
+  if(usesPublicTurbo){
+    n.widgets_values_named.lora_name=TURBO8_REF2V_MODEL.filename;
+    n.widgets_values[0]=TURBO8_REF2V_MODEL.filename;
+    n.title='Ref2V Turbo · 8 langkah';
+  }else{
+    const oldOutputs=n.outputs,oldModelLink=n.inputs.find(i=>i.name==='model').link;
+    n.type='RHLoraLoader';n.title='TURBO8 - RECEIPT RUNNINGHUB';
+    n.properties={'Node name for S&R':'RHLoraLoader'};
+    n.inputs=clone(characterSchema.inputs).map(input=>({...input,link:null}));
+    n.outputs=clone(characterSchema.outputs).map((output,i)=>({...output,links:i===0?oldOutputs[0].links:[]}));
+    n.inputs.find(i=>i.name==='model').link=oldModelLink;
+    const clipSlot=n.inputs.findIndex(i=>i.name==='clip'),id=editor.last_link_id+1;
+    if(clipSlot<0)throw Error('Schema loader model Akatz tidak lengkap.');
+    n.inputs[clipSlot].link=id;nodes.get(2).outputs[0].links.push(id);
+    editor.links.push([id,2,0,6,clipSlot,'CLIP']);editor.last_link_id=id;
+    n.widgets_values_named={...clone(characterSchema.defaults),file_name:turboLoraFile,strength_model:1,strength_clip:0};
+    n.widgets_values=characterSchema.widgetOrder.map(key=>n.widgets_values_named[key]);
+  }
   // RH expects the widget array as well as the named values on every import.
   const c=nodes.get(7);c.widgets_values=characterSchema.widgetOrder.map(key=>c.widgets_values_named[key]??characterSchema.defaults[key]);
   // The downloadable blueprint and duration-compiled graph share the same
