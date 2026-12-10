@@ -5,7 +5,7 @@ import cookieParser from 'cookie-parser';
 import multer from 'multer';
 import axios from 'axios';
 import os from 'node:os';
-import { extractTaskFailure,auditFailedH3Tasks } from './task-failure.js';
+import { extractTaskFailure,auditFailedH3Tasks,turbo8EAuditMessage,TURBO8_E_WORKFLOW } from './task-failure.js';
 import { canStartNewTask, isTrackableTaskCode, partitionAccountRefresh } from './account-eligibility.js';
 import {canGenerateWithAccount,rankGenerationAccounts} from './runninghub-account-priority.js';
 import {auditRunningHubAccounts} from './runninghub-account-audit.js';
@@ -291,6 +291,7 @@ function writeTaskState(taskId,result){
   }else if(result.state==='failed'){
     patch.finishedAt=previous?.finishedAt||now;
     patch.error=result.message||'RunningHub mengonfirmasi task gagal.';
+    if(result.failureCategory==='provider_audit')patch.failureCategory=result.failureCategory;
   }else{
     patch.error=result.state==='check_error'?'Status terbaru belum tersedia. Pemantauan akan dicoba kembali.':null;
   }
@@ -378,8 +379,13 @@ async function runningHubTaskState(taskId,account,accountId){
     ...(data?.resultStatus==='PENDING_SETTLEMENT'?
       {providerStatus:data.resultStatus,providerRuntimeSeconds:data.taskCostTime}:{})};
   const failure=extractTaskFailure(data);
-  if(code===805||failure)return {state:'failed',rawCode:code,providerStatus:'FAILED',
-    message:'RunningHub menyatakan task gagal.',failure};
+  if(code===805||failure){
+    const task=taskRegistry.get(taskId);
+    const detail=task?.workflow===TURBO8_E_WORKFLOW&&data.nativeAuditFailure?data.nativeAuditFailure:failure;
+    const message=turbo8EAuditMessage(task,detail);
+    return {state:'failed',rawCode:code,providerStatus:'FAILED',failure:detail,
+      message:message||'RunningHub menyatakan task gagal.',...(message?{failureCategory:'provider_audit'}:{})};
+  }
   // Unrecognized status is not proof of RunningHub still generating or of failure.
   return {state:'check_error',rawCode:Number.isFinite(code)?code:null,
     message:'Status RunningHub belum tersedia. Pemeriksaan akan diulang.'};
@@ -1062,7 +1068,7 @@ async function handleGeneration(req,res){
       name:h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
         h3Source.akatzRecipe===VAE_CONTROL_RECIPE?'MiniMax H3 · Akatz · Kontrol VAE':
         h3Source.akatzRecipe==='turbo8-ref2v'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 Ref2V F':
-        h3Source.akatzRecipe==='turbo8-calibrated'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur E':
+        h3Source.akatzRecipe==='turbo8-calibrated'?TURBO8_E_WORKFLOW:
         h3Source.akatzRecipe==='turbo8-detail'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur bergerak':
         h3Source.akatzRecipe==='turbo8-texture'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 tekstur foto':
         h3Source.akatzRecipe==='turbo8-face'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 wajah dan mimik':'MiniMax H3 · Akatz V1.5 Native · 1080p · Versi dasar'}:workflowMeta[workflowKey];

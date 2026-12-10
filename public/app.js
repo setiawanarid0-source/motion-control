@@ -113,6 +113,7 @@ async function syncServerHistory(){
           providerProgress:task.providerProgress||local.providerProgress,
           providerRuntimeSeconds:task.providerRuntimeSeconds??local.providerRuntimeSeconds??null,
           error:task.error||null,statusDetail:task.statusDetail||null,
+          ...(task.failureCategory==='provider_audit'?{diagnosis:null,diagnosisChecked:true}:{}),
           providerCode:task.providerCode??null,deliveryNote:task.deliveryNote||null})});
     }
     setHistory([...merged.values()].sort((a,b)=>Date.parse(b.startedAt||0)-Date.parse(a.startedAt||0)));
@@ -910,6 +911,10 @@ async function diagnoseFailedTask(item){
   if(!accountId)throw new Error('Akun task tidak lagi ada di Account Pool.');
   const result=await api(`/api/tasks/${encodeURIComponent(item.taskId)}`,{method:'POST',body:JSON.stringify({accountId})});
   if(result.state!=='failed')throw new Error(`Status task sekarang: ${result.state||'tidak diketahui'}`);
+  if(result.failureCategory==='provider_audit'){
+    updateHistory(item.taskId,{accountId,error:result.message,diagnosis:null,diagnosisChecked:true});
+    return result.message;
+  }
   const diagnosis=formatTaskDiagnosis(result.failure,result.message);
   updateHistory(item.taskId,{accountId,diagnosis,diagnosisChecked:true});
   return diagnosis;

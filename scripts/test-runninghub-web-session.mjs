@@ -776,6 +776,24 @@ test('web monitoring includes native task filters and recovers queued, running a
   assert.ok(calls.every(x=>!['/task/create','/task/cancel'].includes(new URL(x.url).pathname)));
 }));
 
+test('terminal MP4 audit evidence survives an empty or unavailable failure-detail lookup',()=>fixture(async({service,setHandler})=>{
+  const {key}=await service.connect(exported);let unavailable=false;
+  setHandler(async config=>{
+    const route=new URL(config.url).pathname;
+    if(route==='/task/list')return {code:0,data:{records:[{taskId:renderId,taskStatus:'FAILED',taskResultDesc:JSON.stringify({
+      node_id:'490',node_name:'VHS_VideoCombine',exception_type:'audit.RHAuditException',current_inputs:'private input'})}]}};
+    assert.equal(route,'/task/failedReason');
+    if(unavailable)throw Error('offline');
+    return {code:0,data:{}};
+  });
+  for(unavailable of [false,true]){
+    const result=await service.request('/task/openapi/outputs',key,{taskId:renderId});
+    assert.equal(result.code,805);
+    assert.deepEqual(result.nativeAuditFailure,{nodeId:'490',nodeName:'VHS_VideoCombine',exceptionType:'audit.RHAuditException'});
+    assert.doesNotMatch(JSON.stringify(result),/private input/);
+  }
+}));
+
 test('native running progress and completed execution seconds pass through without exposing unrelated task fields',()=>fixture(async({service,setHandler,calls})=>{
   const {key}=await service.connect(exported);let state='RUNNING',taskExecutedTime='78';
   setHandler(async config=>{
