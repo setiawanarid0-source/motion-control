@@ -7,8 +7,13 @@ import path from 'node:path';
 import net from 'node:net';
 import {execFileSync,spawn} from 'node:child_process';
 import {createGenerationQueue} from '../generation-queue.js';
+import {AKATZ_ASSET} from '../h3-akatz-motion.js';
+import {TURBO8_CALIBRATED_EDITOR_FILENAME,TURBO8_CALIBRATED_REVISION} from '../h3-akatz-turbo8.js';
 
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-upload-http-'));
+fs.writeFileSync(path.join(dir,'h3-akatz-character-loras.json'),JSON.stringify({
+  fixture:{sha256:AKATZ_ASSET.sha256,name:'api-lora-usa/'+'1'.repeat(32)+'.safetensors'}
+}));
 const port=await new Promise((resolve,reject)=>{
   const s=net.createServer();s.once('error',reject);
   s.listen(0,'127.0.0.1',()=>{const p=s.address().port;s.close(()=>resolve(p));});
@@ -53,6 +58,16 @@ try{
   });
   assert.equal(changed.status,200);
   headers.Cookie = changed.headers.get('set-cookie').split(';')[0];
+  const editorUrl=url+'/api/workflows/minimaxH3Akatz/runninghub?frames=206';
+  const defaultEditor=await fetch(editorUrl,{headers});
+  const explicitE=await fetch(editorUrl+'&akatzRecipe=turbo8-calibrated',{headers});
+  assert.equal(defaultEditor.status,200);
+  assert.equal(explicitE.status,200);
+  assert.ok(defaultEditor.headers.get('content-disposition').includes(TURBO8_CALIBRATED_EDITOR_FILENAME));
+  const editor=await defaultEditor.json();
+  assert.equal(editor.extra.vanta_export.source_revision,TURBO8_CALIBRATED_REVISION);
+  assert.deepEqual(editor.extra.vanta_export.sampling_shift,{video:6,audio:3});
+  assert.deepEqual(editor,await explicitE.json());
   const jobId=crypto.randomUUID();
   const form=(mode='standard',workflow='motionflyHD')=>{
     const data=new FormData();
@@ -114,12 +129,13 @@ try{
     const invalid=form('plus',workflow);invalid.append(flag,'yes');
     assert.equal((await fetch(url+'/api/generate',{method:'POST',headers:{...headers,'X-Vanta-Request-Id':crypto.randomUUID()},body:invalid})).status,400);
   }
-  for(const mode of ['standard','plus']){
-    const id=crypto.randomUUID(),sourceForm=form(mode,'minimaxH3Akatz');sourceForm.append('akatzRecipe','remake');
+  for(const mode of ['standard','plus'])for(const recipe of [null,'remake']){
+    const id=crypto.randomUUID(),sourceForm=form(mode,'minimaxH3Akatz');
+    if(recipe)sourceForm.append('akatzRecipe',recipe);
     const response=await fetch(url+'/api/generate',{method:'POST',headers:{...headers,'X-Vanta-Request-Id':id},body:sourceForm});
     assert.equal(response.status,202,'Source recipe enters the real durable HTTP path on both machines');
     const persisted=createGenerationQueue({dir}).read(id);
-    assert.equal(persisted.body.akatzRecipe,'remake');assert.equal(persisted.body.mode,mode);
+    assert.equal(persisted.body.akatzRecipe,recipe??'turbo8-calibrated');assert.equal(persisted.body.mode,mode);
   }
   const invalidRecipeId=crypto.randomUUID(),invalidRecipe=form('plus','minimaxH3Akatz');invalidRecipe.append('akatzRecipe','mask-v3');
   assert.equal((await fetch(url+'/api/generate',{method:'POST',headers:{...headers,'X-Vanta-Request-Id':invalidRecipeId},body:invalidRecipe})).status,400);
@@ -229,6 +245,7 @@ try{
   assert.equal(splitJobs.filter(job=>job.jobId===splitId).length,1,'Only one job is queued across retries');
   const workflowsReply=await fetch(url+'/api/workflows',{headers});
   const workflows=await workflowsReply.json();
+  assert.equal(workflows.workflows.find(workflow=>workflow.id==='minimaxH3Akatz').revision,TURBO8_CALIBRATED_REVISION);
   assert.ok(workflows.workflows.some(w=>w.id==='motionflyHD'&&w.outputKind==='video'));
   assert.equal(workflows.workflows.length,6);
   assert.ok(!workflows.workflows.some(w=>['r15','koh1AntiObject','r4Lab'].includes(w.id)));
