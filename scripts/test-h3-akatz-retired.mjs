@@ -214,6 +214,9 @@ try{
 }finally{await new Promise(resolve=>server.close(resolve));}
 
 const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+const recipeSelect=html.match(/<select id="akatzRecipeSelect">([\s\S]*?)<\/select>/)?.[1] ?? '';
+assert.match(recipeSelect, /<option value="turbo8"[^>]*>Versi dasar Turbo8 · 8 langkah<\/option>/);
+assert.match(recipeSelect, /<option value="turbo8-calibrated"[^>]*>/);
 const browser=fs.readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
 const serverCode=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
 assert.ok(!/Mask subjek|ControlNet wajah|Uji mimik|id="akatzExpression"/.test(html));
