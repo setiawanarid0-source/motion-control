@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider } from './provider.js';
+import { createVastProvider, fitsBudget } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { models, prepareMedia, revision, verifyOutput } from './workflow.js';
 
@@ -81,16 +81,17 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Masukkan batas tarif positif dan batas sewa 1–1440 menit.');
       try { source=await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
       const id=randomUUID(), expiry=Date.now()+RETENTION;
+      const sizes=await Promise.all([fs.promises.stat(source.photo),fs.promises.stat(source.video)]);
+      const spec={...source.spec,inputBytes:sizes[0].size+sizes[1].size,
+        photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
+      const offers=await provider.search(spec,maxHour,undefined,maxMinutes);
+      if (!fitsBudget(offers[0],maxMinutes)) throw bad('Belum ada GPU AMD64 yang memenuhi kebutuhan klip dan batas sewa dengan estimasi total di bawah US$0,40.',409);
       const receipts=await Promise.allSettled([
         media.putFile(privateMediaKey('staged',id,expiry,'reference.bin'),source.photo,'image/png'),
         media.putFile(privateMediaKey('staged',id,expiry,'driving.bin'),source.video,'video/mp4')
       ]);
       for (const r of receipts) if (r.status==='rejected') throw r.reason;
       const [reference,guide]=receipts.map(r=>r.value);
-      const spec={...source.spec,inputBytes:reference.size+guide.size,
-        photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
-      const offers=await provider.search(spec,maxHour);
-      if (!offers.length) throw bad('Belum ada GPU yang memenuhi kebutuhan klip dan batas tarif ini.',409);
       const j=jobs.createQuote({id,spec,graph:source.graph,photo:reference,video:guide,offer:offers[0],maxHour,maxMinutes});
       res.status(201).json(jobs.publicJob(j));
     } finally {

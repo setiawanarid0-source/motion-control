@@ -1,5 +1,19 @@
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
+export const TARGET_USD = 0.36;
+export const MAX_ESTIMATE_USD = 0.40;
+
+export function fitsBudget(offer, maxMinutes) {
+  return offer?.cpuArch === 'amd64' && Number.isFinite(offer.estimatedCost) && offer.estimatedCost > 0 &&
+    offer.estimatedCost < MAX_ESTIMATE_USD && offer.minutes > 0 && offer.minutes <= maxMinutes;
+}
+
+function compareOffers(a,b) {
+  const preferredA=a.estimatedCost<=TARGET_USD, preferredB=b.estimatedCost<=TARGET_USD;
+  if(preferredA!==preferredB)return preferredA?-1:1;
+  if(preferredA && a.minutes!==b.minutes)return a.minutes-b.minutes;
+  return a.estimatedCost-b.estimatedCost || a.minutes-b.minutes;
+}
 const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
 const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on an empty host.
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
@@ -13,7 +27,8 @@ export function needs(spec) {
 
 export function offerInfo(o, spec) {
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
-  if (!Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
+  if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
+      !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
       Number(o.gpu_ram) < n.vramMB || Number(o.cpu_ram) < n.ramMB || Number(o.disk_space) < n.diskGB ||
       ![o.gpu_ram,o.cpu_ram,o.disk_space,o.inet_down,o.inet_down_cost,o.inet_up_cost,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
@@ -28,11 +43,11 @@ export function offerInfo(o, spec) {
   const inboundGB = coldGB + Number(spec.inputBytes || 0)/1e9;
   const outboundGB = Math.max(.01, spec.duration * .004 * units);
   const transfer = inboundGB * ingress + outboundGB * egress;
-  return {id:o.id, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
+  return {id:o.id, cpuArch:'amd64', setupMinutes, renderMinutes, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
     region:o.geolocation || o.country_code || '', ingress, egress, down, up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0,
-    minutes, estimatedCost:minutes/60*hour+transfer, transferEstimate:transfer};
+    minutes, estimatedCost:Math.ceil((minutes/60*hour+transfer)*10000)/10000, transferEstimate:transfer};
 }
 
 export function createVastProvider(getKey, request = fetch) {
@@ -63,16 +78,16 @@ export function createVastProvider(getKey, request = fetch) {
     }
     return data;
   }
-  async function search(spec, maxHour, id) {
+  async function search(spec, maxHour, id, maxMinutes=Infinity) {
     const n = needs(spec);
     const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
-      gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
+      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       limit:100,order:[['dph_total','asc']],...(maxHour?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
     const data = await api('POST','v0/bundles',body);
     if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
-    return data.offers.map(o=>offerInfo(o,spec)).filter(o=>o && (!id || o.id === id) && (!maxHour || o.hour <= maxHour))
-      .sort((a,b)=>a.estimatedCost-b.estimatedCost || a.minutes-b.minutes);
+    return data.offers.map(o=>offerInfo(o,spec)).filter(o=>fitsBudget(o,maxMinutes) && (!id || o.id === id) && (!maxHour || o.hour <= maxHour))
+      .sort(compareOffers);
   }
   async function rent(offer, label, callback, token) {
     // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.

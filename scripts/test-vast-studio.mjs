@@ -9,17 +9,21 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import { nativeGraph, models, verifyOutput } from '../vast/workflow.js';
-import { createVastProvider, offerInfo, needs } from '../vast/provider.js';
+import { createVastProvider, offerInfo, needs, fitsBudget } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const spec = {frames:6,duration:.25,outputFrames:15,width:1080,height:1080,hasAudio:false};
-const listing = {id:42,machine_id:64,num_gpus:1,gpu_name:'GPU Fixture',gpu_ram:96000,cpu_ram:256000,disk_space:220,
-  cpu_cores_effective:16,inet_down:750,inet_down_cost:.001,inet_up_cost:.02,dph_total:.95};
+const listing = {id:42,machine_id:64,cpu_arch:'amd64',num_gpus:1,gpu_name:'GPU Fixture',gpu_ram:96000,cpu_ram:256000,disk_space:220,
+  cpu_cores_effective:16,inet_down:750,inet_down_cost:.001,inet_up_cost:.02,dph_total:.55};
 const offer = offerInfo(listing,spec);
 const root = t => {const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-vast-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
 const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHour:1});
+
+test('Vast worker resumes and checks model downloads',()=>{
+  execFileSync('python3',['-B','scripts/test-vast-download.py'],{stdio:'pipe'});
+});
 
 test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
   for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
@@ -46,11 +50,52 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
       url.includes('/charges')?{results:[{type:'instance',source:'instance-123',amount:1.2},{type:'instance',source:'instance-124',amount:90}]}:{success:true};
     return Response.json(data);
   });
-  assert.equal((await api.search(spec,1))[0].hour,.95);assert.equal(calls[0].body.allocated_storage,100);
+  assert.equal((await api.search(spec,1))[0].hour,.55);assert.equal(calls[0].body.allocated_storage,100);
   assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,1);
   assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
   assert.match(calls[1].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[1].body).includes('owner-key'));
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
+});
+
+test('budgeted selection checks host architecture, transfer, time and target before ranking',async()=>{
+  const candidates=[
+    {...listing,id:1,cpu_arch:'arm64',gpu_name:'GB10'},
+    {...listing,id:2,cpu_arch:undefined}, {...listing,id:3,gpu_name:'NVIDIA GB10'},
+    {...listing,id:4,inet_down_cost:.01}, {...listing,id:5,inet_down:10},
+    {...listing,id:6,dph_total:.4,inet_down:500}, {...listing,id:7,dph_total:.6,inet_down:2000}
+  ];
+  const api=createVastProvider(()=>'fixture',async(_url,init)=>{
+    assert.equal(JSON.parse(init.body).cpu_arch.eq,'amd64');
+    return Response.json({offers:candidates});
+  });
+  const list=await api.search(spec,1,undefined,30);
+  assert.deepEqual(list.map(o=>o.id),[7,6]);
+  assert.ok(list[0].minutes<list[1].minutes && list.every(o=>o.estimatedCost<=.36));
+  assert.equal(fitsBudget({...offer,estimatedCost:.4},90),false);
+  assert.equal(fitsBudget({...offer,estimatedCost:.395},90),true);
+  assert.equal(fitsBudget({...offer,cpuArch:undefined},90),false);
+});
+
+test('old or repriced offers cannot rent; stage measurements survive restart',async t=>{
+  let now=1e12,rents=0,fresh=offer;
+  const options={dir:root(t),origin:'https://example.org',clock:()=>now,
+    provider:{search:async()=>[fresh],rent:async()=>++rents}};
+  let jobs=createVastJobs(options);
+  for(const invalid of [{...offer,estimatedCost:.4151},{...offer,cpuArch:undefined},{...offer,minutes:31}]){
+    const j=jobs.createQuote({...quote(),offer:invalid});
+    await assert.rejects(jobs.generate(j),/Cari GPU lagi/);
+  }
+  for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,estimatedCost:.401}]){
+    fresh=invalid;
+    await assert.rejects(jobs.generate(jobs.createQuote(quote())),/Cari GPU lagi/);
+  }
+  assert.equal(rents,0);fresh=offer;
+  let j=jobs.createQuote(quote());await jobs.generate(j);
+  jobs.event(j,'setup');now+=4000;jobs.event(j,'setup');now+=6000;jobs.event(j,'render');
+  jobs=createVastJobs(options);j=jobs.get(j.id);
+  now+=30000;jobs.event(j,'rife');now+=2000;jobs.event(j,'encode');now+=800;jobs.event(j,'transfer');
+  now+=1000;jobs.save(j,{state:'returning'});
+  assert.deepEqual(jobs.publicJob(j).phaseMs,{boot:0,setup:10000,render:30000,rife:2000,encode:800,transfer:1000});
 });
 
 test('saving a Vast credential verifies only the canonical instance URL and preserves the previous key on failure',async t=>{
@@ -107,7 +152,7 @@ test('expired quote, price increase, worker failure and rental deadline',async t
   const provider={search:async()=>[{...offer,hour:rate}],rent:async()=>123,destroy:async()=>{destroyed++;},charges:async()=>0};
   const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>now});
   let j=jobs.createQuote(quote());await assert.rejects(jobs.generate(j),/harga berubah/);assert.equal(j.started,undefined);
-  rate=.9;j=jobs.createQuote(quote());now=j.expires+1;await assert.rejects(jobs.generate(j),/kedaluwarsa/);
+  rate=.5;j=jobs.createQuote(quote());now=j.expires+1;await assert.rejects(jobs.generate(j),/kedaluwarsa/);
   j=jobs.createQuote(quote());await jobs.generate(j);now=j.deadline+1;await jobs.tick();
   assert.equal(j.state,'failed');assert.equal(destroyed,1);j=jobs.createQuote(quote());await jobs.generate(j);
   jobs.event(j,'failed','Comfy gagal');await jobs.tick();assert.equal(j.error,'Comfy gagal');assert.equal(destroyed,2);

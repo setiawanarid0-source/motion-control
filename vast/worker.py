@@ -1,15 +1,18 @@
 """Run one authorized E v3 job. ComfyUI is only reachable on this machine's loopback."""
 import concurrent.futures
 import hashlib
+import importlib.metadata
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
 import uuid
 import zipfile
+from urllib.parse import urlsplit
 
 import requests
 
@@ -44,26 +47,71 @@ def event(stage, detail='', strict=False):
             raise
 
 
+def hash_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(2**20), b''):
+            digest.update(chunk)
+    return digest
+
+
+def cached_weight(url):
+    # Only immutable public HF revisions are eligible. Private references stay job-local.
+    parsed = urlsplit(url)
+    match = re.fullmatch(r'/([^/]+)/([^/]+)/resolve/([0-9a-f]{40})/(.+)', parsed.path)
+    if parsed.hostname != 'huggingface.co' or not match:
+        return None
+    owner, repo, revision, name = match.groups()
+    home = Path(os.environ.get('HF_HOME', Path.home() / '.cache/huggingface'))
+    hub = Path(os.environ.get('HF_HUB_CACHE', home / 'hub'))
+    return hub / ('models--' + owner + '--' + repo) / 'snapshots' / revision / name
+
+
 def download(url, dest, digest=None, private=False):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.is_file():
+    if dest.is_file() and digest and hash_file(dest).hexdigest() == digest:
         return
-    partial = dest.with_suffix('.partial')
+    if dest.is_symlink():
+        dest.unlink()
+    cached = cached_weight(url) if digest and not private else None
+    if cached and cached.is_file() and hash_file(cached).hexdigest() == digest:
+        dest.unlink(missing_ok=True)
+        dest.symlink_to(cached.resolve())
+        return
+    partial = dest.with_name(dest.name + '.partial')
     for attempt in range(3):
         try:
-            with requests.get(url, headers=HEADERS if private else {}, stream=True, timeout=(20, 90)) as r:
+            headers = dict(HEADERS) if private else {}
+            headers['Accept-Encoding'] = 'identity'
+            offset = partial.stat().st_size if digest and partial.is_file() else 0
+            checksum = hash_file(partial) if offset else hashlib.sha256()
+            if offset and checksum.hexdigest() == digest:
+                partial.replace(dest)
+                return
+            if offset:
+                headers['Range'] = f'bytes={offset}-'
+            with requests.get(url, headers=headers, stream=True, timeout=(20, 90)) as r:
+                if r.status_code == 416:
+                    raise ValueError('Rentang unduhan sudah berubah.')
                 r.raise_for_status()
-                checksum = hashlib.sha256()
-                with partial.open('wb') as out:
+                append = offset > 0 and r.status_code == 206
+                if r.status_code == 206 and not re.fullmatch(
+                    rf'bytes {offset}-[0-9]+/[0-9]+', r.headers.get('Content-Range', '')
+                ):
+                    raise ValueError('Rentang unduhan tidak sesuai.')
+                if not append:
+                    checksum = hashlib.sha256()
+                with partial.open('ab' if append else 'wb') as out:
                     for chunk in r.iter_content(2**20):
                         out.write(chunk)
                         checksum.update(chunk)
-                if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
-                    raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
+            if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
+                raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
             partial.replace(dest)
             return
-        except (OSError, ValueError, requests.RequestException):
-            partial.unlink(missing_ok=True)
+        except (OSError, ValueError, requests.RequestException) as error:
+            if isinstance(error, ValueError):
+                partial.unlink(missing_ok=True)
             if attempt == 2:
                 raise
             time.sleep(2 ** attempt)
@@ -113,8 +161,15 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
             clone(name)
         pin = WORK / 'torch-constraints.txt'
         pin.write_text('torch==2.9.1\ntorchvision==0.24.1\ntorchaudio==2.9.1\n')
-        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
-             'https://download.pytorch.org/whl/cu130', 'torch==2.9.1', 'torchvision==0.24.1', 'torchaudio==2.9.1'])
+        expected = {'torch': '2.9.1', 'torchvision': '0.24.1', 'torchaudio': '2.9.1'}
+        try:
+            installed = all(importlib.metadata.version(pkg).split('+')[0] == version
+                            for pkg, version in expected.items())
+        except importlib.metadata.PackageNotFoundError:
+            installed = False
+        if not installed:
+            run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
+                 'https://download.pytorch.org/whl/cu130', *[f'{pkg}=={v}' for pkg, v in expected.items()]])
         requirements = []
         for directory in REPOS:
             f = WORK / directory / 'requirements.txt'
@@ -149,9 +204,8 @@ def local(path):
     return response.json()
 
 
-def await_output(prompt_id, graph, client, proc):
+def await_output(prompt_id, graph, client, proc, ws):
     import websocket
-    ws = None
     last_phase = None
     next_history = 0.0
     while proc.poll() is None:
@@ -224,13 +278,19 @@ def render(manifest):
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
         event('render')
         client = str(uuid.uuid4())
+        # Subscribe before enqueueing so even a fast transition to RIFE is observed.
+        import websocket
+        try:
+            ws = websocket.create_connection('ws://127.0.0.1:8188/ws?clientId=' + client, timeout=2)
+        except (OSError, websocket.WebSocketException):
+            ws = None
         resp = requests.post(LOCAL + '/prompt', json={'client_id': client, 'prompt': graph}, timeout=120)
         if not resp.ok:
             issues = resp.json().get('node_errors', {})
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
                                str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
-        return await_output(resp.json()['prompt_id'], graph, client, proc)
+        return await_output(resp.json()['prompt_id'], graph, client, proc, ws)
     finally:
         proc.terminate()
         try:
