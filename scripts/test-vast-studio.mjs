@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import { nativeGraph, models, verifyOutput } from '../vast/workflow.js';
-import { createVastProvider, offerInfo, needs, fitsBudget } from '../vast/provider.js';
+import { createVastProvider, offerInfo, needs, fitsLimits } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
 
@@ -68,12 +68,13 @@ test('budgeted selection checks host architecture, transfer, time and budget bef
     assert.equal(JSON.parse(init.body).cpu_arch.eq,'amd64');
     return Response.json({offers:candidates});
   });
-  const list=await api.search(spec,1,undefined,30);
-  assert.deepEqual(list.map(o=>o.id),[7,6]);
-  assert.ok(list[0].minutes<list[1].minutes && list.every(o=>o.estimatedCost<=.36));
-  assert.equal(fitsBudget({...offer,estimatedCost:.4},90),false);
-  assert.equal(fitsBudget({...offer,estimatedCost:.395},90),true);
-  assert.equal(fitsBudget({...offer,cpuArch:undefined},90),false);
+  const list=await api.search(spec,.55,undefined,30);
+  assert.deepEqual(list.map(o=>o.id),[4,6]);
+  assert.ok(list[0].estimatedCost>.4 && list[0].minutes<list[1].minutes);
+  assert.deepEqual((await api.search(spec,null,undefined,30)).map(o=>o.id),[6]);
+  assert.equal(fitsLimits({...offer,estimatedCost:.80,hour:.4},.4,90),true);
+  assert.equal(fitsLimits({...offer,estimatedCost:.20,hour:.401},.4,90),false);
+  assert.equal(fitsLimits({...offer,cpuArch:undefined},1,90),false);
 });
 
 test('old or repriced offers cannot rent; stage measurements survive restart',async t=>{
@@ -81,11 +82,11 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
   const options={dir:root(t),origin:'https://example.org',clock:()=>now,
     provider:{search:async()=>[fresh],rent:async()=>++rents}};
   let jobs=createVastJobs(options);
-  for(const invalid of [{...offer,estimatedCost:.4151},{...offer,cpuArch:undefined},{...offer,minutes:31}]){
+  for(const invalid of [{...offer,hour:1.01},{...offer,cpuArch:undefined},{...offer,minutes:31}]){
     const j=jobs.createQuote({...quote(),offer:invalid});
     const q=await jobs.generate(j);assert.equal(q.started,undefined);assert.equal(q.quoteVersion,2);
   }
-  for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,estimatedCost:.401}]){
+  for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,hour:1.1}]){
     fresh=invalid;
     const q=await jobs.generate(jobs.createQuote(quote()));assert.equal(q.state,'expired');assert.equal(q.started,undefined);
   }
@@ -106,7 +107,7 @@ test('fastest within the full budget, cheaper for a tie, including the performan
     const order=JSON.parse(init.body).order[0][0];
     return Response.json({offers:order==='gpu_mem_bw'?[fast,{...fast,id:75,dph_total:1.31}]:[listing]});
   });
-  assert.deepEqual((await api.search(spec,null,undefined,90)).map(o=>o.id),[74,75,42]);
+  assert.deepEqual((await api.search(spec,1.31,undefined,90)).map(o=>o.id),[74,75,42]);
 });
 
 test('unavailable or expired offers retain media and require a new price approval; uncertain rentals never switch',async t=>{
@@ -131,20 +132,20 @@ test('unavailable or expired offers retain media and require a new price approva
   }
 });
 
-test('long render can pass initial ETA and is released at the budget deadline after restart',async t=>{
+test('long render can pass the former total budget and keeps its chosen time limit after restart',async t=>{
   let now=1e12,releases=0, destroyOffline=true;
   const opts={dir:root(t),clock:()=>now,origin:'https://example.org',provider:{search:async()=>[offer],
     rent:async()=>111,listLabel:async()=>[{id:111,actual_status:'running'}],charges:async()=>null,
     destroy:async()=>{releases++;if(destroyOffline)throw Error('temporarily offline');}}};
   let jobs=createVastJobs(opts),j=jobs.createQuote({...quote(),maxMinutes:90});
   await jobs.generate(j);const projected=jobs.publicJob(j);
-  assert.ok(projected.rentalWindowMs < 90*60000 && projected.rentalWindowMs>offer.minutes*60000);
-  assert.ok((projected.rentalWindowMs+60000)/3600000*offer.hour+offer.transferEstimate<=.4);
+  assert.equal(projected.rentalWindowMs,90*60000);
+  assert.ok(projected.rentalWindowMs/3600000*offer.hour+offer.transferEstimate>.4);
   jobs.event(j,'render');now=j.started+offer.minutes*60000+1000;
   await jobs.tick();assert.equal(j.state,'render');assert.equal(releases,0);
   jobs=createVastJobs(opts);j=jobs.get(j.id);now=j.deadline+1;await jobs.tick();
   assert.equal(releases,1);assert.equal(j.state,'releasing');
-  destroyOffline=false;await jobs.tick();assert.equal(releases,2);assert.equal(j.state,'failed');assert.match(j.error,/anggaran/);
+  destroyOffline=false;await jobs.tick();assert.equal(releases,2);assert.equal(j.state,'failed');assert.match(j.error,/waktu sewa/);
 });
 
 test('saving a Vast credential verifies only the canonical instance URL and preserves the previous key on failure',async t=>{
@@ -232,7 +233,15 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal((await call('/o/quotes',{method:'POST'})).status,403);
   const form=new FormData();form.set('photo',new Blob([fs.readFileSync(image)],{type:'image/png'}),'p.png');
   form.set('video',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'v.mp4');
-  const r=await call('/o/quotes',{method:'POST',body:form,headers:heads});const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  const receipt=await (await call('/o/sources',{method:'POST',body:form,headers:heads})).json();
+  assert.equal(receipt.photoName,'p.png');assert.equal(blobs.size,2);assert.equal(creates,0);
+  const again=async(maxHour,sourceId=receipt.id)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({sourceId,maxHour})});
+  assert.equal((await again('')).status,409); // The fixture costs 0.55/hour, above the default.
+  assert.equal((await again(.5)).status,409);assert.equal((await again(1,randomUUID())).status,410);
+  const r=await again(.55);const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  assert.equal(q.maxHour,.55);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
+  assert.equal(blobs.size,2);assert.equal((await again(.7)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:heads})));assert.equal(creates,1);
@@ -249,7 +258,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     assert.equal(update.status,200);
     assert.match(decoder.decode((await reader.read()).value),/data: changed/);
     const {jobs:running}=await (await call('/o/jobs')).json();
-    assert.equal(running[0].progress.value,3);assert.ok(running[0].reportedAt>=running[0].started);
+    const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].inputs.frame_rate,60);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
@@ -259,7 +268,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const output=fs.readFileSync(final);assert.equal((await send(output)).status,200);
   assert.deepEqual(stages,['stored','released']);assert.deepEqual(Buffer.from(await (await call(baseJob+'/video')).arrayBuffer()),output);
   assert.equal((await call(remote+'/manifest',{headers:auth})).status,403);
-  const jobs=await (await call('/o/jobs')).json();assert.equal(jobs.jobs[0].output.frames,15);assert.equal(jobs.jobs[0].state,'done');
+  const jobs=await (await call('/o/jobs')).json();const finished=jobs.jobs.find(j=>j.id===q.id);assert.equal(finished.output.frames,15);assert.equal(finished.state,'done');
 });
 
 test('cost decisions preserve the running job, require an explicit current approval and survive restart',async t=>{

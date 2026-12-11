@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, fitsBudget } from './provider.js';
+import { createVastProvider, fitsLimits, DEFAULT_MAX_HOUR } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { models, prepareMedia, revision, verifyOutput } from './workflow.js';
@@ -60,7 +60,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if (!configured()) throw bad('Hubungkan akun Vast.ai terlebih dahulu.',503);
     if (!origin || !media.ready || !results.ready) throw bad('Alamat Vanta atau penyimpanan media belum siap.',503);
   }
-  function owned(req) {const j=jobs.get(req.params.id);if (!j) throw bad('Tugas tidak ditemukan.',404);return j;}
+  function owned(req) {const j=jobs.get(req.params.id);if (!j || j.state==='source') throw bad('Tugas tidak ditemukan.',404);return j;}
   function updateLease(j) { void jobs.reconcile(j).catch(()=>{}); }
   owner.use((req,res,next)=>{
     res.set('Cache-Control','private, no-store');
@@ -90,33 +90,46 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     fs.renameSync(vault+'.new',vault);
     res.json({configured:true});
   });
-  owner.post('/quotes',(req,res,next)=>{ready();next();},upload,async(req,res)=>{
+  function requireReady(req,res,next) {ready();next();}
+  async function stageSource(req) {
     const photo=req.files?.photo?.[0], video=req.files?.video?.[0];
     let source;
     try {
       if (!photo || !video || photo.size>20*1024**2) throw bad('Pilih foto sampai 20 MB dan video sampai 100 MB.');
-      const hourly=String(req.body.maxHour || '').trim(), maxHour=hourly?Number(hourly):null;
-      const maxMinutes=Number(req.body.maxMinutes || 90);
-      if ((hourly && (!Number.isFinite(maxHour) || maxHour<=0)) || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>1440)
-        throw bad('Masukkan batas tarif positif dan batas sewa 1–1440 menit.');
       try { source=await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
       const id=randomUUID(), expiry=Date.now()+RETENTION;
       const sizes=await Promise.all([fs.promises.stat(source.photo),fs.promises.stat(source.video)]);
       const spec={...source.spec,inputBytes:sizes[0].size+sizes[1].size,
         photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
-      const offers=await provider.search(spec,maxHour,undefined,maxMinutes);
-      if (!fitsBudget(offers[0],maxMinutes)) throw bad('Belum ada GPU AMD64 yang memenuhi kebutuhan klip dan batas sewa dengan estimasi total di bawah US$0,40.',409);
       const receipts=await Promise.allSettled([
         media.putFile(privateMediaKey('staged',id,expiry,'reference.bin'),source.photo,'image/png'),
         media.putFile(privateMediaKey('staged',id,expiry,'driving.bin'),source.video,'video/mp4')
       ]);
       for (const r of receipts) if (r.status==='rejected') throw r.reason;
       const [reference,guide]=receipts.map(r=>r.value);
-      const j=jobs.createQuote({id,spec,graph:source.graph,photo:reference,video:guide,offer:offers[0],maxHour,maxMinutes});
-      res.status(201).json(jobs.publicJob(j));
+      return jobs.createSource({id,spec,graph:source.graph,photo:reference,video:guide,mediaExpires:expiry});
     } finally {
       await Promise.allSettled([source?.release?.(),...[photo,video].filter(Boolean).map(f=>fs.promises.rm(f.path,{force:true}))]);
     }
+  }
+  owner.post('/sources',requireReady,upload,async(req,res)=>{
+    const src=await stageSource(req);
+    res.status(201).json({id:src.id,expires:src.mediaExpires,photoName:src.spec.photoName,videoName:src.spec.videoName});
+  });
+  owner.post('/quotes',requireReady,upload,async(req,res)=>{
+    // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
+    const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
+    const hourly=String(req.body?.maxHour ?? '').trim();
+    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? 90);
+    if(!Number.isFinite(maxHour) || maxHour<=0 || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>1440)
+      throw bad('Masukkan batas tarif positif dan batas sewa 1–1440 menit.');
+    const offers=await provider.search(src.spec,maxHour,undefined,maxMinutes);
+    const offer=offers.find(o=>fitsLimits(o,maxHour,maxMinutes));
+    if(!offer)throw bad('Belum ada GPU yang cocok dengan tarif dan batas waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
+    jobs.source(src.id);
+    const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,maxHour,maxMinutes});
+    res.status(201).json(jobs.publicJob(j));
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});

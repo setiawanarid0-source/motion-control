@@ -26,11 +26,21 @@ app.get('/api/vast/history/events',(_req,res)=>{
 });
 function announceHistory(){for(const feed of historyFeeds)feed.write('data: changed\n\n');}
 app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
-app.post('/api/vast/quotes',upload,async(req,res)=>{
-  const [photo]=req.files.photo,[video]=req.files.video;
-  const job={id:'offer-'+(quotes.length+1),state:'quoted',expires:Date.now()+300000,maxMinutes:90,
-    spec:{width:1080,height:1920,duration:21,photoName:photo.originalname,videoName:video.originalname},
-    offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:19,transferEstimate:.03,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:.60,minutes:29,estimatedCost:.32}};
+const uploads=[];
+let miss=false;
+app.post('/api/vast/sources',upload,(req,res)=>{
+  const receipt={id:'source-'+(uploads.length+1),expires:Date.now()+72*3600000,photoName:req.files.photo[0].originalname,videoName:req.files.video[0].originalname};
+  uploads.push(receipt);res.status(201).json(receipt);
+});
+app.post('/api/vast/quotes',express.json(),async(req,res)=>{
+  assert.equal(req.is('application/json'),'application/json');
+  assert.ok(Number(req.body.maxHour)>=.4);
+  const src=uploads.find(u=>u.id===req.body.sourceId);assert.ok(src);
+  if(miss)return res.status(409).json({error:'Belum ada GPU yang cocok.'});
+  const job={id:'offer-'+(quotes.length+1),pricing:'hourly',sourceId:src.id,mediaExpires:src.expires,
+    maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:90,
+    spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
+    offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:19,transferEstimate:.35,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:.40,minutes:29,estimatedCost:.55}};
   quotes.push(job);
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
@@ -104,12 +114,17 @@ try{
   await page.locator('#vastSearch:enabled').waitFor();
   assert.ok(await page.locator('#vastGenerate').isDisabled());
   assert.ok(await page.locator('#vastSelected').isHidden());
+  miss=true;await page.locator('#vastSearch').click();
+  await page.getByText('Belum ada GPU yang cocok.').waitFor();assert.equal(uploads.length,2);
+  assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
+  await page.locator('#vastHour').fill('0.45');miss=false;
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
   const details=await page.locator('#vastSpecs').innerText();
   for(const label of ['Tarif GPU + disk','AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Perkiraan biaya transfer'])
     assert.ok(details.includes(label),label);
+  assert.equal(uploads.length,2);assert.equal(quotes[1].maxHour,.45);
   assert.equal(rentals.length,0);
   // Switching to a video-only workflow and back retains both sources and the selected offer.
   await rife.click();assert.ok(await page.locator('#imageDrop').isHidden());
@@ -171,6 +186,11 @@ try{
   await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').waitFor();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
+  assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
+  assert.equal(quotes.at(-1).maxHour,.45);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
   assert.equal(await page.locator('#vastKey').inputValue(),'');
