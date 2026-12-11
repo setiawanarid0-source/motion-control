@@ -80,7 +80,7 @@
       ? (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+safeText(poster)+'">':'<span class="nora-gallery-placeholder">◇</span>')
       : (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+safeText(poster)+'">':
           '<span class="nora-gallery-placeholder nora-gallery-video-placeholder">▹</span>');
-    const type=p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard');
+    const type=t.provider==='vast'?'Vast.ai':p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard');
     return '<article class="nora-gallery-tile">'+
       '<button class="nora-gallery-open" type="button" data-gallery-open="'+safeText(id)+'" data-gallery-provider="'+p+'" aria-label="Buka '+safeText(labelOf(p,t))+'">'+
       '<div class="nora-gallery-thumb">'+image+
@@ -130,6 +130,13 @@
     visibleItems(state.modalProvider).findIndex(t=>idOf(state.modalProvider,t)===state.modalId):-1;}
   function actions(p,t){
     const all=[];
+    if(t.provider==='vast'){
+      const video=mediaOf(p,t);
+      if(video)all.push('<a class="nora-action primary" href="'+safeText(video)+'?download=1" download>Unduh MP4</a>');
+      all.push('<button type="button" class="nora-action" data-nora-action="refresh">Perbarui status dan biaya</button>');
+      if(t.canCancel)all.push('<button type="button" class="nora-action danger" data-nora-action="cancel">Hentikan sewa</button>');
+      return all.join('');
+    }
     if(t.status==='success'&&mediaOf(p,t))all.push('<a class="nora-action primary" href="'+safeText(mediaOf(p,t))+'" target="_blank" rel="noopener noreferrer" download>Unduh</a>');
     if(p==='motion'&&t.status==='success'&&t.hasFrameDiagnostics){
       const url=safeAsset(window.vantaMotionGallery?.framesUrl?.(t));
@@ -152,6 +159,10 @@
     return all.join('');
   }
   function detailMeta(p,t){
+    if(t.provider==='vast'){
+      const rows=[['Workflow',labelOf(p,t)],['Dibuat',dateString(t.startedAt)],...t.details];
+      return '<dl>'+rows.map(([key,value])=>detailLine(key,value)).join('')+'</dl>';
+    }
     const details=[
       detailLine(p==='image'?'Model':'Workflow',labelOf(p,t)),
       detailLine('Akun',t.accountName||t.account||'—'),
@@ -196,7 +207,7 @@
   function drawModal(){
     const p=state.modalProvider,t=current();if(!p||!t)return;
     const idx=getIndex(),count=visibleItems(p).length,media=mediaOf(p,t),poster=posterOf(p,t);
-    element('noraViewerContext').textContent=p==='image'?'KIE.AI · IMAGE GALLERY':'RUNNINGHUB · MOTION GALLERY';
+    element('noraViewerContext').textContent=p==='image'?'KIE.AI · IMAGE GALLERY':t.provider==='vast'?'VAST.AI · MOTION GALLERY':'RUNNINGHUB · MOTION GALLERY';
     element('noraViewerTitle').textContent=labelOf(p,t);
     element('noraViewerCounter').textContent=(idx+1)+' / '+count;
     element('noraViewerPrev').disabled=count<=1;
@@ -227,7 +238,7 @@
     const hasPrompt=p==='image'&&!!t.prompt;
     element('noraViewerPromptBlock').hidden=!hasPrompt;
     element('noraViewerPrompt').textContent=hasPrompt?t.prompt:'';
-    const error=t.error||t.diagnosis||t.statusDetail||'';
+    const error=t.error||t.diagnosis||(t.provider==='vast'?'':t.statusDetail)||'';
     element('noraViewerError').hidden=!error;
     element('noraViewerError').textContent=error;
   }
@@ -252,7 +263,15 @@
     if(kind==='edit'){close();adapter?.reuse?.(item);return;}
     if(kind==='references'){close();adapter?.showReferences?.(item);return;}
     if(kind==='retry'){close();adapter?.retry?.(item);return;}
-    if(kind==='refresh'){button.disabled=true;try{await adapter?.refresh?.(item);}finally{button.disabled=false;}return;}
+    if(kind==='refresh' || (kind==='cancel' && item.provider==='vast')){
+      button.disabled=true;
+      try{
+        if(kind==='cancel')await window.vantaVast.cancel(item.taskId);
+        else await adapter?.refresh?.(item);
+      }catch(error){alert(error.message);}
+      finally{button.disabled=false;}
+      return;
+    }
     if(kind==='recover'){
       button.disabled=true;
       try{await adapter?.recover?.(item);drawModal();}

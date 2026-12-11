@@ -18,7 +18,7 @@ function makeElement(dataset={}){
   const active=new Set();
   const callbacks=new Map();
   return {
-    dataset,disabled:false,value:'',files:[],style:{},classList:{
+    dataset,disabled:false,value:'',files:[],style:{},setAttribute(){},classList:{
       contains:key=>active.has(key),
       add:key=>active.add(key),
       remove:key=>active.delete(key),
@@ -35,7 +35,7 @@ function makeElement(dataset={}){
 }
 const nav=['create','image-create','history','image-history','accounts','kie-accounts']
   .map(view=>makeElement({view}));
-const workflow=['rife60','motionflyHD','current','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3']
+const workflow=['vastAkatzE3','rife60','motionflyHD','current','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3']
   .map(id=>makeElement({workflow:id}));
 const modes=['standard','plus'].map(mode=>makeElement({mode}));
 for(const key of ['create','image-create','history','image-history','accounts','kie-accounts']){
@@ -45,7 +45,7 @@ for(const key of workflow.map(x=>x.dataset.workflow)){
   assert.ok(html.includes('data-workflow="'+key+'"'),'Workflow option must exist: '+key);
 }
 for(const key of ['r15','koh1AntiObject','r4Lab'])assert.ok(!html.includes('data-workflow="'+key+'"'),'Retired R4 card must be removed');
-const nodeKeys=['#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
+const nodeKeys=['#runningHubControls','#runningHubResult','#vastControls','#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
   '#imageDrop','#referenceImage','#videoDrop',
   '#videoReference','#generateBtn','#refreshAccounts','#accountSelect','#motionGalleryRefresh',
   '#rhWebSessionPanel','#akatzRecipeSelect','#akatzRecipeStatus',
@@ -59,7 +59,7 @@ const documentQueries={
   '.nav-item':nav,'.workflow-card':workflow,'.mode-card':modes
 };
 const context={
-  state,
+  state,URLSearchParams,location:{search:''},
   $:selector=>{
     assert.ok(nodes.has(selector),'Unexpected document.querySelector: '+selector);
     return nodes.get(selector);
@@ -107,7 +107,13 @@ assert.ok(requested.includes('image-history'),'Image history navigation is bound
 nodes.get('#menuBtn').onclick();
 assert.equal(nodes.get('#sidebar').classList.contains('open'),true);
 
+workflow.find(x=>x.dataset.workflow==='vastAkatzE3').onclick();
+assert.equal(nodes.get('#vastControls').hidden,false);
+assert.equal(nodes.get('#runningHubControls').hidden,true);
+assert.equal(nodes.get('#imageDrop').classList.contains('hidden'),false);
 workflow.find(x=>x.dataset.workflow==='rife60').onclick();
+assert.equal(nodes.get('#vastControls').hidden,true);
+assert.equal(nodes.get('#runningHubControls').hidden,false);
 assert.equal(nodes.get('#imageDrop').classList.contains('hidden'),true,'RIFE must hide unused image input');
 assert.equal(nodes.get('#rifeNotice').classList.contains('hidden'),false);
 workflow.find(x=>x.dataset.workflow==='minimaxH3').onclick();

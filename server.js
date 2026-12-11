@@ -805,6 +805,7 @@ installH3ContextInspection({app,rootDir:DATA_DIR,mode:'motion',getTask:id=>taskR
 app.use('/api/agent', createAgentBridge({ isOwner: ownerAuth.isOwner }));
 // Independent provider: never shares RunningHub credits, task history, or account vault.
 app.use('/api/kie',createKieStudio({encrypt,decrypt,dir:DATA_DIR}));
+app.get('/vast-akatz.html', (_req, res) => res.redirect('/?workflow=vastAkatzE3'));
 app.use(express.static(path.join(__dirname, 'public'), {
   maxAge: 0,
   etag: false,

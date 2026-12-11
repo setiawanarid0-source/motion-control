@@ -23,19 +23,20 @@ const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
 const queue=fs.readFileSync(new URL('../generation-queue.js',import.meta.url),'utf8');
 // Execute the real UI click handlers. Switching any workflow must preserve the
 // chosen machine; both buttons remain usable, including all three H3 entries.
-const element=dataset=>({dataset,disabled:false,style:{},textContent:'',
+const element=dataset=>({dataset,disabled:false,style:{},textContent:'',setAttribute(){},
   classList:{add(){},remove(){},toggle(){}},querySelector(){return {textContent:''};},addEventListener(){}});
 const workflowCards=[...html.matchAll(/data-workflow="([^"]+)"/g)].map(match=>element({workflow:match[1]}));
 const modeCards=['standard','plus'].map(mode=>element({mode}));
-const ui={state:{mode:'standard'},
+const ui={state:{mode:'standard'},window:{},
   $$:selector=>selector==='.workflow-card'?workflowCards:modeCards,$:()=>element({}),
   readAkatzMode(){},updateEstimates(){},updateGenerate(){},restoreRecentRifeFailure(){}};
 vm.createContext(ui);
 vm.runInContext(app.slice(app.indexOf("$$('.workflow-card').forEach(b=>b.onclick="),app.indexOf("initDropzone($('#imageDrop')")),ui);
-assert.equal(workflowCards.length,6);
+const runningHubCards=workflowCards.filter(card=>card.dataset.workflow!=='vastAkatzE3');
+assert.equal(runningHubCards.length,6);
 for(const selected of modeCards){
   selected.onclick();
-  for(const card of workflowCards){
+  for(const card of runningHubCards){
     card.onclick();
     assert.equal(ui.state.mode,selected.dataset.mode,card.dataset.workflow+' preserves '+selected.dataset.mode);
     assert.ok(modeCards.every(button=>!button.disabled),card.dataset.workflow+' enables both machines');

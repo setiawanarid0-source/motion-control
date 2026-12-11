@@ -257,6 +257,9 @@ try{
   }
   assert.ok(h3Info.name.includes('Motion Control'));
   assert.ok(!workflows.workflows.some(w=>w.id==='minimaxH3Review'));
+  const legacyVast=await fetch(url+'/vast-akatz.html',{headers,redirect:'manual'});
+  assert.equal(legacyVast.status,302);
+  assert.equal(legacyVast.headers.get('location'),'/?workflow=vastAkatzE3');
   const retiredPage=await fetch(url+'/h3-review.html',{headers});
   const retiredHtml=await retiredPage.text();
   assert.equal(retiredPage.status,200,'Removed page falls back to the main application');
