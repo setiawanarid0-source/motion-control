@@ -36,7 +36,7 @@
   function controls() {
     const {photo,video}=sources();
     el('Search').disabled=!selected || !ready || busy || !photo || !video;
-    el('Generate').disabled=!selected || !ready || busy || !quote || quote.expires<=Date.now();
+    el('Generate').disabled=!selected || !ready || busy || !withinBudget(quote) || quote.expires<=Date.now();
     for(const id of ['Hour','Minutes'])el(id).disabled=busy;
   }
   function pairs(list,rows) {
@@ -45,8 +45,12 @@
   }
   function offerRows(o) {
     return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+' GB VRAM · '+number(o.ram)+' GB RAM · '+number(o.cores)+' vCPU'],
-      ['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
+      ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ['Transfer masuk / keluar',usd(o.ingress)+' / '+usd(o.egress)+' per GB'],...(o.dlperf?[['Skor DLPerf',number(o.dlperf)]]:[])];
+  }
+  function withinBudget(job) {
+    return job?.offer.cpuArch==='amd64' && job.offer.estimatedCost>0 && job.offer.estimatedCost<0.40 &&
+      job.offer.minutes>0 && job.offer.minutes<=job.maxMinutes;
   }
   function showQuote(job) {
     quote=job;el('Selected').hidden=!job;
@@ -55,10 +59,11 @@
       const o=job.offer;el('GpuName').textContent=o.name;
       pairs(el('Specs'),[...offerRows(o),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
-        ['Estimasi waktu','± '+o.minutes+' menit termasuk penyiapan'],['Estimasi total',usd(o.estimatedCost)+' termasuk perkiraan transfer'],
+        ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit'],
+          ['Perkiraan biaya transfer',usd(o.transferEstimate)]]:[]),['Estimasi waktu','± '+o.minutes+' menit termasuk penyiapan'],['Estimasi total',usd(o.estimatedCost)+' termasuk perkiraan transfer'],
         ['Batas sewa',job.maxMinutes+' menit']]);
       el('QuoteAge').textContent='Penawaran #'+o.id+' berlaku hingga '+when(job.expires)+'.'+
-        (o.minutes>job.maxMinutes?' Estimasi waktu melebihi batas sewa Anda.':'');
+        (!withinBudget(job)?' Cari GPU lagi untuk memperbarui penawaran.':o.estimatedCost>0.36?' Estimasi di atas target US$0,36.':'');
     }else{sessionStorage.removeItem(quoteKey);}
     controls();
   }
@@ -119,7 +124,7 @@
     finally{busy=false;controls();}
   };
   el('Generate').onclick=async()=>{
-    if(!selected || !ready || !quote || busy || quote.expires<=Date.now())return;
+    if(!selected || !ready || !withinBudget(quote) || busy || quote.expires<=Date.now())return;
     const id=quote.id;busy=true;controls();message('Feedback','Memeriksa kembali GPU dan tarif…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST');
@@ -137,6 +142,7 @@
   function jobRows(job) {
     return [['GPU',job.offer.name],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
+      ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',number(ms/60000)+' menit']),
       ['Perkiraan sewa terpakai',usd(job.estimatedRental)+' sebelum transfer'],
       ['Tagihan tercatat Vast.ai',job.charges!=null?usd(job.charges)+' · '+when(job.chargesAt):'Menunggu laporan Vast.ai'],
       ['Pelepasan GPU',job.releasedAt && job.instance?when(job.releasedAt):job.releasedAt?'Pemesanan ditolak':'Belum dikonfirmasi']];

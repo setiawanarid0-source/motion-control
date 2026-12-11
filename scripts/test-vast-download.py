@@ -1,0 +1,82 @@
+"""Exercise the production downloader without network or third-party dependencies."""
+import hashlib
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+# Only the HTTP transport is replaced. Hashing, disk I/O and range validation are real.
+http = Mock()
+http.RequestException = ConnectionError
+sys.modules['requests'] = http
+from vast import worker
+
+
+class Reply:
+    def __init__(self, status, chunks, content_range=''):
+        self.status_code = status
+        self.headers = {'Content-Range': content_range}
+        self.chunks = chunks
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_content(self, size):
+        for value in self.chunks:
+            if isinstance(value, Exception):
+                raise value
+            yield value
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dest = Path(tmp.name) / 'weights.bin'
+        self.digest = hashlib.sha256(b'abcdef').hexdigest()
+        self.url = 'https://huggingface.co/org/repo/resolve/' + 'a' * 40 + '/weights.bin'
+        self.enter_patch(patch.dict(os.environ, {'HF_HUB_CACHE': str(Path(tmp.name) / 'hub')}))
+        self.enter_patch(patch.object(worker.time, 'sleep'))
+        http.get.reset_mock()
+
+    def enter_patch(self, patcher):
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_resume(self):
+        http.get.side_effect = [Reply(200, [b'abc', ConnectionError()]), Reply(206, [b'def'], 'bytes 3-5/6')]
+        worker.download(self.url, self.dest, self.digest)
+        self.assertEqual('bytes=3-', http.get.call_args.kwargs['headers']['Range'])
+        self.assertEqual(self.dest.read_bytes(), b'abcdef')
+
+    def test_restart_when_server_ignores_range(self):
+        http.get.side_effect = [Reply(200, [b'abc', ConnectionError()]), Reply(200, [b'abcdef'])]
+        worker.download(self.url, self.dest, self.digest)
+        self.assertEqual(self.dest.read_bytes(), b'abcdef')
+
+    def test_corrupt_data_is_never_published(self):
+        http.get.side_effect = [Reply(200, [b'incorrect']) for _ in range(3)]
+        with self.assertRaises(ValueError):
+            worker.download(self.url, self.dest, self.digest)
+        self.assertFalse(self.dest.exists())
+
+    def test_verified_cached_weight_requires_no_download(self):
+        cached = worker.cached_weight(self.url)
+        cached.parent.mkdir(parents=True)
+        cached.write_bytes(b'abcdef')
+        worker.download(self.url, self.dest, self.digest)
+        http.get.assert_not_called()
+        self.assertEqual(self.dest.read_bytes(), b'abcdef')
+
+
+if __name__ == '__main__':
+    unittest.main()

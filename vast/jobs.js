@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { fitsBudget } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -8,6 +9,7 @@ export const bad = (message, status = 400) => Object.assign(Error(message), {sta
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
+const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 export function createVastJobs({dir, provider, origin, resultExists=async()=>false, clock=Date.now}) {
@@ -23,6 +25,14 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     }
   }
   function save(j, patch={}) {
+    if (patch.state && patch.state!==j.state) {
+      const now=clock();
+      if (j.phaseStarted!=null && timedPhases.has(j.state)) {
+        j.phaseMs ??= {};
+        j.phaseMs[j.state]=(j.phaseMs[j.state] || 0)+Math.max(0,now-j.phaseStarted);
+      }
+      j.phaseStarted=timedPhases.has(patch.state)?now:null;
+    }
     Object.assign(j,patch);
     const root = path.join(dir,j.id);
     fs.mkdirSync(root,{recursive:true,mode:0o700});
@@ -53,8 +63,12 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (!origin) throw bad('Alamat pengiriman Vanta belum tersedia.',503);
     busy.add(j.id);
     try {
-      const [offer] = await provider.search(j.spec,j.maxHour,j.offer.id);
-      if (!offer || offer.id !== j.offer.id || offer.machineId !== j.offer.machineId ||
+      if (!fitsBudget(j.offer,j.maxMinutes)) {
+        save(j,{state:'expired'});
+        throw bad('Cari GPU lagi untuk memeriksa kompatibilitas dan anggaran penawaran ini.',409);
+      }
+      const [offer] = await provider.search(j.spec,j.maxHour,j.offer.id,j.maxMinutes);
+      if (!fitsBudget(offer,j.maxMinutes) || offer.estimatedCost > j.offer.estimatedCost || offer.id !== j.offer.id || offer.machineId !== j.offer.machineId ||
           offer.hour > j.offer.hour || offer.ingress > j.offer.ingress || offer.egress > j.offer.egress || j.expires <= clock()) {
         save(j,{state:'expired'});
         throw bad('Penawaran atau harga berubah. Cari GPU lagi sebelum menyewa.',409);
@@ -86,7 +100,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
   function publicJob(j) {
     const end = j.releasedAt || clock();
     const billedMs = j.started && !j.definitelyRejected && j.state!=='unconfirmed' ? Math.max(0,end-j.started) : 0;
-    return {id:j.id,state:j.state,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
+    const phaseMs={...j.phaseMs};
+    if (j.phaseStarted!=null && timedPhases.has(j.state))
+      phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
+    return {id:j.id,state:j.state,phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};

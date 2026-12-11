@@ -23,7 +23,7 @@ app.post('/api/vast/quotes',upload,async(req,res)=>{
   const [photo]=req.files.photo,[video]=req.files.video;
   const job={id:'offer-'+(quotes.length+1),state:'quoted',expires:Date.now()+300000,maxMinutes:90,
     spec:{width:1080,height:1920,duration:21,photoName:photo.originalname,videoName:video.originalname},
-    offer:{id:42,name:'GPU uji',vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:1.2,minutes:29,estimatedCost:.71}};
+    offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:19,transferEstimate:.03,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:.60,minutes:29,estimatedCost:.32}};
   quotes.push(job);
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
@@ -87,7 +87,9 @@ try{
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
-  assert.match(await page.locator('#vastSpecs').innerText(),/Tarif GPU \+ disk/);
+  const details=await page.locator('#vastSpecs').innerText();
+  for(const label of ['Tarif GPU + disk','AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Perkiraan biaya transfer'])
+    assert.ok(details.includes(label),label);
   assert.equal(rentals.length,0);
   // Switching to a video-only workflow and back retains both sources and the selected offer.
   await rife.click();assert.ok(await page.locator('#imageDrop').isHidden());
