@@ -10,6 +10,9 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
+const DECISION_LEAD = 5 * 60000;
+const EXTENSION = 10 * 60000;
+const roundUp = dollars => Math.ceil(dollars * 10000) / 10000;
 const digest = value => createHash('sha256').update(value).digest('hex');
 
 export function createVastJobs({dir, provider, origin, resultExists=async()=>false, clock=Date.now}) {
@@ -31,6 +34,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         j.phaseMs ??= {};
         j.phaseMs[j.state]=(j.phaseMs[j.state] || 0)+Math.max(0,now-j.phaseStarted);
       }
+      j.progress=null;
       j.phaseStarted=timedPhases.has(patch.state)?now:null;
     }
     Object.assign(j,patch);
@@ -105,16 +109,45 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     }
     return j;
   }
-  function event(j, stage, detail) {
+  function event(j, stage, detail, report) {
     if (!phases.has(stage)) throw bad('Tahap worker tidak valid.');
     if (j.state === 'returning' || j.state === 'releasing' || j.verified) return;
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
     if (stage === 'failed') save(j,{state:'releasing',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
-    else save(j,{state:stage,lastWorker:clock()});
+    else {
+      const step=report?.value, total=report?.max;
+      const valid=['render','rife'].includes(stage) && Number.isSafeInteger(step) && Number.isSafeInteger(total) &&
+        total>0 && total<=10000000 && step>=0 && step<=total;
+      let progress=j.state===stage ? j.progress : null;
+      if(valid) progress={value:step,max:total,at:clock()};
+      else if(report?.reset) progress=null;
+      if(stage==='render' && Number.isSafeInteger(report?.segment) && Number.isSafeInteger(report?.segments) &&
+          report.segment>0 && report.segment<=report.segments && report.segments<=10000)
+        progress={...progress,segment:report.segment,segments:report.segments,at:clock()};
+      save(j,{state:stage,lastWorker:clock(),progress});
+    }
   }
   function cancel(j) {
     if (!j?.started || terminal.has(j.state) || j.verified) return;
     save(j,{state:'releasing',error:'Render dihentikan oleh pemilik.'});
+  }
+  function decisionOffer(j) {
+    if (!j?.instance || j.releasedAt || j.verified || ![...timedPhases,'returning'].includes(j.state)) return null;
+    const left=j.deadline-clock();
+    if (left<=0 || left>DECISION_LEAD) return null;
+    const additional=EXTENSION/3600000*j.offer.hour;
+    const newDeadline=j.deadline+EXTENSION;
+    return {deadline:j.deadline,newDeadline,minutes:EXTENSION/60000,extraRental:roundUp(additional),
+      projectedTotal:roundUp((newDeadline-j.started)/3600000*j.offer.hour+j.offer.transferEstimate)};
+  }
+  function decide(j, action, deadline) {
+    if (!['extend','stop'].includes(action) || !Number.isSafeInteger(deadline)) throw bad('Pilihan perpanjangan tidak valid.');
+    if (j.lastDecision?.deadline===deadline && j.lastDecision.action===action) return j;
+    const offer=decisionOffer(j);
+    if (!offer || offer.deadline!==deadline) throw bad('Status render berubah. Periksa status terbaru.',409);
+    if (action==='stop') cancel(j);
+    return save(j,{lastDecision:{deadline,action,at:clock()},
+      ...(action==='extend'?{deadline:offer.newDeadline,budgetDeadline:false,extensions:(j.extensions || 0)+1}:{})});
   }
   function publicJob(j) {
     const end = j.releasedAt || clock();
@@ -122,7 +155,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const phaseMs={...j.phaseMs};
     if (j.phaseStarted!=null && timedPhases.has(j.state))
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
-    return {id:j.id,state:j.state,quoteVersion:j.quoteVersion || 1,notice:j.notice,
+    return {id:j.id,state:j.state,progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes),phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
@@ -183,6 +216,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
     }));
   }
-  return {createQuote,get,graph,authorize,generate,event,cancel,save,publicJob,reconcile,tick,
+  return {createQuote,get,graph,authorize,generate,event,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

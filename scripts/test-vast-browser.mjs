@@ -39,6 +39,13 @@ app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
   const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
   jobs.push(j);res.json(j);
 });
+const decisions=[];
+app.post('/api/vast/jobs/:id/decision',express.json(),(req,res)=>{
+  const job=jobs.find(j=>j.id===req.params.id);
+  assert.equal(req.body.deadline,job.decision.deadline);
+  decisions.push(req.body.action);job.decision=null;job.extensions=1;job.deadline+=600000;
+  res.json(job);
+});
 app.use('/api',(_req,res)=>res.json({accounts:[],models:[],tasks:[],restoredIds:[]}));
 app.use(express.static('public'));
 const server=app.listen(0,'127.0.0.1');
@@ -115,6 +122,16 @@ try{
   await page.locator('#vastTask:not([hidden])').waitFor();assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();
   assert.match(await page.locator('#vastJob dl').innerText(),/Instance\s+#123/);
+  const deadline=Date.now()+240000;
+  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8},
+    decision:{deadline,minutes:10,extraRental:.1,projectedTotal:.455}});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  const notice=page.locator('#vastDecisions');
+  assert.match(await notice.innerText(),/segmen 3\/4.*langkah 5\/8/);
+  assert.match(await notice.innerText(),/0,455/);
+  await notice.getByRole('button',{name:'Lanjutkan +10 menit',exact:true}).click();
+  await page.locator('#vastDecisions[hidden]').waitFor({state:'attached'});
+  assert.deepEqual(decisions,['extend']);assert.equal(rentals.length,1);
   const result='/api/vast/jobs/offer-2/video';
   Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),charges:.62,chargesAt:Date.now(),
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});

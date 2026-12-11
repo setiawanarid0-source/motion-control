@@ -38,9 +38,9 @@ def run(args, **kwargs):
     return subprocess.run([str(v) for v in args], check=True, **kwargs)
 
 
-def event(stage, detail='', strict=False):
+def event(stage, detail='', strict=False, progress=None):
     try:
-        r = requests.post(REMOTE + '/event', json={'stage': stage, 'detail': detail[:380]}, headers=HEADERS, timeout=18)
+        r = requests.post(REMOTE + '/event', json={'stage': stage, 'detail': detail[:380], 'progress': progress}, headers=HEADERS, timeout=3 if progress else 18)
         r.raise_for_status()
     except requests.RequestException:
         if strict:
@@ -207,6 +207,10 @@ def local(path):
 def await_output(prompt_id, graph, client, proc, ws):
     import websocket
     last_phase = None
+    last_progress = 0.0
+    active_node = None
+    samplers = sorted((node for node, config in graph.items() if config['class_type'] == 'SamplerCustomAdvanced'), key=int)
+    segments = {node: {'segment': index, 'segments': len(samplers)} for index, node in enumerate(samplers, 1)}
     next_history = 0.0
     while proc.poll() is None:
         try:
@@ -218,14 +222,21 @@ def await_output(prompt_id, graph, client, proc, ws):
                 data = packet.get('data', {})
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'executing':
                     node = str(data.get('node'))
+                    active_node = node
                     kind = graph.get(node, {}).get('class_type')
                     if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'SamplerCustomAdvanced']:
                         phase = {'RIFEInterpolation': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
-                        if phase != last_phase:
-                            event(phase)
+                        if phase != last_phase or phase == 'render':
+                            event(phase, progress={'reset': True, **segments.get(node, {})})
                             last_phase = phase
                     if data.get('node') is not None:
                         continue
+                if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
+                    node = str(data.get('node') or active_node)
+                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife'}.get(graph.get(node, {}).get('class_type'))
+                    if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
+                        event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
+                        last_progress = time.monotonic()
         except websocket.WebSocketTimeoutException:
             pass
         except (OSError, websocket.WebSocketException):

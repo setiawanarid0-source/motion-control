@@ -149,6 +149,83 @@
     }finally{busy=false;controls();}
   };
 
+  const progressText=j=>phase[j.state]+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+
+    (j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
+  const cards=new Map();
+  function showDecisions() {
+    const host=el('Decisions');
+    const active=jobs.filter(j=>j.decision && j.decision.deadline>Date.now());
+    for(const [id,card] of cards){
+      if(!active.some(j=>j.id===id)){card.remove();cards.delete(id);}
+    }
+    host.hidden=!active.length;
+    for(const job of active){
+      const d=job.decision;
+      let card=cards.get(job.id);
+      if(!card){
+        card=elem('section');card.setAttribute('role','region');card.setAttribute('aria-label','Keputusan render');
+        const title=elem('h3','Lanjutkan render?'), info=elem('p'), costs=elem('p'), expiry=elem('p'), actions=elem('div');
+        const extend=elem('button'),stop=elem('button','Berhenti sekarang'),feedback=elem('p');
+        feedback.setAttribute('role','status');extend.className='primary-btn';stop.className='ghost-btn';
+        for(const [button,action] of [[extend,'extend'],[stop,'stop']]){
+          button.type='button';
+          button.onclick=async()=>{
+            extend.disabled=stop.disabled=true;
+            try{
+              const updated=await api('jobs/'+encodeURIComponent(job.id)+'/decision','POST',{action,deadline:Number(card.dataset.deadline)});
+              acceptJob(updated);
+              message('Feedback',action==='extend'?'Sewa diperpanjang hingga '+when(updated.deadline)+'.':'Pelepasan GPU diminta.');
+            }catch(error){feedback.textContent=error.message;await refresh().catch(()=>{});}
+            finally{extend.disabled=stop.disabled=false;}
+          };
+        }
+        actions.append(extend,stop);card.append(title,info,costs,expiry,actions,feedback);
+        cards.set(job.id,card);host.append(card);
+      }
+      card.dataset.deadline=String(d.deadline);
+      const [,info,costs,expiry,actions]=card.children;
+      info.textContent=job.spec.videoName+' · '+progressText(job);
+      costs.textContent='Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total termasuk transfer jika dipakai penuh '+usd(d.projectedTotal)+'.'+
+        (d.projectedTotal>0.4?' Total ini melewati target US$0,40.':'');
+      expiry.textContent='Tanpa pilihan, GPU dilepas pukul '+when(d.deadline)+'.';
+      actions.firstChild.textContent='Lanjutkan +'+d.minutes+' menit';
+    }
+  }
+
+  const pushSupported='serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const notifyButton=el('Notify');
+  async function pushState() {
+    if(!pushSupported){
+      notifyButton.hidden=true;message('NotifyState','Peringatan biaya tersedia saat Vanta terbuka.');return;
+    }
+    const registration=await navigator.serviceWorker.getRegistration('/');
+    const existing=await registration?.pushManager.getSubscription();
+    if(existing) await api('notifications/device','POST',existing.toJSON());
+    notifyButton.textContent=existing?'Nonaktifkan notifikasi perangkat':'Aktifkan notifikasi perangkat';
+    message('NotifyState',existing?'Notifikasi batas sewa aktif di perangkat ini.':'Vanta menampilkan pilihan biaya lima menit sebelum batas sewa. Aktifkan notifikasi untuk menerimanya saat tab ditutup.');
+  }
+  notifyButton.onclick=async()=>{
+    notifyButton.disabled=true;
+    try{
+      const permission=await Notification.requestPermission();
+      if(permission!=='granted'){message('NotifyState','Izin notifikasi belum diberikan. Peringatan tetap muncul di Vanta.');return;}
+      await navigator.serviceWorker.register('/vast-notifications-sw.js');
+      const reg=await navigator.serviceWorker.ready;
+      const sub=await reg.pushManager.getSubscription();
+      if(sub){
+        await api('notifications/device','DELETE',{endpoint:sub.endpoint});await sub.unsubscribe();
+      }else{
+        const {key}=await api('notifications/key');
+        const bytes=Uint8Array.from(atob(key.replace(/-/g,'+').replace(/_/g,'/')),v=>v.charCodeAt(0));
+        await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:bytes});
+      }
+      await pushState();
+    }catch(error){message('NotifyState','Notifikasi perangkat belum terkonfirmasi. '+error.message,true);}
+    finally{notifyButton.disabled=false;}
+  };
+  if(pushSupported)navigator.serviceWorker.addEventListener('message',event=>{
+    if(event.data?.type==='vast-decision')refresh().catch(report);
+  });
   function jobRows(job) {
     return [['GPU',job.offer.name],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+' termasuk transfer'],
@@ -167,15 +244,18 @@
     await refresh();
   }
   function displayLatest() {
-    const job=jobs[0];el('Task').hidden=!selected || !job;
+    const focus=new URLSearchParams(location.search).get('decision');
+    const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.instance,job.releasedAt,job.chargesAt,job.output?.url,job.error,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.instance,job.releasedAt,job.chargesAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;
     host.replaceChildren(elem('h3',phase[job.state] || job.state),elem('p',job.offer.name+' · '+number(job.spec.duration)+' detik · '+when(job.started)));
     if(!job.releasedAt && !job.output && job.billedMs>job.offer.minutes*60000 && canCancel(job))
       host.append(elem('p','Proses melewati estimasi awal. Batas pelepasan GPU '+when(job.deadline)+'.'));
+    if(job.progress)host.append(elem('p',progressText(job)));
+    if(job.extensions)host.append(elem('p','Perpanjangan disetujui hingga '+when(job.deadline)+'.'));
     if(job.error)host.append(elem('p',job.error));
     const details=elem('details');details.open=Boolean(open);details.append(elem('summary','Komputasi dan biaya'));
     const dl=elem('dl');pairs(dl,jobRows(job));details.append(dl);host.append(details);
@@ -193,7 +273,7 @@
   }
   function publish(list) {
     jobs=list.filter(j=>j.started).sort((a,b)=>b.started-a.started);
-    displayLatest();window.vantaMotionGallery?.redraw();
+    showDecisions();displayLatest();window.vantaMotionGallery?.redraw();
   }
   function acceptJob(job) {
     jobVersion++;publish([job,...jobs.filter(j=>j.id!==job.id)]);
@@ -221,7 +301,7 @@
     selected=value;inputVersion++;
     controls();displayLatest();
     if(selected){
-      Promise.all([status(),refresh()]).catch(error=>message('Feedback',error.message,true));
+      Promise.all([status(),refresh(),pushState().catch(()=>message('NotifyState','Status notifikasi perangkat belum tersedia.'))]).catch(error=>message('Feedback',error.message,true));
     }else if(busy){message('Feedback','');}
   }
   function historyItems(){

@@ -29,3 +29,17 @@
 @media (max-width: 450px) {
   .vast-task { padding: 14px; }
 }
+
+#vastDecisions {
+  position: fixed; inset: auto 14px 14px auto; z-index: 1200; width: min(410px,calc(100% - 28px));
+  max-height: 75dvh; overflow-y: auto; color: var(--studio-text); background: #141b23;
+  border: 1px solid var(--studio-focus); border-radius: 14px; box-shadow: 0 5px 35px #0009;
+}
+#vastDecisions[hidden] { display: none; }
+#vastDecisions section { padding: 16px; }
+#vastDecisions h3, #vastDecisions p { margin: 0 0 8px; }
+#vastDecisions p { font-size: 14px; }
+#vastDecisions p:empty { display: none; }
+#vastDecisions section > div { display: flex; flex-wrap: wrap; gap: 8px; }
+#vastDecisions button { min-height: 44px; padding: 8px 12px; border-radius: 8px; }
+#vastDecisions .primary-btn { background: var(--studio-focus,#bbff52); color: #101410; }
