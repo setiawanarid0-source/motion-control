@@ -1,0 +1,95 @@
+import { randomInt } from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
+import { prepareTurbo8Input } from '../h3-akatz-turbo8-adaptive.js';
+import { TURBO8_ASSET, TURBO8_CALIBRATED_REVISION, turbo8GraphForInputs } from '../h3-akatz-turbo8.js';
+import { AKATZ_ASSET } from '../h3-akatz-v3-motion.js';
+import { withIntegratedRife60, INTEGRATED_RIFE_ID } from '../integrated-rife.js';
+
+const run = promisify(execFile);
+const faceScript = fileURLToPath(new URL('../scripts/akatz-expression-cues.py', import.meta.url));
+const base = 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/692fad86c2884d799044955bfdcd9a5bdccd98a9/';
+const coreModels = [
+  'diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors',
+  'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
+  'vae/minimax_h3_video_vae_fp16.safetensors',
+  'vae/minimax_h3_audio_vae_fp32.safetensors'
+];
+const hashes = [
+  '9255f52b6677845ad238f20dfaafa94727053694127ab7f255c048f0f9365779',
+  '35a88d51044231fe332301d7a62aa81e3f2cba62febeb446e2c1e3e0ef76f2c6',
+  '7c1f131492e7eddacaac9069a61b81bdd39de5cc96561e677c5eab1cdce5e522',
+  '8e505d95dd1561d47abd43d4238fd40d9bb1ae9e147ed0a4cba778d76ae4db48'
+];
+const adapters = [TURBO8_ASSET, AKATZ_ASSET].map(a => ({
+  url: a.url, path: 'loras/' + a.url.split('/').at(-1), sha256: a.sha256, bytes: a.size
+}));
+export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters];
+export const revision = TURBO8_CALIBRATED_REVISION + '+vast-rife60.1';
+
+export function nativeGraph(source) {
+  const graph = withIntegratedRife60(turbo8GraphForInputs({
+    source: {...source, akatzRecipe: 'turbo8-calibrated'}, imageName: 'photo.png', videoName: 'guide.mp4',
+    localModels: true, characterLoraFile: adapters[1].path.slice(6), turboLoraFile: adapters[0].path.slice(6)
+  }));
+  const handoffId = 'vast_rife_memory';
+  graph[handoffId] = {class_type: 'VantaReleaseH3Models', inputs: {images: graph[INTEGRATED_RIFE_ID].inputs.images}};
+  graph[INTEGRATED_RIFE_ID].inputs.images = [handoffId, 0];
+  const result = {};
+  function visit(id) {
+    if (result[id]) return;
+    const node = graph[id];
+    result[id] = node;
+    // E v3 carries five pinned frames via conditioning. The newer native node also offers a masked-latent mode.
+    if (node.class_type === 'MiniMaxH3MotionContext')
+      Object.assign(node.inputs, {hold: 'pinned', geiru_drop: false, sound_release: 12});
+    if (node.class_type === 'VHS_VideoCombine') {
+      node.inputs.filename_prefix = 'Vanta-E3-60';
+      node.inputs.save_metadata = false;
+      delete node.inputs.no_preview;
+    }
+    if (node.class_type === 'VHS_LoadVideo') delete node.inputs.force_size;
+    for (const [name, link] of Object.entries(node.inputs)) {
+      if (!Array.isArray(link)) continue;
+      const from = graph[link[0]];
+      if (from?.class_type === 'MathExpression|pysssss' && /^\d+$/.test(from.inputs.expression)) {
+        node.inputs[name] = Number(from.inputs.expression);
+      } else visit(link[0]);
+    }
+  }
+  visit('490');
+  return result;
+}
+
+export async function prepareMedia(video, image) {
+  const source = await prepareTurbo8Input(video, 'standard', image);
+  try {
+    let expressionCues = [];
+    try {
+      const result = await run(process.env.VANTA_FACE_PYTHON || '/opt/vanta-face/bin/python',
+        [faceScript, source.file.path], {timeout: Math.min(120000, Math.max(8000, source.duration * 500)),
+          maxBuffer: 1048576, env: {...process.env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1'}});
+      expressionCues = result.stdout.trim().split(/\s+/).filter(v => /^(?:[0-9]|1[0-2])$/.test(v)).map(Number);
+    } catch { /* The full-rate video always supplies the expression reference. */ }
+    const spec = {frames: source.totalFrames, width: source.outputWidth, height: source.outputHeight,
+      duration: source.totalFrames / 24, hasAudio: source.hasAudio, fps: 60,
+      outputFrames: Math.floor(source.totalFrames / 24 * 60), cues: expressionCues.length};
+    return {spec, graph: nativeGraph({...source, expressionCues, seed: randomInt(2 ** 32)}),
+      photo: source.referenceFile.path, video: source.file.path, release: source.release};
+  } catch (err) { await source.release(); throw err; }
+}
+
+export async function verifyOutput(file, spec) {
+  const {stdout} = await run('ffprobe', ['-v','error','-protocol_whitelist','file','-f','mov','-count_packets','-show_streams','-show_format','-of','json',file],
+    {timeout: 60000, maxBuffer: 262144});
+  const info = JSON.parse(stdout);
+  const v = info.streams.find(s => s.codec_type === 'video');
+  const audio = info.streams.some(s => s.codec_type === 'audio');
+  if (!info.format?.format_name?.split(',').includes('mp4') || v?.codec_name !== 'h264' ||
+      v.avg_frame_rate !== '60/1' || v.r_frame_rate !== '60/1' ||
+      v.width !== spec.width || v.height !== spec.height || Number(v.nb_frames) !== spec.outputFrames || Number(v.nb_read_packets) !== spec.outputFrames ||
+      !Number.isFinite(Number(v.duration)) || Math.abs(Number(v.duration) - spec.duration) > .025 ||
+      audio !== spec.hasAudio) throw Error('MP4 gagal pemeriksaan FPS, frame, durasi, ukuran, atau audio.');
+  return {frames: Number(v.nb_frames), width: v.width, height: v.height, fps: 60, duration: Number(v.duration), audio};
+}

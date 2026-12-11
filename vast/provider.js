@@ -1,0 +1,105 @@
+const BASE = 'https://console.vast.ai/api/';
+export const DISK_GB = 100;
+const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
+const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on an empty host.
+const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
+
+export function needs(spec) {
+  // Full RGB batches for E v3, the RIFE outputs and the contiguous final stack reside in host RAM.
+  const pixelBytes = spec.width * spec.height * 12;
+  return {ramMB: Math.ceil(32000 + pixelBytes * (spec.frames * 2 + spec.outputFrames * 2.2) / 1e6),
+    vramMB: 46000, diskGB: DISK_GB};
+}
+
+export function offerInfo(o, spec) {
+  const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
+  if (!Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
+      Number(o.gpu_ram) < n.vramMB || Number(o.cpu_ram) < n.ramMB || Number(o.disk_space) < n.diskGB ||
+      ![o.gpu_ram,o.cpu_ram,o.disk_space,o.inet_down,o.inet_down_cost,o.inet_up_cost,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
+      !(hour > 0) || !Number.isFinite(hour)) return null;
+  const vram = Number(o.gpu_ram)/1024, memory = Number(o.cpu_ram)/1024, down = Number(o.inet_down);
+  const ingress = Number(o.inet_down_cost), egress = Number(o.inet_up_cost);
+  const units = Math.max(.25, spec.width * spec.height / (1080 * 1920));
+  // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
+  const setupMinutes = 4 + coldGB * 8000 / Math.max(10,down * .65) / 60;
+  const relativeSpeed = Math.max(.55,Math.min(2.5,Number(o.gpu_mem_bw || 1000)/1000));
+  const renderMinutes = ((1 + Math.max(0,Math.ceil((spec.frames-124)/119))) * 4.5 + spec.duration * .15) * units / relativeSpeed;
+  const minutes = Math.ceil(setupMinutes + renderMinutes);
+  const inboundGB = coldGB + Number(spec.inputBytes || 0)/1e9;
+  const outboundGB = Math.max(.01, spec.duration * .004 * units);
+  const transfer = inboundGB * ingress + outboundGB * egress;
+  return {id:o.id, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
+    cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
+    region:o.geolocation || o.country_code || '', ingress, egress, down, up:Number(o.inet_up)||null,
+    reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0,
+    minutes, estimatedCost:minutes/60*hour+transfer, transferEstimate:transfer};
+}
+
+export function createVastProvider(getKey, request = fetch) {
+  async function api(method, path, body) {
+    const key = getKey();
+    if (!key) throw Object.assign(Error('Hubungkan akun Vast.ai untuk mencari GPU.'), {status:503});
+    const response = await request(BASE + path, {method, redirect:'error', signal:AbortSignal.timeout(30000),
+      headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}, ...(body?{body:JSON.stringify(body)}:{})});
+    const data = await response.json().catch(()=>({}));
+    if (!response.ok || data.success === false) {
+      const message = {401:'Kunci Vast.ai ditolak.',402:'Saldo Vast.ai tidak cukup.',403:'Periksa saldo dan izin kunci Vast.ai.',
+        404:'Penawaran atau instance Vast.ai sudah tidak tersedia.',410:'Penawaran GPU sudah diambil.',429:'Vast.ai sedang membatasi permintaan.'}[response.status];
+      const code = String(data.error || '').replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
+      const err = Error(message || 'Permintaan Vast.ai gagal (' + response.status + (code?' · '+code:'') + ').');
+      err.providerStatus = response.status;
+      err.status = response.status >= 400 && response.status < 500 ? response.status : 502;
+      throw err;
+    }
+    return data;
+  }
+  async function search(spec, maxHour, id) {
+    const n = needs(spec);
+    const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
+      gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
+      cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
+      limit:100,order:[['dph_total','asc']],...(maxHour?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
+    const data = await api('POST','v0/bundles',body);
+    if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
+    return data.offers.map(o=>offerInfo(o,spec)).filter(o=>o && (!id || o.id === id) && (!maxHour || o.hour <= maxHour))
+      .sort((a,b)=>a.estimatedCost-b.estimatedCost || a.minutes-b.minutes);
+  }
+  async function rent(offer, label, callback, token) {
+    // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.
+    const bootstrap = 'import os,urllib.request as u,runpy,pathlib,time\n' +
+      'p=pathlib.Path("/tmp/vanta-worker.py")\n' +
+      'for attempt in range(12):\n try:\n  req=u.Request(os.environ["VANTA_JOB_URL"]+"/worker.py",headers={"Authorization":"Bearer "+os.environ["VANTA_JOB_TOKEN"]})\n  p.write_bytes(u.urlopen(req,timeout=60).read());break\n except OSError:\n  if attempt==11: raise\n  time.sleep(5)\n' +
+      'runpy.run_path(str(p),run_name="__main__")';
+    const data = await api('PUT','v0/asks/'+offer.id,{image:IMAGE,disk:offer.disk,label,runtype:'args',
+      target_state:'running',cancel_unavail:true,env:'-e VANTA_JOB_URL='+callback+' -e VANTA_JOB_TOKEN='+token,
+      args:['python','-c',bootstrap]});
+    if (!Number.isSafeInteger(data.new_contract)) throw Error('Nomor instance belum dikonfirmasi Vast.ai.');
+    return data.new_contract;
+  }
+  async function listLabel(label) {
+    const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
+    const data = await api('GET','v1/instances?'+query);
+    if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
+    return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
+  }
+  async function destroy(id) {
+    try {
+      const data = await api('DELETE','v0/instances/'+id);
+      if (data.success !== true) throw Error('Penghentian instance belum dikonfirmasi.');
+    } catch(e) { if (e.providerStatus !== 404 && e.providerStatus !== 410) throw e; }
+  }
+  async function charges(id, start) {
+    const day = Math.floor(start/86400000)*86400;
+    const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(Date.now()/1000)},type:{in:['instance']}}),limit:'100'});
+    let total = 0, matched = false;
+    do {
+      const data = await api('GET','v0/charges?'+query);
+      if (!Array.isArray(data.results)) return null;
+      for (const v of data.results) if (v.source === 'instance-'+id && nonnegative(v.amount)) {matched=true;total+=Number(v.amount);}
+      if (!data.next_token) break;
+      query.set('after_token',data.next_token);
+    } while(true);
+    return matched ? total : null;
+  }
+  return {search,rent,listLabel,destroy,charges};
+}

@@ -1,0 +1,285 @@
+"""Run one authorized E v3 job. ComfyUI is only reachable on this machine's loopback."""
+import concurrent.futures
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import time
+import uuid
+import zipfile
+
+import requests
+
+WORK = Path('/workspace/vanta-e3')
+COMFY = WORK / 'ComfyUI'
+LOCAL = 'http://127.0.0.1:8188'
+REMOTE = os.environ.get('VANTA_JOB_URL', '')
+TOKEN = os.environ.get('VANTA_JOB_TOKEN', '')
+REPOS = {
+    'ComfyUI': ('Comfy-Org/ComfyUI', 'c21722a1c0b596629d055ac5f55490f42859ecdb'),
+    'ComfyUI/custom_nodes/VideoHelperSuite': ('Kosinkadink/ComfyUI-VideoHelperSuite', '775ae691ecbab6a6d09a2c186f95d130cf8a10d3'),
+    'ComfyUI/custom_nodes/H3-Motion-Context': ('NikoDemon80/ComfyUI-H3-Motion-Context', '96cc4d768499cec1228a932e88690c6b155ba4f7'),
+    'ComfyUI/custom_nodes/ComfyUI-VFI': ('GACLove/ComfyUI-VFI', '6176a430f12cd16003f4664c1e3c6af8e96cc3c6'),
+}
+RIFE_ARCHIVE = {
+    'url': 'https://huggingface.co/hzwer/RIFE/resolve/0e8654b2387b0f4665d67ea88b8e121a3434248c/RIFEv4.26_0921.zip',
+    'sha256': '1fa9b9cda3d9b8c3e301359e2595960902f97bf926c08598b0e9957a3f3f760e',
+}
+HEADERS = {'Authorization': 'Bearer ' + TOKEN}
+
+
+def run(args, **kwargs):
+    return subprocess.run([str(v) for v in args], check=True, **kwargs)
+
+
+def event(stage, detail='', strict=False):
+    try:
+        r = requests.post(REMOTE + '/event', json={'stage': stage, 'detail': detail[:380]}, headers=HEADERS, timeout=18)
+        r.raise_for_status()
+    except requests.RequestException:
+        if strict:
+            raise
+
+
+def download(url, dest, digest=None, private=False):
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if dest.is_file():
+        return
+    partial = dest.with_suffix('.partial')
+    for attempt in range(3):
+        try:
+            with requests.get(url, headers=HEADERS if private else {}, stream=True, timeout=(20, 90)) as r:
+                r.raise_for_status()
+                checksum = hashlib.sha256()
+                with partial.open('wb') as out:
+                    for chunk in r.iter_content(2**20):
+                        out.write(chunk)
+                        checksum.update(chunk)
+                if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
+                    raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
+            partial.replace(dest)
+            return
+        except (OSError, ValueError, requests.RequestException):
+            partial.unlink(missing_ok=True)
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
+
+
+def clone(name):
+    repo, ref = REPOS[name]
+    path = WORK / name
+    path.mkdir(parents=True, exist_ok=True)
+    if (path / '.git').exists():
+        rev = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=path, capture_output=True, text=True)
+        if rev.stdout.strip() == ref:
+            return
+    run(['git', 'init', '-q', path])
+    run(['git', '-C', path, 'fetch', '--quiet', '--depth=1', 'https://github.com/' + repo + '.git', ref])
+    run(['git', '-C', path, 'checkout', '--quiet', '--detach', ref])
+
+
+def setup(manifest):
+    event('setup')
+    if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
+        run(['apt-get', 'update', '-qq'])
+        run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
+    clone('ComfyUI')
+    # Prompt dependency puts this after the last H3 frame and before RIFE allocates its own model.
+    handoff = COMFY / 'custom_nodes' / 'vanta_handoff'
+    handoff.mkdir(parents=True, exist_ok=True)
+    (handoff / '__init__.py').write_text("""from comfy import model_management
+
+class VantaReleaseH3Models:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {"required": {"images": ("IMAGE",)}}
+    RETURN_TYPES = ("IMAGE",)
+    FUNCTION = "handoff"
+    CATEGORY = "Vanta"
+    def handoff(self, images):
+        model_management.unload_all_models()
+        model_management.soft_empty_cache()
+        return (images,)
+
+NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
+""")
+
+    def install():
+        for name in list(REPOS)[1:]:
+            clone(name)
+        pin = WORK / 'torch-constraints.txt'
+        pin.write_text('torch==2.9.1\ntorchvision==0.24.1\ntorchaudio==2.9.1\n')
+        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
+             'https://download.pytorch.org/whl/cu130', 'torch==2.9.1', 'torchvision==0.24.1', 'torchaudio==2.9.1'])
+        requirements = []
+        for directory in REPOS:
+            f = WORK / directory / 'requirements.txt'
+            if f.exists():
+                requirements += ['-r', str(f)]
+        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
+        run([sys.executable, '-c', 'import torch; assert torch.cuda.is_available(), "CUDA tidak tersedia"'])
+
+    def rife_weights():
+        archive = WORK / 'rife.zip'
+        download(RIFE_ARCHIVE['url'], archive, RIFE_ARCHIVE['sha256'])
+        with zipfile.ZipFile(archive) as z:
+            entry = next(k for k in z.namelist() if k.split('/')[-1] == 'flownet.pkl')
+            target = COMFY / 'models/rife/flownet.pkl'
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(entry) as f, target.open('wb') as out:
+                shutil.copyfileobj(f, out)
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        jobs = [pool.submit(install), pool.submit(rife_weights)]
+        for m in manifest['models']:
+            jobs.append(pool.submit(download, m['url'], COMFY / 'models' / m['path'], m.get('sha256')))
+        for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
+            jobs.append(pool.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
+        for j in jobs:
+            j.result()
+
+
+def local(path):
+    response = requests.get(LOCAL + path, timeout=15)
+    response.raise_for_status()
+    return response.json()
+
+
+def await_output(prompt_id, graph, client, proc):
+    import websocket
+    ws = None
+    last_phase = None
+    next_history = 0.0
+    while proc.poll() is None:
+        try:
+            if ws is None:
+                ws = websocket.create_connection('ws://127.0.0.1:8188/ws?clientId=' + client, timeout=2)
+            msg = ws.recv()
+            if isinstance(msg, str):
+                packet = json.loads(msg)
+                data = packet.get('data', {})
+                if data.get('prompt_id') == prompt_id and packet.get('type') == 'executing':
+                    node = str(data.get('node'))
+                    kind = graph.get(node, {}).get('class_type')
+                    if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'SamplerCustomAdvanced']:
+                        phase = {'RIFEInterpolation': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
+                        if phase != last_phase:
+                            event(phase)
+                            last_phase = phase
+                    if data.get('node') is not None:
+                        continue
+        except websocket.WebSocketTimeoutException:
+            pass
+        except (OSError, websocket.WebSocketException):
+            if ws:
+                ws.close()
+            ws = None
+            time.sleep(2)
+        if time.monotonic() < next_history:
+            continue
+        next_history = time.monotonic() + 3
+        try:
+            history = local('/history/' + prompt_id).get(prompt_id)
+        except requests.RequestException:
+            continue
+        if not history:
+            continue
+        if history.get('status', {}).get('status_str') != 'success':
+            msgs = history.get('status', {}).get('messages', [])
+            failure = next((v for name, v in reversed(msgs) if name == 'execution_error'), {})
+            raise RuntimeError('ComfyUI: ' + str(failure.get('node_type', 'eksekusi')) + ' · ' + str(failure.get('exception_message', 'gagal'))[:180])
+        for entry in history.get('outputs', {}).get('490', {}).get('gifs', []):
+            if entry.get('type') != 'output':
+                continue
+            root = (COMFY / 'output').resolve()
+            path = (root / entry.get('subfolder', '') / entry['filename']).resolve()
+            if path.is_relative_to(root) and path.suffix == '.mp4' and path.is_file():
+                return path
+        raise RuntimeError('MP4 final node 490 tidak ditemukan.')
+    raise RuntimeError('Proses ComfyUI berhenti.')
+
+
+def render(manifest):
+    graph = manifest['graph']
+    log = (WORK / 'comfy.log').open('ab')
+    proc = subprocess.Popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+                             '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log)
+    try:
+        for _ in range(180):
+            if proc.poll() is not None:
+                raise RuntimeError('ComfyUI berhenti saat memuat model atau dependensi.')
+            try:
+                catalog = local('/object_info')
+                break
+            except (requests.RequestException, ValueError):
+                time.sleep(2)
+        else:
+            raise RuntimeError('ComfyUI belum siap dalam enam menit.')
+        missing = {n['class_type'] for n in graph.values()} - catalog.keys()
+        if missing:
+            raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
+        event('render')
+        client = str(uuid.uuid4())
+        resp = requests.post(LOCAL + '/prompt', json={'client_id': client, 'prompt': graph}, timeout=120)
+        if not resp.ok:
+            issues = resp.json().get('node_errors', {})
+            detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
+                               str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
+            raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
+        return await_output(resp.json()['prompt_id'], graph, client, proc)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log.close()
+
+
+def deliver(path):
+    event('transfer')
+    h = hashlib.sha256()
+    with path.open('rb') as f:
+        for chunk in iter(lambda: f.read(2**20), b''):
+            h.update(chunk)
+    for attempt in range(12):
+        try:
+            with path.open('rb') as f:
+                r = requests.put(REMOTE + '/result', data=f, timeout=(25, 480),
+                                 headers={**HEADERS, 'Content-Type': 'video/mp4', 'X-Content-SHA256': h.hexdigest()})
+            if r.ok:
+                return
+            if r.status_code in (400, 401, 403, 410, 413, 422):
+                raise ValueError('Vanta menolak MP4 (' + str(r.status_code) + ').')
+        except requests.RequestException:
+            pass
+        time.sleep(min(30, 2 ** attempt))
+    raise RuntimeError('MP4 selesai tetapi pengiriman ke Vanta gagal setelah percobaan ulang.')
+
+
+def main():
+    WORK.mkdir(parents=True, exist_ok=True)
+    marker = WORK / 'render-started'
+    final = WORK / 'final.mp4'
+    if not final.is_file():
+        if marker.exists():
+            raise RuntimeError('Worker sempat terputus saat render. GPU akan dilepas.')
+        resp = requests.get(REMOTE + '/manifest', headers=HEADERS, timeout=60)
+        resp.raise_for_status()
+        manifest = resp.json()
+        setup(manifest)
+        marker.touch()
+        render(manifest).replace(final)
+    deliver(final)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as exc:
+        event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
+        sys.exit(1)

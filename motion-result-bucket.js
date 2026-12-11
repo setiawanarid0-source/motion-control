@@ -51,13 +51,16 @@ export function createMotionResultBucket({env=process.env,client,request=axios.g
     return RESULT_BUCKET_PREFIX+task.taskId+'/'+expires+
       (task.resultSource==='workflow-zip-v1'?'-original':'')+'.mp4';
   }
-  async function exists(task){
+  async function exists(task,proof){
     const objectKey=key(task);
     if(!objectKey||!ready)return false;
-    try{await s3.send(new HeadObjectCommand({Bucket:bucket,Key:objectKey}));return true;}
+    try{
+      const head=await s3.send(new HeadObjectCommand({Bucket:bucket,Key:objectKey}));
+      return !proof || (head.ContentLength===proof.size && head.Metadata?.originalsha256===proof.sha256);
+    }
     catch(error){if(isNotFound(error))return false;throw error;}
   }
-  async function mirror(task,{sourceFile,sha256}={}){
+  async function mirror(task,{sourceFile,sha256,size}={}){
     if(!ready)throw Error('Railway Motion Results bucket is not configured');
     const objectKey=key(task);
     if(!objectKey)throw Error('Video has already expired or has invalid completion time');
@@ -66,7 +69,7 @@ export function createMotionResultBucket({env=process.env,client,request=axios.g
       throw Error('Original ZIP video requires verified extracted MP4 bytes');
     if(pending.has(objectKey))return pending.get(objectKey);
     const promise=(async()=>{
-      if(await exists(task))return objectKey;
+      if(await exists(task,size==null?undefined:{size,sha256}))return objectKey;
       const upstream=sourceFile?{headers:{'content-type':'video/mp4'},data:fs.createReadStream(sourceFile)}:await request(task.resultUrl,{
         responseType:'stream',timeout:120000,maxRedirects:3,
         validateStatus:status=>status===200
@@ -79,7 +82,7 @@ export function createMotionResultBucket({env=process.env,client,request=axios.g
         await uploader({client:s3,params:{
           Bucket:bucket,Key:objectKey,Body:upstream.data,ContentType:'video/mp4',
           Metadata:{completedat:String(Date.parse(task.finishedAt)),
-            ...(sourceFile?{source:'workflow-zip-v1',originalsha256:String(sha256||'')}: {})}
+            ...(sourceFile?{source:task.resultSource==='vast-comfy-v1'?'vast-comfy-v1':'workflow-zip-v1',originalsha256:String(sha256||'')}: {})}
         },queueSize:2,partSize:8*1024*1024,leavePartsOnError:false});
         return objectKey;
       }finally{upstream.data?.destroy?.();}

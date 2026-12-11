@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="id"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1316"><title>Akatz E v3 · Vast.ai | VANTA Motion Studio</title>
+<link rel="stylesheet" href="/vast-akatz.css"><script defer src="/vast-akatz.js"></script>
+</head><body><main>
+<header><a href="/" aria-label="Kembali ke Motion Control">← Motion Control</a><span>VANTA Motion Studio</span></header>
+<div class="heading"><div><p class="provider">Vast.ai</p><h1>Akatz E v3 <span>· 60 FPS</span></h1>
+<p>Gerakan dan mimik mengikuti video referensi. RIFE memproses hasil pada GPU yang sama.</p></div><a href="#history">Riwayat render ↓</a></div>
+<details id="connection" hidden><summary>Hubungkan Vast.ai</summary><p id="keyHelp">Simpan API key akun Vast.ai Anda di Vanta. Kunci disimpan terenkripsi.</p>
+<form id="keyForm"><label for="key">API key</label><div class="key-row"><input id="key" type="password" autocomplete="off" spellcheck="false" required><button>Simpan kunci</button></div></form>
+<a href="https://cloud.vast.ai/manage-keys/" target="_blank" rel="noreferrer">Kelola API key Vast.ai ↗</a><div role="status" id="keyMsg"></div></details>
+<div id="setupState" role="status">Memeriksa koneksi…</div>
+<div class="layout">
+<section class="panel"><h2>Media referensi</h2>
+<label class="pick" for="photo"><strong>Foto karakter</strong><span>JPG, PNG atau WEBP · hingga 20 MB</span><input type="file" id="photo" accept="image/jpeg,image/png,image/webp"></label>
+<label class="pick" for="video"><strong>Video gerakan</strong><span>MP4, MOV atau WEBM · hingga 100 MB</span><input type="file" id="video" accept="video/mp4,video/quicktime,video/webm"></label>
+</section>
+<section class="panel"><h2>GPU dan biaya</h2>
+<div class="limits"><label for="hour">Tarif maksimum <small>USD/jam · opsional</small><input id="hour" type="number" min=".001" step="any" placeholder="Tanpa batas tarif"></label>
+<label for="minutes">Batas waktu sewa <small>menit</small><input id="minutes" type="number" value="90" min="1" max="1440" required></label></div>
+<button type="button" id="search" disabled>Cari &amp; pilih GPU</button><p class="hint">Cek harga dan spesifikasi dulu. Sewa dimulai saat Anda menekan Generate.</p>
+<div id="selected" hidden><h3 id="gpuName"></h3><dl id="specs"></dl><p id="quoteAge"></p></div>
+<button type="button" id="generate" class="primary" disabled>Generate · sewa GPU</button><p id="feedback" role="status" aria-live="polite"></p>
+</section></div>
+<section id="history" class="panel"><div class="section-top"><h2>Riwayat render Vast.ai</h2><button id="refresh" type="button">Perbarui</button></div>
+<p>MP4 yang sudah diterima Vanta tersedia selama 72 jam.</p><div id="jobs" aria-live="polite"></div></section>
+</main></body></html>

@@ -23,6 +23,7 @@ import {runningHubInstanceType,canSubmitMachineMode,RUNNINGHUB_NEW_MODES} from '
 import {explicitQueueMaxed,queueCapacityError,isDefinitelyRejectedAtCapacity,mayTryNextAccountAfterCreate} from './runninghub-capacity.js';
 import {readLegacyFinal40} from './legacy-final40-cache.js';
 import {createKieStudio} from './kie-studio.js';
+import {createVastStudio} from './vast/routes.js';
 import {graphValidationError,isDefinitelyRejectedGraph} from './runninghub-graph-validation.js';
 import {prepareTurbo8Input,prepareTurbo8FaceInput} from './h3-akatz-turbo8-adaptive.js';
 import {readTurbo8Performance,performanceCoverage} from './h3-akatz-turbo8-performance.js';
@@ -759,7 +760,7 @@ installConsistencyTrial({app,upload,queue:generationQueue,rootDir:DATA_DIR,getTa
     return {taskId:id,status:'cancelled'};
   },
   hash:process.env.VANTA_H3_CONSISTENCY_TOKEN_HASH||'',expires:process.env.VANTA_H3_CONSISTENCY_EXPIRES||''});
-// Owner login is the ONLY entry into VANTA. Public exceptions: login assets and Railway health.
+// Owner routes require a login. Vast workers authenticate with one job-scoped capability.
 const ownerAuth = createOwnerAuth({ dataDir: DATA_DIR });
 app.use('/api/auth', ownerAuth.router);
 app.get('/login.html', (_req, res) => {
@@ -772,7 +773,10 @@ for (const name of ['auth.css', 'auth.js']) {
     res.sendFile(path.join(__dirname, 'public', name));
   });
 }
+const vastStudio=createVastStudio({dataDir:DATA_DIR,media:privateMedia,results:bucketResults,encrypt,decrypt});
+app.use('/api/vast-worker',vastStudio.worker);
 app.use(ownerAuth.requireOwner);
+app.use('/api/vast',vastStudio.owner);
 installExpressionInspection({app,rootDir:DATA_DIR,getTask:id=>taskRegistry.get(id),isOwner:ownerAuth.isOwner,
   resolveTask:task=>selectContextInspectionTask(task,loadGlobalAccounts(),accountStatus),
   probe:(task,graph)=>rhJson('/task/openapi/create',task.key,{apiKey:task.key,workflowId:LOCKED_WORKFLOW_ID,
@@ -809,7 +813,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
   },
 }));
 
-app.get('/health', (req, res) => res.json({ ok: true, service: 'vanta-motion-studio', workflows: Object.keys(workflowGraphs), persistentStorage: DATA_DIR, runningHubAuthentication:'access-token' }));
+app.get('/health', (req, res) => res.json({ ok: true, service: 'vanta-motion-studio', workflows: Object.keys(workflowGraphs), persistentStorage: DATA_DIR, vastAkatzRevision:vastStudio.revision, runningHubAuthentication:'access-token' }));
 
 app.get('/api/workflows', (req, res) => {
   res.json({ workflows: Object.values(workflowMeta).map(workflow=>({...workflow,supportedModes:RUNNINGHUB_NEW_MODES})) });

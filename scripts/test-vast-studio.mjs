@@ -1,0 +1,118 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { Readable } from 'node:stream';
+import express from 'express';
+import { h3PhotoPlan } from '../minimax-h3-motion.js';
+import { nativeGraph, models, verifyOutput } from '../vast/workflow.js';
+import { createVastProvider, offerInfo, needs } from '../vast/provider.js';
+import { createVastJobs } from '../vast/jobs.js';
+import { createVastStudio } from '../vast/routes.js';
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const spec = {frames:6,duration:.25,outputFrames:15,width:1080,height:1080,hasAudio:false};
+const listing = {id:42,machine_id:64,num_gpus:1,gpu_name:'GPU Fixture',gpu_ram:96000,cpu_ram:256000,disk_space:220,
+  cpu_cores_effective:16,inet_down:750,inet_down_cost:.001,inet_up_cost:.02,dph_total:.95};
+const offer = offerInfo(listing,spec);
+const root = t => {const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-vast-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
+const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHour:1});
+
+test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
+  for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
+    const g=nativeGraph({...h3PhotoPlan(1080,1920),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:audio,seed:1});
+    const final=g[490],rife=g[final.inputs.images[0]];
+    assert.equal(final.inputs.frame_rate,60);assert.equal(rife.class_type,'RIFEInterpolation');
+    assert.equal(rife.inputs.source_fps,24);assert.equal(rife.inputs.target_fps,60);assert.equal(rife.inputs.model_name,'flownet.pkl');
+    assert.equal(Boolean(final.inputs.audio),audio);assert.equal(g[6].class_type,'LoraLoader');assert.equal(g[7].class_type,'LoraLoader');
+    assert.match(g[6].inputs.lora_name,/fl2v_turbo_8step/);assert.match(g[7].inputs.lora_name,/character_swap_v1.5/);
+    assert.equal(g[41].inputs.steps,8);assert.equal(Object.values(g).filter(n=>n.class_type==='VHS_VideoCombine').length,1);
+    for(const n of Object.values(g)){
+      assert.ok(!/^(RH|CompressImages|MathExpression)/.test(n.class_type));
+      if(n.class_type==='MiniMaxH3MotionContext'){assert.equal(n.inputs.context_length,'5');assert.equal(n.inputs.hold,'pinned');}
+      for(const value of Object.values(n.inputs))if(Array.isArray(value))assert.ok(g[value[0]]);
+    }
+  }
+  assert.ok(models.every(m=>m.sha256.length===64));assert.ok(needs({...spec,frames:504,outputFrames:1260}).ramMB>needs(spec).ramMB);
+});
+
+test('Vast adapter uses filtered on-demand searches and sends only a job capability to the exact selected offer',async()=>{
+  const calls=[];const api=createVastProvider(()=>'owner-key',async(url,init)=>{
+    const body=init.body && JSON.parse(init.body);calls.push({url,body,method:init.method,headers:init.headers});
+    const data=url.includes('/bundles')?{offers:[listing]}:url.includes('/asks/')?{success:true,new_contract:123}:
+      url.includes('/charges')?{results:[{type:'instance',source:'instance-123',amount:1.2},{type:'instance',source:'instance-124',amount:90}]}:{success:true};
+    return Response.json(data);
+  });
+  assert.equal((await api.search(spec,1))[0].hour,.95);assert.equal(calls[0].body.allocated_storage,100);
+  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,1);
+  assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
+  assert.match(calls[1].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[1].body).includes('owner-key'));
+  assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
+});
+
+test('lost create response survives restart; receipt and release retries never create another lease',async t=>{
+  const dir=root(t);let now=1e12,creates=0,deletes=0;
+  const provider={search:async()=>[offer],rent:async()=>{creates++;throw Error('lost response');},
+    listLabel:async label=>[{label,id:54}],destroy:async()=>{if(++deletes===1)throw Error('interrupted');},charges:async()=>null};
+  const options={dir,provider,origin:'https://example.org',clock:()=>now,resultExists:async()=>true};
+  let jobs=createVastJobs(options);let j=jobs.createQuote(quote());await Promise.all([jobs.generate(j),jobs.generate(j)]);
+  assert.equal(creates,1);assert.equal(j.state,'reconcile');jobs=createVastJobs(options);j=jobs.get(j.id);
+  await jobs.tick();assert.equal(j.instance,54);await jobs.generate(j);assert.equal(creates,1);
+  jobs.save(j,{state:'returning',finishedAt:new Date(now).toISOString(),pendingProof:{fps:60,bytes:300}});
+  await jobs.tick();assert.equal(j.state,'releasing');assert.equal(j.verified.fps,60);
+  now+=20000;await jobs.tick();assert.equal(j.state,'done');assert.equal(deletes,2);assert.equal(creates,1);
+});
+
+test('expired quote, price increase, worker failure and rental deadline',async t=>{
+  let now=1e12,rate=2,destroyed=0;
+  const provider={search:async()=>[{...offer,hour:rate}],rent:async()=>123,destroy:async()=>{destroyed++;},charges:async()=>0};
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>now});
+  let j=jobs.createQuote(quote());await assert.rejects(jobs.generate(j),/harga berubah/);assert.equal(j.started,undefined);
+  rate=.9;j=jobs.createQuote(quote());now=j.expires+1;await assert.rejects(jobs.generate(j),/kedaluwarsa/);
+  j=jobs.createQuote(quote());await jobs.generate(j);now=j.deadline+1;await jobs.tick();
+  assert.equal(j.state,'failed');assert.equal(destroyed,1);j=jobs.createQuote(quote());await jobs.generate(j);
+  jobs.event(j,'failed','Comfy gagal');await jobs.tick();assert.equal(j.error,'Comfy gagal');assert.equal(destroyed,2);
+});
+
+test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta → release; invalid media never published',async t=>{
+  const dir=root(t), ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-v','error','-y','-filter_threads','1',...args],{stdio:'pipe'});
+  const image=path.join(dir,'image.png'), video=path.join(dir,'video.mp4'), final=path.join(dir,'result.mp4');
+  ff('-f','lavfi','-i','color=blue:size=96x96','-frames:v','1','-threads','1',image);
+  ff('-f','lavfi','-i','testsrc2=size=96x96:rate=24','-frames:v','6','-c:v','libx264','-threads','1',video);
+  ff('-f','lavfi','-i','testsrc2=size=1080x1080:rate=60','-frames:v','15','-c:v','libx264','-preset','ultrafast','-threads','1',final);
+  await assert.rejects(verifyOutput(video,spec));await assert.rejects(verifyOutput(final,{...spec,hasAudio:true}));
+  const blobs=new Map();let stored,token,creates=0,deletes=0;const stages=[];
+  const provider={search:async()=>[offer],rent:async(_o,_label,_url,t)=>{creates++;token=t;return 123;},
+    destroy:async()=>{assert.ok(stored);deletes++;stages.push('released');},listLabel:async()=>[],charges:async()=>null};
+  const media={ready:true,putFile:async(key,file)=>{const b=fs.readFileSync(file);blobs.set(key,b);return {key,sha256:hash(b),size:b.length};},
+    open:async key=>({body:Readable.from([blobs.get(key)]),contentLength:blobs.get(key).length})};
+  const results={ready:true,mirror:async(_j,{sourceFile})=>{stored=fs.readFileSync(sourceFile);stages.push('stored');},
+    exists:async()=>!!stored,open:async()=>({body:Readable.from([stored]),contentLength:stored.length,contentType:'video/mp4'})};
+  const studio=createVastStudio({dataDir:dir,env:{VANTA_VAST_ORIGIN:'https://example.org'},media,results,
+    provider,encrypt:String,decrypt:String,watch:false});
+  const app=express();app.use(express.json());app.use('/w',studio.worker);app.use('/o',studio.owner);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port;
+  const call=(p,opt={})=>fetch(base+p,opt);const heads={'X-Vanta-Action':'vast'};
+  assert.equal((await call('/o/quotes',{method:'POST'})).status,403);
+  const form=new FormData();form.set('photo',new Blob([fs.readFileSync(image)],{type:'image/png'}),'p.png');
+  form.set('video',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'v.mp4');
+  const r=await call('/o/quotes',{method:'POST',body:form,headers:heads});const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
+  const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
+  await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:heads})));assert.equal(creates,1);
+  assert.equal((await call(remote+'/manifest')).status,403);
+  const auth={Authorization:'Bearer '+token};
+  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].inputs.frame_rate,60);
+  assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
+  const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
+  const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});
+  assert.equal((await send(fs.readFileSync(video))).status,422);assert.equal(stored,undefined);assert.equal(deletes,0);
+  const output=fs.readFileSync(final);assert.equal((await send(output)).status,200);
+  assert.deepEqual(stages,['stored','released']);assert.deepEqual(Buffer.from(await (await call(baseJob+'/video')).arrayBuffer()),output);
+  assert.equal((await call(remote+'/manifest',{headers:auth})).status,403);
+  const jobs=await (await call('/o/jobs')).json();assert.equal(jobs.jobs[0].output.frames,15);assert.equal(jobs.jobs[0].state,'done');
+});
