@@ -248,3 +248,63 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal((await call(remote+'/manifest',{headers:auth})).status,403);
   const jobs=await (await call('/o/jobs')).json();assert.equal(jobs.jobs[0].output.frames,15);assert.equal(jobs.jobs[0].state,'done');
 });
+
+test('cost decisions preserve the running job, require an explicit current approval and survive restart',async t=>{
+  let now=Date.now(), rents=0, releases=0;
+  const options={dir:root(t),clock:()=>now,origin:'https://example.org',
+    provider:{search:async()=>[offer],rent:async()=>++rents,destroy:async()=>{releases++;},charges:async()=>null}};
+  let jobs=createVastJobs(options),j=jobs.createQuote(quote());await jobs.generate(j);
+  const first=j.deadline;assert.equal(jobs.decisionOffer(j),null);
+  now=first-295000;jobs.event(j,'render','',{segment:3,segments:4,value:6,max:8});
+  const q=jobs.publicJob(j);
+  assert.equal(q.decision.minutes,10);assert.ok(Math.abs(q.decision.extraRental-offer.hour/6)<.00011);
+  assert.equal(q.progress.segment,3);assert.equal(q.progress.value,6);
+  assert.equal(q.decision.projectedTotal,Math.ceil(((first+600000-j.started)/3600000*offer.hour+offer.transferEstimate)*10000)/10000);
+  jobs.decide(j,'extend',first);assert.equal(j.deadline,first+600000);assert.equal(j.state,'render');
+  jobs=createVastJobs(options);j=jobs.get(j.id);jobs.decide(j,'extend',first);assert.equal(j.extensions,1);
+  assert.throws(()=>jobs.decide(j,'stop',first),/berubah/);
+  now=first+305000;jobs.event(j,'rife');assert.equal(j.progress,null);
+  jobs.decide(j,'stop',j.deadline);await jobs.tick();assert.equal(releases,1);assert.equal(rents,1);
+  assert.throws(()=>jobs.decide(j,'extend',j.deadline),/berubah/);
+  j=jobs.createQuote(quote());await jobs.generate(j);now=j.deadline;assert.throws(()=>jobs.decide(j,'extend',j.deadline),/berubah/);
+  await jobs.tick();assert.equal(releases,2);
+});
+
+test('opted-in devices receive the actionable quote once per deadline, with retries and persistent keys',async t=>{
+  const {createRentalNotifications}=await import('../vast/notifications.js');
+  const dir=root(t),log=[];let failure=0;
+  const send=async(sub,body,options)=>{log.push({sub,payload:JSON.parse(body),options});if(failure)throw Object.assign(Error('gone'),{statusCode:failure});};
+  let service=createRentalNotifications(dir,'https://vanta.example',send);const key=service.publicKey();
+  const sub={endpoint:'https://fcm.googleapis.com/fcm/send/fixture',keys:{auth:'A'.repeat(22),p256dh:key}};
+  const job={id:randomUUID(),state:'render',progress:{value:7,max:8}};
+  const d={deadline:Date.now()+275000,minutes:10,extraRental:.075,projectedTotal:.424};
+  await service.notify(job,d);assert.equal(log.length,0);
+  assert.throws(()=>service.subscribe({...sub,endpoint:'https://localhost/fixture'}));
+  service.subscribe(sub);await Promise.all([service.notify(job,d),service.notify(job,d)]);
+  assert.equal(log.length,1);assert.equal(log[0].payload.extra,.075);assert.equal(log[0].payload.progress.value,7);
+  service=createRentalNotifications(dir,'https://vanta.example',send);assert.equal(service.publicKey(),key);
+  await service.notify(job,d);assert.equal(log.length,1);d.deadline+=600000;failure=410;await service.notify(job,d);
+  await service.notify(job,d);assert.equal(log.length,2);
+});
+
+test('device notification shows progress and cost; only an explicit action on a live deadline requests a decision',async()=>{
+  const {runInNewContext}=await import('node:vm');
+  const handlers={}, notices=[], requests=[],opened=[];
+  const self={location:{origin:'https://vanta.example'},addEventListener:(name,fn)=>{handlers[name]=fn;},
+    registration:{showNotification:async(title,options)=>{notices.push({title,options});}},
+    clients:{openWindow:async url=>opened.push(url),matchAll:async()=>[]}};
+  let ok=true;
+  runInNewContext(fs.readFileSync('public/vast-notifications-sw.js','utf8'),{self,URL,Date,
+    fetch:async(url,options)=>{requests.push({url,options});return {ok};}});
+  const data={jobId:randomUUID(),deadline:Date.now()+100000,minutes:10,extra:.1,total:.455,
+    stage:'Render',progress:{segment:2,segments:3,value:5,max:8}};
+  let done;
+  const waitUntil=p=>{done=p;};
+  handlers.push({data:{json:()=>data},waitUntil});await done;
+  assert.match(notices[0].options.body,/segmen 2\/3.*langkah 5\/8/);assert.match(notices[0].options.body,/0,455/);
+  const click=async(action)=>{handlers.notificationclick({action,notification:{data,close(){}},waitUntil});await done;};
+  await click('');assert.equal(requests.length,0);assert.equal(opened.length,1);
+  await click('extend');assert.deepEqual(JSON.parse(requests[0].options.body),{action:'extend',deadline:data.deadline});
+  ok=false;await click('stop');assert.equal(opened.length,2);
+  data.deadline=Date.now()-1;await click('extend');assert.equal(requests.length,2);assert.equal(opened.length,3);
+});

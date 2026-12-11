@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, fitsBudget } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
+import { createRentalNotifications } from './notifications.js';
 import { models, prepareMedia, revision, verifyOutput } from './workflow.js';
 
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
@@ -44,6 +45,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const getKey=()=>env.VAST_API_KEY || savedKey();
   const provider=override || createVastProvider(getKey,request), origin=trustedOrigin(env);
   const jobs=createVastJobs({dir,provider,origin,resultExists:j=>results.exists(j,{size:j.pendingProof.bytes,sha256:j.sha256})});
+  const notifications=createRentalNotifications(dir,origin);
   const owner=express.Router(),worker=express.Router(), receiving=new Set();
   const configured=()=>Boolean(getKey() || override);
   function ready() {
@@ -60,6 +62,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.get('/status',(_req,res)=>res.json({configured:configured(),storage:media.ready && results.ready,
     origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision}));
+  owner.get('/notifications/key',(_req,res)=>res.json({key:notifications.publicKey()}));
+  owner.post('/notifications/device',(req,res)=>{
+    notifications.publicKey();notifications.subscribe(req.body);res.sendStatus(204);
+  });
+  owner.delete('/notifications/device',(req,res)=>{notifications.remove(req.body?.endpoint);res.sendStatus(204);});
+  owner.post('/jobs/:id/decision',(req,res)=>{
+    const j=jobs.decide(owned(req),req.body?.action,req.body?.deadline);
+    if(j.state==='releasing')updateLease(j);
+    res.json(jobs.publicJob(j));
+  });
   owner.post('/credential',async(req,res)=>{
     if (!env.APP_MASTER_KEY || env.VAST_API_KEY) throw bad('Kelola kunci Vast.ai di Railway Variables.',409);
     if (jobs.list().some(j=>j.started && !j.releasedAt)) throw bad('Tunggu sampai sewa aktif dilepas sebelum mengganti akun.',409);
@@ -100,7 +112,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
-  owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').slice(0,80).map(jobs.publicJob)}));
+  owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
     if(req.query.download==='1')res.attachment('Vanta-E3-60fps-'+j.taskId+'.mp4');
@@ -122,7 +134,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     await streamMedia(await media.open(req.vastJob[role].key,req.headers.range),req,res);
   });
   worker.post('/:id/event',(req,res)=>{
-    const j=req.vastJob;jobs.event(j,req.body?.stage,String(req.body?.detail || ''));
+    const j=req.vastJob;jobs.event(j,req.body?.stage,String(req.body?.detail || ''),req.body?.progress);
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
   });
   worker.put('/:id/result',async(req,res)=>{
@@ -153,7 +165,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   worker.use(errorHandler);
   if(watch){
-    const poll=()=>jobs.tick();
+    const poll=()=>{
+      for (const j of jobs.list()){
+        const decision=jobs.decisionOffer(j);
+        if(decision)void notifications.notify(j,decision).catch(()=>{});
+      }
+      return jobs.tick();
+    };
     setInterval(()=>void poll().catch(()=>{}),20000).unref();
     void poll().catch(()=>{});
   }
