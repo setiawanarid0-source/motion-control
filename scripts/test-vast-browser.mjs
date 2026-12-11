@@ -36,9 +36,12 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.is('application/json'),'application/json');
   assert.ok(Number(req.body.maxHour)>=.4);
   const src=uploads.find(u=>u.id===req.body.sourceId);assert.ok(src);
-  if(miss)return res.status(409).json({error:'Belum ada GPU yang cocok.'});
+  assert.equal(req.body.includeAlternatives,true);
+  if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
+  if(miss)return res.json({state:'no_match',maxHour:Number(req.body.maxHour),maxMinutes:Number(req.body.maxMinutes),
+    alternatives:miss==='empty'?[]:[{name:'GPU alternatif',hour:.45,minutes:45,estimatedCost:.375,maxHour:.45,maxMinutes:60}]});
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly',sourceId:src.id,mediaExpires:src.expires,
-    maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:90,
+    maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:19,transferEstimate:.35,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:.40,minutes:29,estimatedCost:.55}};
   quotes.push(job);
@@ -114,15 +117,25 @@ try{
   await page.locator('#vastSearch:enabled').waitFor();
   assert.ok(await page.locator('#vastGenerate').isDisabled());
   assert.ok(await page.locator('#vastSelected').isHidden());
-  miss=true;await page.locator('#vastSearch').click();
-  await page.getByText('Belum ada GPU yang cocok.').waitFor();assert.equal(uploads.length,2);
+  await page.locator('#vastMinutes').fill('60');
+  miss='offline';await page.locator('#vastSearch').click();
+  await page.getByText('Vast.ai sedang tidak bisa dihubungi.',{exact:true}).waitFor();
+  assert.notEqual(await page.locator('#vastFeedback').getAttribute('data-error'),null);
+  miss='empty';await page.locator('#vastSearch').click();
+  await page.getByText(/Vast.ai belum menampilkan GPU/).waitFor();
+  miss=true;await page.getByRole('button',{name:'Cari lagi dengan batas yang sama'}).click();
+  await page.getByText('Tetap dalam batas waktu Anda').waitFor();
+  assert.equal(await page.locator('#vastFeedback').getAttribute('data-error'),null);
+  assert.equal(await page.locator('#vastHour').inputValue(),'0.40');
+  assert.ok(await page.locator('#vastGenerate').isHidden());assert.equal(uploads.length,2);
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
-  await page.locator('#vastHour').fill('0.45');miss=false;
-  await page.locator('#vastSearch').click();
+  miss=false;await page.getByRole('button',{name:/Cari dengan batas.*0,45/}).click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
-  const details=await page.locator('#vastSpecs').innerText();
-  for(const label of ['Tarif GPU + disk','AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Perkiraan biaya transfer'])
+  assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi total/);
+  await page.getByText('Rincian GPU dan biaya').click();
+  const details=await page.locator('#vastHardware').innerText();
+  for(const label of ['AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Perkiraan biaya transfer'])
     assert.ok(details.includes(label),label);
   assert.equal(uploads.length,2);assert.equal(quotes[1].maxHour,.45);
   assert.equal(rentals.length,0);
@@ -190,7 +203,7 @@ try{
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
-  assert.equal(quotes.at(-1).maxHour,.45);
+  assert.equal(quotes.at(-1).maxHour,.45);assert.equal(quotes.at(-1).maxMinutes,60);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
   assert.equal(await page.locator('#vastKey').inputValue(),'');
