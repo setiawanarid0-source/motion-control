@@ -8,10 +8,10 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, findGpuOptions, DEFAULT_MAX_HOUR } from './provider.js';
+import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, MAX_MINUTES } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
-import { models, prepareMedia, revision, verifyOutput } from './workflow.js';
+import { models, prepareMedia, compactGraph, revision, verifyOutput } from './workflow.js';
 
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
 const upload = multer({dest:os.tmpdir(),limits:{fileSize:100*1024**2,files:2,fields:3}}).fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
@@ -43,7 +43,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
-  const provider=override || createVastProvider(getKey,request), origin=trustedOrigin(env);
+  const provider=override || createVastProvider(getKey,request,()=>jobs.list()), origin=trustedOrigin(env);
   const viewers=new Set();
   function notifyHistory() {
     for(const res of viewers){
@@ -120,9 +120,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
     const hourly=String(req.body?.maxHour ?? '').trim();
-    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? 90);
-    if(!Number.isFinite(maxHour) || maxHour<=0 || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>1440)
-      throw bad('Masukkan batas tarif positif dan batas sewa 1–1440 menit.');
+    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? MAX_MINUTES);
+    if(!Number.isFinite(maxHour) || maxHour<=0 || maxHour>DEFAULT_MAX_HOUR || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>MAX_MINUTES)
+      throw bad('Pilih tarif hingga US$0,40/jam dan lama sewa 1–60 menit.');
     const {offer,alternatives}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes);
     jobs.source(src.id);
     if(!offer){
@@ -133,7 +133,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,maxHour,maxMinutes});
     res.status(201).json(jobs.publicJob(j));
   });
-  owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
+  owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
+    if(!selected.started && (selected.maxHour>DEFAULT_MAX_HOUR || selected.maxMinutes>MAX_MINUTES))
+      throw bad('Batas penawaran lama berubah. Tekan Cari GPU dengan referensi tersimpan.',410);
+    const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
   // Only signal changes. Job data is fetched through the usual authenticated history request.
   owner.get('/history/events',(req,res)=>{
@@ -159,8 +162,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     req.vastJob=j;next();
   });
   worker.get('/:id/worker.py',(_req,res)=>res.type('text/plain').sendFile(workerFile));
+  worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
-    const j=req.vastJob; res.json({revision,graph:jobs.graph(j),models,spec:j.spec,
+    const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
+    const graph=jobs.graph(j);
+    res.json({revision,memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
+      graph:compact?compactGraph(graph,j.spec,j.offer.compact16):graph,models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{

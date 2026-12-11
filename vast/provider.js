@@ -1,6 +1,11 @@
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
 export const DEFAULT_MAX_HOUR = 0.40;
+export const MAX_MINUTES = 60;
+export const MEMORY_PROFILE = 'e3-disk-rife-v1';
+const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
+const segmentsFor = frames => 1 + Math.ceil(Math.max(0, frames-124)/119);
+
 
 export function fitsLimits(offer, maxHour, maxMinutes) {
   return offer?.cpuArch === 'amd64' && Number.isFinite(offer.hour) && offer.hour>0 && offer.hour<=maxHour &&
@@ -36,13 +41,14 @@ const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on a
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
 
 export function needs(spec) {
-  // Full RGB batches for E v3, the RIFE outputs and the contiguous final stack reside in host RAM.
-  const pixelBytes = spec.width * spec.height * 12;
-  return {ramMB: Math.ceil(32000 + pixelBytes * (spec.frames * 2 + spec.outputFrames * 2.2) / 1e6),
-    vramMB: 46000, diskGB: DISK_GB};
+  // Offloaded model pages, OS/encoder headroom, plus decoded/guide buffers for one H3 window.
+  // Only native frames are spooled to disk. Interpolated 60 FPS frames go straight to FFmpeg.
+  const frameBytes=spec.width*spec.height*12, window=Math.min(124,Math.max(56,spec.frames));
+  return {ramMB: Math.ceil(40000+frameBytes*(window*3+24)/1e6), vramMB:nominal16,
+    diskGB:Math.max(DISK_GB, 70+Math.ceil(frameBytes*spec.frames/1e9))};
 }
 
-export function offerInfo(o, spec) {
+export function offerInfo(o, spec, history=[]) {
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
@@ -55,19 +61,30 @@ export function offerInfo(o, spec) {
   // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
   const setupMinutes = 4 + coldGB * 8000 / Math.max(10,down * .65) / 60;
   const relativeSpeed = Math.max(.55,Math.min(2.5,Number(o.gpu_mem_bw || 1000)/1000));
-  const renderMinutes = ((1 + Math.max(0,Math.ceil((spec.frames-124)/119))) * 4.5 + spec.duration * .15) * units / relativeSpeed;
+  const segments=segmentsFor(spec.frames), compact16=Number(o.gpu_ram)<nominal24;
+  // A fallback planning model, not a hardware benchmark. Smaller cards may move more weights.
+  const offloadFactor=compact16?1.35:1;
+  const fallback=(segments*4.5+spec.duration*.15)*units/relativeSpeed*offloadFactor;
+  const samples=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE &&
+    j.offer.name===o.gpu_name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
+    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
+    j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
+    .filter(v=>Number.isFinite(v) && v>0).sort((a,b)=>a-b);
+  const mid=Math.floor(samples.length/2);
+  const renderMinutes=samples.length?(samples[mid]+samples[Math.floor((samples.length-1)/2)])/2:fallback;
+  const estimate={samples:samples.length,segments,coldGB,down,relativeSpeed,offloadFactor};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
   const inboundGB = coldGB + Number(spec.inputBytes || 0)/1e9;
   const outboundGB = Math.max(.01, spec.duration * .004 * units);
   const transfer = inboundGB * ingress + outboundGB * egress;
-  return {id:o.id, cpuArch:'amd64', setupMinutes, renderMinutes, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
+  return {id:o.id, memoryProfile:MEMORY_PROFILE,compact16,estimate,cpuArch:'amd64', setupMinutes, renderMinutes, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
     region:o.geolocation || o.country_code || '', ingress, egress, down, up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0,
     minutes, estimatedCost:Math.ceil((minutes/60*hour+transfer)*10000)/10000, transferEstimate:transfer};
 }
 
-export function createVastProvider(getKey, request = fetch) {
+export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   async function api(method, path, body) {
     const key = getKey();
     if (!key) throw Object.assign(Error('Hubungkan akun Vast.ai untuk mencari GPU.'), {status:503});
@@ -113,10 +130,11 @@ export function createVastProvider(getKey, request = fetch) {
     const batches = await Promise.allSettled(orders.map(listings));
     const offers = new Map();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
+    const history=jobHistory();
     for (const batch of batches) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
-        const offer = offerInfo(row,spec);
+        const offer = offerInfo(row,spec,history);
         if (fitsLimits(offer,maxHour,maxMinutes) && (!id || offer.id===id))
           offers.set(offer.id,offer);
       }

@@ -8,7 +8,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
-import { nativeGraph, models, verifyOutput } from '../vast/workflow.js';
+import { compactGraph, nativeGraph, models, verifyOutput } from '../vast/workflow.js';
 import { createVastProvider, offerInfo, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
@@ -23,11 +23,23 @@ const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHou
 
 test('Vast worker resumes and checks model downloads',()=>{
   execFileSync('python3',['-B','scripts/test-vast-download.py'],{stdio:'pipe'});
+  execFileSync('python3',['-B','scripts/test-vast-compact.py'],{stdio:'pipe'});
 });
 
 test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
   for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
     const g=nativeGraph({...h3PhotoPlan(1080,1920),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:audio,seed:1});
+    const small=compactGraph(g,{frames,outputFrames:Math.floor(frames*2.5)},true);
+    const regular=compactGraph(g,{frames,outputFrames:Math.floor(frames*2.5)});
+    assert.equal(small[490].inputs.batch_size,1);assert.equal(regular[490].inputs.batch_size,2);
+    assert.equal(small[490].class_type,'VantaRifeEncode');assert.equal(small[490].inputs.audio,audio);
+    const parts=Object.keys(small).filter(id=>small[id].class_type==='VantaStoreSegment').sort((a,b)=>Number(a.slice(10))-Number(b.slice(10)));
+    for(let i=1;i<parts.length;i++){
+      const id=small[parts[i]].inputs.images[0]-15;
+      assert.deepEqual(small[id].inputs.skip_first_frames,[parts[i-1],1]);
+      assert.equal(small[parts[i-1]].inputs.next_start,g[id].inputs.skip_first_frames ?? g[id].inputs.batch_index);
+    }
+    for(const n of Object.values(small))for(const v of Object.values(n.inputs))if(Array.isArray(v))assert.ok(small[v[0]]);
     const final=g[490],rife=g[final.inputs.images[0]];
     assert.equal(final.inputs.frame_rate,60);assert.equal(rife.class_type,'RIFEInterpolation');
     assert.equal(rife.inputs.source_fps,24);assert.equal(rife.inputs.target_fps,60);assert.equal(rife.inputs.model_name,'flownet.pkl');
@@ -40,6 +52,16 @@ test('E v3 native weights, five-frame continuity and a single true RIFE output f
       for(const value of Object.values(n.inputs))if(Array.isArray(value))assert.ok(g[value[0]]);
     }
   }
+  const example={...spec,width:1080,height:1922,frames:480,outputFrames:1200,duration:20};
+  const limits=needs(example);assert.ok(limits.ramMB<52000);assert.equal(limits.ramMB,needs({...example,frames:1440}).ramMB);
+  const gpu={...listing,cpu_ram:60000,gpu_ram:24564,dph_total:.4};
+  assert.ok(offerInfo(gpu,example));assert.equal(offerInfo({...gpu,gpu_ram:16376},example).compact16,true);
+  assert.equal(offerInfo({...gpu,gpu_ram:12280},example),null);
+  const o=offerInfo(gpu,example);
+  const completed={state:'done',verified:true,spec:example,offer:o,phaseMs:{render:1200000,rife:120000}};
+  const estimated=offerInfo(gpu,example,[completed,{...completed,state:'failed'}]);
+  assert.equal(estimated.estimate.samples,1);assert.equal(estimated.renderMinutes,22);
+  assert.equal(offerInfo({...gpu,gpu_name:'other'},example,[completed]).estimate.samples,0);
   assert.ok(models.every(m=>m.sha256.length===64));assert.ok(needs({...spec,frames:504,outputFrames:1260}).ramMB>needs(spec).ramMB);
 });
 
@@ -244,7 +266,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   ff('-f','lavfi','-i','testsrc2=size=1080x1080:rate=60','-frames:v','15','-c:v','libx264','-preset','ultrafast','-threads','1',final);
   await assert.rejects(verifyOutput(video,spec));await assert.rejects(verifyOutput(final,{...spec,hasAudio:true}));
   const blobs=new Map();let stored,token,creates=0,deletes=0;const stages=[];
-  const provider={search:async()=>[offer],rent:async(_o,_label,_url,t)=>{creates++;token=t;return 123;},
+  const fixtureOffer={...offer,hour:.40};
+  const provider={search:async()=>[fixtureOffer],rent:async(_o,_label,_url,t)=>{creates++;token=t;return 123;},
     destroy:async()=>{assert.ok(stored);deletes++;stages.push('released');},listLabel:async()=>[],charges:async()=>null};
   const media={ready:true,putFile:async(key,file)=>{const b=fs.readFileSync(file);blobs.set(key,b);return {key,sha256:hash(b),size:b.length};},
     open:async key=>({body:Readable.from([blobs.get(key)]),contentLength:blobs.get(key).length})};
@@ -263,15 +286,15 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(receipt.photoName,'p.png');assert.equal(blobs.size,2);assert.equal(creates,0);
   const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
     body:JSON.stringify({sourceId,maxHour,maxMinutes:60,includeAlternatives})});
-  const empty=await again(.40,receipt.id,true);
+  const empty=await again(.35,receipt.id,true);
   assert.equal(empty.status,200);const options=await empty.json();
-  assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.55);
+  assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.40);
   assert.equal(options.alternatives[0].maxMinutes,60);assert.equal(creates,0);
-  assert.equal((await again('')).status,409); // The fixture costs 0.55/hour, above the default.
-  assert.equal((await again(.5)).status,409);assert.equal((await again(1,randomUUID())).status,410);
-  const r=await again(.55);const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
-  assert.equal(q.maxHour,.55);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
-  assert.equal(blobs.size,2);assert.equal((await again(.7)).status,201);assert.equal(blobs.size,2);
+  assert.equal((await again('')).status,201);
+  assert.equal((await again(.5)).status,400);assert.equal((await again(1,randomUUID())).status,410);
+  const r=await again(.40);const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  assert.equal(q.maxHour,.40);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
+  assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:heads})));assert.equal(creates,1);
@@ -290,7 +313,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const {jobs:running}=await (await call('/o/jobs')).json();
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
-  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].inputs.frame_rate,60);
+  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
   const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});
