@@ -127,7 +127,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     jobs.source(src.id);
     if(!offer){
       if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives});
-      throw bad('Belum ada GPU yang cocok dengan tarif dan batas waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
+      throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif dan waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,maxHour,maxMinutes});

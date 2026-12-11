@@ -75,22 +75,30 @@
       ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ['Transfer masuk / keluar',usd(o.ingress)+' / '+usd(o.egress)+' per GB'],...(o.dlperf?[['Skor DLPerf',number(o.dlperf)]]:[])];
   }
+  function hasFreeTransfer(job) {
+    const o=job?.offer;
+    return job?.pricing==='hourly-free-transfer' && o?.ingress===0 && o.egress===0 && o.transferEstimate===0;
+  }
   function withinBudget(job) {
-    return job?.pricing==='hourly' && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour &&
+    return hasFreeTransfer(job) && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour &&
       job.offer.minutes>0 && job.offer.minutes<=job.maxMinutes;
   }
-  function showQuote(job) {
+  function showQuote(job,notice) {
+    if(job && !hasFreeTransfer(job)){
+      job=null;
+      notice='Cari GPU lagi untuk mendapatkan tarif dengan transfer gratis. Referensi Anda masih tersimpan.';
+    }
+    if(notice)message('Feedback',notice);
     quote=job;el('Selected').hidden=!job;
     if(job){
       sessionStorage.setItem(quoteKey,job.id);
       const o=job.offer;el('GpuName').textContent=o.name;
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Perkiraan selesai',o.minutes+' menit termasuk persiapan'],
         ...(o.estimate?[['Dasar waktu render',o.estimate.samples?'Median '+o.estimate.samples+' render E v3 serupa pada model GPU ini':'Perkiraan awal · belum ada pengukuran GPU ini untuk ukuran dan durasi serupa']]:[]),
-        ['Estimasi total',usd(o.estimatedCost)+' termasuk transfer']]);
+        ['Transfer masuk dan keluar','Gratis'],['Estimasi biaya sewa',usd(o.estimatedCost)]]);
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
-        ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit'],
-          ['Perkiraan biaya transfer',usd(o.transferEstimate)]]:[]),
+        ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),
         ...(o.estimate?[['Profil memori',o.compact16?'Kelas 16 GB · RIFE per satu frame':'Kelas 24 GB ke atas · RIFE per dua frame'],['Perhitungan persiapan','4 menit awal + unduhan sekitar '+o.estimate.coldGB+' GB pada 65% kecepatan '+number(o.estimate.down)+' Mbps'],
           ['Perhitungan render',o.estimate.samples?'Waktu render dan RIFE dari job yang selesai, dengan ukuran dan jumlah segmen yang sama':
           o.estimate.segments+' segmen × 4,5 menit + '+number(job.spec.duration)+' detik video × 0,15 menit, disesuaikan dengan resolusi dan bandwidth memori GPU'+(o.compact16?' serta perkiraan tambahan 35% untuk pemindahan model':'')]]:[]),
@@ -110,8 +118,8 @@
     noMatch=true;
     const area=el('Options');
     area.replaceChildren();
-    const alternatives=result.alternatives || [];
-    message('Feedback','Belum ada GPU yang cocok untuk '+rate(result.maxHour)+'/jam dan '+result.maxMinutes+' menit.');
+    const alternatives=(result.alternatives || []).filter(a=>a.ingress===0 && a.egress===0 && a.maxHour<=.40 && a.maxMinutes<=60);
+    message('Feedback','Belum ada GPU dengan transfer gratis untuk '+rate(result.maxHour)+'/jam dan '+result.maxMinutes+' menit.');
     if(!alternatives.length){
       area.append(elem('p','Vast.ai belum menampilkan GPU yang sesuai untuk video ini. Anda bisa mencari lagi nanti.'));
     }
@@ -120,11 +128,7 @@
       const limits=[...(moreMoney?[rate(a.maxHour)+'/jam']:[]),...(moreTime?[a.maxMinutes+' menit']:[])].join(' dan ');
       const card=elem('article');
       card.append(elem('strong',moreMoney && moreTime?'Pilihan dengan tarif dan waktu lebih tinggi':moreTime?'Tetap di tarif Anda':'Tetap dalam batas waktu Anda'));
-      card.append(elem('p',a.name+' · '+rate(a.hour)+'/jam · sekitar '+a.minutes+' menit · estimasi total '+usd(a.estimatedCost)+' termasuk transfer'));
-      if(a.maxHour>.40 || a.maxMinutes>60){
-        card.append(elem('p','Melebihi batas E v3. Anda bisa mencari lagi dengan batas semula.'));
-        area.append(card);continue;
-      }
+      card.append(elem('p',a.name+' · '+rate(a.hour)+'/jam · sekitar '+a.minutes+' menit · estimasi total '+usd(a.estimatedCost)+' · transfer gratis'));
       const apply=elem('button','Cari dengan batas '+limits);
       apply.type='button';apply.className='secondary-btn';
       apply.onclick=()=>{
@@ -212,7 +216,7 @@
       const job=await api('quotes','POST',{includeAlternatives:true,sourceId:savedSource.id,maxHour:el('Hour').value,maxMinutes:el('Minutes').value});
       if(version!==inputVersion || !selected)return;
       if(job.state==='no_match'){showNoMatch(job);return;}
-      showQuote(job);message('Feedback','GPU tersedia. Sewa dimulai saat Anda menekan Generate.');
+      showQuote(job,'GPU tersedia. Sewa dimulai saat Anda menekan Generate.');
     }catch(error){
       if(version===inputVersion){
         if(error.status===410)rememberSource(null);
@@ -230,7 +234,7 @@
       if(!job.started){
         if(version===inputVersion && selected){
           if(job.state==='expired' && Array.isArray(job.alternatives))showNoMatch(job);
-          else {showQuote(job);message('Feedback',job.notice || 'Periksa penawaran terbaru.');}
+          else showQuote(job,job.notice || 'Periksa penawaran terbaru.');
         }
         return;
       }
@@ -281,7 +285,7 @@
       card.dataset.deadline=String(d.deadline);
       const [,info,costs,expiry,actions]=card.children;
       info.textContent=job.spec.videoName+' · '+progressText(job);
-      costs.textContent='Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total termasuk transfer jika dipakai penuh '+usd(d.projectedTotal)+'.';
+      costs.textContent='Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total jika dipakai penuh '+usd(d.projectedTotal)+'.';
       expiry.textContent='Tanpa pilihan, GPU dilepas pukul '+when(d.deadline)+'.';
       actions.firstChild.textContent='Lanjutkan +'+d.minutes+' menit';
     }
@@ -323,12 +327,12 @@
   });
   function jobRows(job) {
     return [['GPU',job.offer.name],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
-      ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+' termasuk transfer'],
+      ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
       ...(job.deadline && !job.releasedAt?[['Batas pelepasan GPU',when(job.deadline)],
         ['Sisa waktu hingga batas',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']]:[]),
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
       ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',number(ms/60000)+' menit']),
-      ['Perkiraan sewa terpakai',usd(job.estimatedRental)+' sebelum transfer'],
+      ['Perkiraan sewa terpakai',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')],
       ['Tagihan tercatat Vast.ai',job.charges!=null?usd(job.charges)+' · '+when(job.chargesAt):'Menunggu laporan Vast.ai'],
       ['Pelepasan GPU',job.releasedAt && job.instance?when(job.releasedAt):job.releasedAt?'Pemesanan ditolak':'Belum dikonfirmasi']];
   }
@@ -390,7 +394,7 @@
         if(found.maxHour>.40 || found.maxMinutes>60){showQuote(null);return;}
         el('Hour').value=String(found.maxHour ?? 0.40);
         el('Minutes').value=String(found.maxMinutes);
-        showQuote(found);message('Feedback',found.notice || 'Penawaran sebelumnya memakai foto dan video yang tertera di atas.');
+        showQuote(found,found.notice || 'Penawaran sebelumnya memakai foto dan video yang tertera di atas.');
       }
     }).finally(()=>{pendingHistory=null;});
     return pendingHistory;

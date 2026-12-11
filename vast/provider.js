@@ -2,13 +2,18 @@ const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
 export const DEFAULT_MAX_HOUR = 0.40;
 export const MAX_MINUTES = 60;
+export const PRICING_POLICY = 'hourly-free-transfer';
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
 const segmentsFor = frames => 1 + Math.ceil(Math.max(0, frames-124)/119);
 
 
+function freeTransfer(offer) {
+  return offer?.ingress === 0 && offer.egress === 0 && offer.transferEstimate === 0;
+}
+
 export function fitsLimits(offer, maxHour, maxMinutes) {
-  return offer?.cpuArch === 'amd64' && Number.isFinite(offer.hour) && offer.hour>0 && offer.hour<=maxHour &&
+  return freeTransfer(offer) && offer.cpuArch === 'amd64' && Number.isFinite(offer.hour) && offer.hour>0 && offer.hour<=maxHour &&
     Number.isFinite(offer.estimatedCost) && offer.estimatedCost>0 && offer.minutes>0 && offer.minutes<=maxMinutes;
 }
 
@@ -17,13 +22,13 @@ function compareOffers(a,b) {
 }
 // Broaden only a read-only search. Renting still checks the owner's confirmed limits.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId) {
-  const search = async cap => (await provider.search(spec,cap,undefined,1440))
-    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,1440));
+  const search = async cap => (await provider.search(spec,cap,undefined,MAX_MINUTES))
+    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,MAX_MINUTES));
   const affordable=await search(maxHour);
   let offer=affordable.find(o=>o.minutes<=maxMinutes);
   if(offer)return {offer};
 
-  const candidates=[...affordable,...await search(Infinity)];
+  const candidates=maxHour<DEFAULT_MAX_HOUR ? [...affordable,...await search(DEFAULT_MAX_HOUR)] : affordable;
   offer=candidates.filter(o=>fitsLimits(o,maxHour,maxMinutes)).sort(compareOffers)[0];
   if(offer)return {offer};
   const cheapestFirst=(a,b)=>a.hour-b.hour || compareOffers(a,b);
@@ -32,7 +37,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   const alternatives=[sameRate,sameTime].filter(Boolean);
   if(!alternatives.length && candidates.length)alternatives.push(candidates.sort(cheapestFirst)[0]);
   return {alternatives:alternatives.map(o=>({
-    name:o.name, hour:o.hour, minutes:o.minutes, estimatedCost:o.estimatedCost,
+    name:o.name, hour:o.hour, minutes:o.minutes, estimatedCost:o.estimatedCost, ingress:o.ingress, egress:o.egress,
     maxHour:o.hour>maxHour?Math.ceil(o.hour*10000)/10000:maxHour, maxMinutes:Math.max(maxMinutes,o.minutes)
   }))};
 }
@@ -49,14 +54,16 @@ export function needs(spec) {
 }
 
 export function offerInfo(o, spec, history=[]) {
+  // Vast reports per-GB rates in both directions. A missing rate cannot be quoted as free.
+  const isZero = value => value === 0 || (typeof value === 'string' && /^0+(?:\.0+)?$/.test(value.trim()));
+  if (!isZero(o.inet_down_cost) || !isZero(o.inet_up_cost)) return null;
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
       Number(o.gpu_ram) < n.vramMB || Number(o.cpu_ram) < n.ramMB || Number(o.disk_space) < n.diskGB ||
-      ![o.gpu_ram,o.cpu_ram,o.disk_space,o.inet_down,o.inet_down_cost,o.inet_up_cost,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
+      ![o.gpu_ram,o.cpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
   const vram = Number(o.gpu_ram)/1024, memory = Number(o.cpu_ram)/1024, down = Number(o.inet_down);
-  const ingress = Number(o.inet_down_cost), egress = Number(o.inet_up_cost);
   const units = Math.max(.25, spec.width * spec.height / (1080 * 1920));
   // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
   const setupMinutes = 4 + coldGB * 8000 / Math.max(10,down * .65) / 60;
@@ -74,14 +81,11 @@ export function offerInfo(o, spec, history=[]) {
   const renderMinutes=samples.length?(samples[mid]+samples[Math.floor((samples.length-1)/2)])/2:fallback;
   const estimate={samples:samples.length,segments,coldGB,down,relativeSpeed,offloadFactor};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
-  const inboundGB = coldGB + Number(spec.inputBytes || 0)/1e9;
-  const outboundGB = Math.max(.01, spec.duration * .004 * units);
-  const transfer = inboundGB * ingress + outboundGB * egress;
   return {id:o.id, memoryProfile:MEMORY_PROFILE,compact16,estimate,cpuArch:'amd64', setupMinutes, renderMinutes, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
-    region:o.geolocation || o.country_code || '', ingress, egress, down, up:Number(o.inet_up)||null,
+    region:o.geolocation || o.country_code || '', ingress:0, egress:0, down, up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0,
-    minutes, estimatedCost:Math.ceil((minutes/60*hour+transfer)*10000)/10000, transferEstimate:transfer};
+    minutes, estimatedCost:Math.ceil(minutes/60*hour*10000)/10000, transferEstimate:0};
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
@@ -116,7 +120,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     maxHour ??= DEFAULT_MAX_HOUR;
     const n = needs(spec);
     const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
-      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
+      inet_down_cost:{eq:0},inet_up_cost:{eq:0},cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
@@ -144,6 +148,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     return [...offers.values()].sort(compareOffers);
   }
   async function rent(offer, label, callback, token) {
+    if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');
     // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.
     const bootstrap = 'import os,urllib.request as u,runpy,pathlib,time\n' +
       'p=pathlib.Path("/tmp/vanta-worker.py")\n' +
