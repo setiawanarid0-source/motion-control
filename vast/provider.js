@@ -39,16 +39,26 @@ export function createVastProvider(getKey, request = fetch) {
   async function api(method, path, body) {
     const key = getKey();
     if (!key) throw Object.assign(Error('Hubungkan akun Vast.ai untuk mencari GPU.'), {status:503});
-    const response = await request(BASE + path, {method, redirect:'error', signal:AbortSignal.timeout(30000),
-      headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}, ...(body?{body:JSON.stringify(body)}:{})});
+    let response;
+    try {
+      response = await request(BASE + path, {method, redirect:'manual', signal:AbortSignal.timeout(30000),
+        headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}, ...(body?{body:JSON.stringify(body)}:{})});
+    } catch (cause) {
+      throw Object.assign(Error('Vanta gagal terhubung ke API Vast.ai.', {cause}), {status:502});
+    }
+    if (response.status >= 300 && response.status < 400) {
+      throw Object.assign(Error('Alamat API Vast.ai mengembalikan pengalihan.'), {status:502});
+    }
     const data = await response.json().catch(()=>({}));
     if (!response.ok || data.success === false) {
-      const message = {401:'Kunci Vast.ai ditolak.',402:'Saldo Vast.ai tidak cukup.',403:'Periksa saldo dan izin kunci Vast.ai.',
-        404:'Penawaran atau instance Vast.ai sudah tidak tersedia.',410:'Penawaran GPU sudah diambil.',429:'Vast.ai sedang membatasi permintaan.'}[response.status];
       const code = String(data.error || '').replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
+      // Vast also reports an invalid user key as HTTP 404. It does not mean an instance is gone.
+      const status = code==='auth_error' && response.status===404 ? 401 : response.status;
+      const message = {401:'Kunci API ditolak oleh Vast.ai.',402:'Saldo Vast.ai tidak cukup.',403:'Akses ditolak oleh Vast.ai. Periksa izin API key.',
+        404:'Penawaran atau instance Vast.ai sudah tidak tersedia.',410:'Penawaran GPU sudah diambil.',429:'Vast.ai sedang membatasi permintaan.'}[status];
       const err = Error(message || 'Permintaan Vast.ai gagal (' + response.status + (code?' · '+code:'') + ').');
-      err.providerStatus = response.status;
-      err.status = response.status >= 400 && response.status < 500 ? response.status : 502;
+      err.providerStatus = status;
+      err.status = status >= 400 && status < 500 ? status : 502;
       throw err;
     }
     return data;
@@ -78,7 +88,7 @@ export function createVastProvider(getKey, request = fetch) {
   }
   async function listLabel(label) {
     const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
-    const data = await api('GET','v1/instances?'+query);
+    const data = await api('GET','v1/instances/?'+query);
     if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
     return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
   }

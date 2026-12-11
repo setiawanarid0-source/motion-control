@@ -38,11 +38,11 @@ async function streamMedia(object, req, res) {
 }
 
 export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
-  prepare=prepareMedia,verify=verifyOutput,watch=true}) {
+  prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
-  const provider=override || createVastProvider(getKey), origin=trustedOrigin(env);
+  const provider=override || createVastProvider(getKey,request), origin=trustedOrigin(env);
   const jobs=createVastJobs({dir,provider,origin,resultExists:j=>results.exists(j,{size:j.pendingProof.bytes,sha256:j.sha256})});
   const owner=express.Router(),worker=express.Router(), receiving=new Set();
   const configured=()=>Boolean(getKey() || override);
@@ -65,7 +65,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if (jobs.list().some(j=>j.started && !j.releasedAt)) throw bad('Tunggu sampai sewa aktif dilepas sebelum mengganti akun.',409);
     const value=String(req.body?.key || '').trim();
     if (!/^[\w.-]{16,220}$/.test(value)) throw bad('Format kunci Vast.ai tidak valid.');
-    await createVastProvider(()=>value).listLabel('vanta-connection-check');
+    await createVastProvider(()=>value,request).listLabel('vanta-connection-check');
     fs.writeFileSync(vault+'.new',encrypt(value),{mode:0o600,flush:true});
     fs.renameSync(vault+'.new',vault);
     res.json({configured:true});
