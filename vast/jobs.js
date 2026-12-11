@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { fitsBudget, rentalWindowMs } from './provider.js';
+import { fitsLimits, DEFAULT_MAX_HOUR } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -47,13 +47,28 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(j.started && (patch.state || patch.progress || patch.instance || patch.chargesAt || patch.deadline)) onChange();
     return j;
   }
-  function createQuote({id=randomUUID(),offer,spec,graph,photo,video,maxHour,maxMinutes}) {
-    const j = {id,created:clock(),expires:clock()+QUOTE_LIFE,state:'quoted',quoteVersion:1,spec,offer,maxHour,maxMinutes,
+  function saveGraph(record, graph) {
+    const root=path.join(dir,record.id);
+    fs.mkdirSync(root,{recursive:true,mode:0o700});
+    fs.writeFileSync(path.join(root,'graph.json'),JSON.stringify(graph),{mode:0o600,flush:true});
+    return save(record);
+  }
+  function createSource({id,spec,photo,video,graph,mediaExpires}) {
+    return saveGraph({id,state:'source',created:clock(),spec,photo,video,mediaExpires},graph);
+  }
+  function source(id) {
+    const record=jobs.get(id);
+    if(!record || (record.mediaExpires ?? record.created+RETENTION)<=clock())
+      throw bad('Masa simpan referensi berakhir. Pilih kembali foto dan video.',410);
+    return record;
+  }
+  function createQuote({id=randomUUID(),offer,spec,graph,photo,video,maxHour,maxMinutes,sourceId,mediaExpires}) {
+    const created=clock();
+    const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
+      pricing:'hourly',spec,offer,maxHour:maxHour ?? DEFAULT_MAX_HOUR,maxMinutes,sourceId,mediaExpires,
       photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
       label:'vanta-e3-'+id};
-    fs.mkdirSync(path.join(dir,id),{recursive:true,mode:0o700});
-    fs.writeFileSync(path.join(dir,id,'graph.json'),JSON.stringify(graph),{mode:0o600,flush:true});
-    return save(j);
+    return saveGraph(j,graph);
   }
   function get(id) { return jobs.get(id); }
   function graph(j) { return JSON.parse(fs.readFileSync(path.join(dir,j.id,'graph.json'))); }
@@ -67,9 +82,9 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     // Invalidate old approvals before a network call, including across a restart.
     save(j,{state:'expired',quoteVersion:version,expires:0,notice:reason});
     const options=await provider.search(j.spec,j.maxHour,undefined,j.maxMinutes);
-    const offer=options.find(o=>fitsBudget(o,j.maxMinutes) && o.id!==excludedId);
+    const offer=options.find(o=>fitsLimits(o,j.maxHour,j.maxMinutes) && o.id!==excludedId);
     if (!offer) return save(j,{notice:reason+' Belum ada pengganti sesuai anggaran dan batas waktu. Tekan Cari pengganti untuk mencoba lagi.'});
-    return save(j,{state:'quoted',offer,expires:clock()+QUOTE_LIFE,
+    return save(j,{state:'quoted',offer,expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
       notice:reason+' Penawaran baru tersedia. Periksa biaya dan waktu, lalu tekan Generate untuk menyetujui.'});
   }
   async function generate(j, version=1, refreshOnly=false) {
@@ -82,21 +97,28 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
   async function generateOnce(j, version, refreshOnly) {
     if (j.started) return j;
     if (!origin) throw bad('Alamat pengiriman Vanta belum tersedia.',503);
-    if (clock()-j.created>=RETENTION) throw bad('Masa simpan referensi berakhir. Unggah media kembali.',410);
+    source(j.id);
     if (version!==(j.quoteVersion || 1)) return j;
-    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsBudget(j.offer,j.maxMinutes))
+    if(j.state==='source')throw bad('Cari GPU sebelum menekan Generate.',409);
+    if(j.pricing!=='hourly'){
+      // Existing rentals keep their agreed deadline. Unused legacy quotes require a fresh approval.
+      save(j,{pricing:'hourly',maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
+      return await replaceOffer(j,'Aturan tarif berubah menjadi batas per jam.');
+    }
+    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(j.offer,j.maxHour,j.maxMinutes))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const [offer]=await provider.search(j.spec,j.maxHour,j.offer.id,j.maxMinutes);
-    if (!fitsBudget(offer,j.maxMinutes) || offer.id!==j.offer.id || offer.machineId!==j.offer.machineId ||
+    if (!fitsLimits(offer,j.maxHour,j.maxMinutes) || offer.id!==j.offer.id || offer.machineId!==j.offer.machineId ||
         offer.minutes>j.offer.minutes || offer.estimatedCost>j.offer.estimatedCost || offer.hour>j.offer.hour ||
         offer.ingress>j.offer.ingress || offer.egress>j.offer.egress || j.expires<=clock())
       return await replaceOffer(j,'Penawaran sebelumnya berubah atau sudah diambil.');
+    source(j.id);
     const token=randomBytes(32).toString('base64url');
-    const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes);
+    const started=clock(), deadline=started+j.maxMinutes*60000;
     // A lost response must reconcile this intent. It must never start a second lease.
     save(j,{state:'renting',started,deadline,offer,tokenHash:digest(token),notice:null,
-      budgetDeadline:deadline<started+j.maxMinutes*60000});
+      budgetDeadline:false});
     try {
       const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token);
       save(j,{instance,...(j.state==='renting'?{state:'boot'}:{})});
@@ -158,7 +180,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.phaseStarted!=null && timedPhases.has(j.state))
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
     return {id:j.id,state:j.state,reportedAt:Math.max(j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,
-      rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes),phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
+      sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,
+      rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
@@ -200,7 +223,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const now=clock();
     await Promise.all([...jobs.values()].map(async j=>{
       if (j.state==='quoted' && now>=j.expires && !busy.has(j.id)) save(j,{state:'expired'});
-      if (terminal.has(j.state) && now-(j.releasedAt || j.created)>RETENTION && !busy.has(j.id)) {
+      if ((terminal.has(j.state) || j.state==='source') && now-(j.releasedAt || j.created)>RETENTION && !busy.has(j.id)) {
         fs.rmSync(path.join(dir,j.id),{recursive:true,force:true});jobs.delete(j.id);return;
       }
       try { await reconcile(j); } catch { /* Retry against the same lease. */ }
@@ -218,6 +241,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
     }));
   }
-  return {createQuote,get,graph,authorize,generate,event,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
+  return {createQuote,createSource,source,get,graph,authorize,generate,event,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

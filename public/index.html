@@ -155,11 +155,12 @@
               <p id="vastSetupState" role="status">Memeriksa akun Vast.ai…</p>
               <button type="button" id="vastOpenPool" class="ghost-btn" hidden>Buka Account Pool</button>
               <div class="vast-limits">
-                <label for="vastHour">Tarif maksimum <small>USD/jam · opsional</small><input id="vastHour" type="number" min=".001" step="any" placeholder="Tanpa batas"></label>
+                <label for="vastHour">Tarif maksimum GPU + disk <small>USD/jam</small><input id="vastHour" type="number" min=".001" step="any" value="0.40" placeholder="0.40"></label>
                 <label for="vastMinutes">Batas sewa <small>Menit</small><input id="vastMinutes" type="number" value="90" min="1" max="1440" required></label>
               </div>
+              <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
-              <p>Vanta memilih GPU dengan estimasi waktu tersingkat di bawah US$0,40 per video, termasuk transfer. Jika waktunya sama, Vanta memilih yang lebih murah. Pencarian gratis.</p>
+              <p>Vanta memilih GPU tercepat menurut estimasi dalam batas tarif dan waktu Anda. Biaya transfer masuk dalam estimasi total. Pencarian gratis.</p>
               <div id="vastSelected" hidden>
                 <h3 id="vastGpuName"></h3><dl id="vastSpecs"></dl><p id="vastQuoteAge"></p>
               </div>
@@ -422,7 +423,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261211-live-motion-history" defer></script>
+  <script src="/vast-akatz.js?v=20261212-hourly-media" defer></script>
   <script src="/app.js?v=20261211-live-motion-history" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261211-live-motion-history" defer></script>

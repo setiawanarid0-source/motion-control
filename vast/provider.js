@@ -1,19 +1,10 @@
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
-export const MAX_ESTIMATE_USD = 0.40;
+export const DEFAULT_MAX_HOUR = 0.40;
 
-// Leave time for the watchdog and for Vast to acknowledge the destruction request.
-const RELEASE_RESERVE_MS = 60000;
-export function rentalWindowMs(offer, maxMinutes) {
-  if (!(Number.isFinite(offer?.transferEstimate) && offer.transferEstimate >= 0 &&
-        Number.isFinite(offer.hour) && offer.hour > 0 && maxMinutes > 0)) return 0;
-  const budgetMs = Math.floor((MAX_ESTIMATE_USD - offer.transferEstimate) / offer.hour * 3600000);
-  return Math.max(0, Math.min(maxMinutes * 60000, budgetMs - RELEASE_RESERVE_MS));
-}
-
-export function fitsBudget(offer, maxMinutes) {
-  return offer?.cpuArch === 'amd64' && Number.isFinite(offer.estimatedCost) && offer.estimatedCost > 0 &&
-    offer.estimatedCost < MAX_ESTIMATE_USD && offer.minutes > 0 && offer.minutes * 60000 <= rentalWindowMs(offer,maxMinutes);
+export function fitsLimits(offer, maxHour, maxMinutes) {
+  return offer?.cpuArch === 'amd64' && Number.isFinite(offer.hour) && offer.hour>0 && offer.hour<=maxHour &&
+    Number.isFinite(offer.estimatedCost) && offer.estimatedCost>0 && offer.minutes>0 && offer.minutes<=maxMinutes;
 }
 
 function compareOffers(a,b) {
@@ -84,12 +75,13 @@ export function createVastProvider(getKey, request = fetch) {
     return data;
   }
   async function search(spec, maxHour, id, maxMinutes=Infinity) {
+    maxHour ??= DEFAULT_MAX_HOUR;
     const n = needs(spec);
     const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
-      limit:100,order:[['dph_total','asc']],...(maxHour?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
-    // A single page sorted by hourly price can exclude faster cards within the per-video budget.
+      limit:100,order:[['dph_total','asc']],dph_total:{lte:maxHour},...(id?{id:{eq:id}}:{})};
+    // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     async function listings(order) {
       const data = await api('POST','v0/bundles',{...body,order});
       if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
@@ -104,7 +96,7 @@ export function createVastProvider(getKey, request = fetch) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
         const offer = offerInfo(row,spec);
-        if (fitsBudget(offer,maxMinutes) && (!id || offer.id===id) && (!maxHour || offer.hour<=maxHour))
+        if (fitsLimits(offer,maxHour,maxMinutes) && (!id || offer.id===id))
           offers.set(offer.id,offer);
       }
     }
