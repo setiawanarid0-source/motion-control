@@ -93,7 +93,7 @@ try{
   await page.locator('[data-history-filter="success"]').click();
   await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').click();
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
-  assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast.ai/);
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
   assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);

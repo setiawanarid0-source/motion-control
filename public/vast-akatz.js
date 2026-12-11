@@ -4,7 +4,7 @@
   const usd = value => new Intl.NumberFormat('id-ID', {style:'currency',currency:'USD',minimumFractionDigits:3,maximumFractionDigits:4}).format(value);
   const number = value => new Intl.NumberFormat('id-ID', {maximumFractionDigits:1}).format(value);
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-  const workflow = 'Akatz E v3 · 1080p · 60 FPS';
+  const workflow = 'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
     boot:'Menyalakan worker',setup:'Menyiapkan model dan referensi',render:'Merender Akatz E v3',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
