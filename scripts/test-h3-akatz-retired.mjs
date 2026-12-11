@@ -96,12 +96,12 @@ for(const frames of [6,22,49,124,125,168,206,243,244,360,362,363,480,504,605,720
   const before=build({...input,akatzRecipe:'turbo8-texture'});
   const after=build(input);
   assert.equal(before['8'].inputs.shift_video,12);
-  assert.equal(after['8'].inputs.shift_video,6);
+  assert.equal(after['8'].inputs.shift_video,12);
   assert.equal(after['8'].inputs.shift_audio,3);
   const plan=turbo8ExecutionPlan(input);
-  assert.equal(plan.sampling.videoShift,6);assert.equal(plan.sampling.steps,8);
+  assert.equal(plan.sampling.videoShift,12);assert.equal(plan.sampling.steps,8);
   const editor=turbo8EditorForFrames({...models,frames,width:862,height:1536,akatzRecipe:input.akatzRecipe});
-  assert.equal(editor.nodes.find(n=>n.id===8).widgets_values_named.shift_video,6);
+  assert.equal(editor.nodes.find(n=>n.id===8).widgets_values_named.shift_video,12);
   assert.equal(plan.textureReference.nativePhoto,true);
   assert.deepEqual(after[31].inputs.image,['30',0],'Original pixels reach every reference encoder');
   assert.deepEqual(after[32],before[32],'The first frame keeps the calibrated output crop');
@@ -141,15 +141,24 @@ assert.doesNotMatch(guided[1005].inputs.prompt,/smiling/);
 assert.match(guided[1045].inputs.prompt,/smiling from 2\.54 to 3\.63 s/);
 const tail=turbo8ExecutionPlan(timed).segments.at(-1);
 assert.deepEqual(performanceCoverage(turbo8ExecutionPlan(timed).segments,samples),{sampleRate:12,samplesRead:103,segmentsWithCues:2});
-assert.equal(performancePrompt(tail,samples.slice(0,80)),performancePrompt(tail));
+const partial=performancePrompt(tail,samples.slice(0,80));
+assert.match(partial,/lips resting from 0.04 to 1.71 s/);
+assert.doesNotMatch(partial,/smiling/);
+assert.equal(performancePrompt(tail,samples.slice(0,60)),performancePrompt(tail));
+const busy=Array.from({length:62},(_,i)=>(Math.floor(i/3)%2?4:1)+(i%8===1?8:0));
+const crowded=performancePrompt({loadStart:0,inputFrames:124},busy);
+assert.match(crowded,/smiling/);
+assert.match(crowded,/eyelids narrow/);
+assert.equal(crowded.split('Timing observed')[1].split(', ').length,10);
 assert.equal(performancePrompt(tail,Array(103).fill(0)),performancePrompt(tail));
-for(const [w,h] of [[660,990],[1536,2732],[1536,862]]){
+for(const [w,h] of [[660,990],[1535,2730],[1536,2732],[1536,862]]){
   const input={...source({width:w,height:h,frames:168,audio:false}),akatzRecipe:'turbo8-calibrated'};
   const {textureReference:current}=turbo8ExecutionPlan(input);
-  const {textureReference:prior}=turbo8ExecutionPlan({...input,akatzRecipe:'turbo8-texture'});
-  assert.ok(current.semantic.canvas[0]*current.semantic.canvas[1]<=prior.semantic.canvas[0]*prior.semantic.canvas[1]);
-  if(current.nativePhoto)assert.deepEqual(current.semantic.content,[w,h]);
-  else assert.deepEqual(current,prior);
+  const baseline=turbo8ExecutionPlan({...input,akatzRecipe:'turbo8'});
+  assert.deepEqual(current.semantic.canvas,baseline.firstFrameGuide.paddedReference);
+  assert.deepEqual(current.semantic.content,[w,h]);
+  assert.deepEqual(build(input)[31].inputs.image,['30',0]);
+  assert.equal(build(input)[34],undefined);
 }
 for(const frames of [49,206,605]){
   const ref2v={...source({width:862,height:1536,frames,audio:true}),akatzRecipe:'turbo8-ref2v'};

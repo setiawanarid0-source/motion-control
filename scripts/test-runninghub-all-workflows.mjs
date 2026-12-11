@@ -228,7 +228,7 @@ try{
       assert.equal(graph['8'].inputs.shift_video,12);
       assert.equal(nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo').length,2);
     }else if(recipe==='turbo8-calibrated'){
-      assert.equal(graph['8'].inputs.shift_video,6);
+      assert.equal(graph['8'].inputs.shift_video,12);
       assert.equal(graph['8'].inputs.shift_audio,3);
       assert.equal(graph['41'].inputs.steps,8);
       const windows=nodes.filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
