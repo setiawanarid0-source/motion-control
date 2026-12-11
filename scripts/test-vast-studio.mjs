@@ -51,13 +51,13 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
     return Response.json(data);
   });
   assert.equal((await api.search(spec,1))[0].hour,.55);assert.equal(calls[0].body.allocated_storage,100);
-  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,1);
+  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,2);
   assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
-  assert.match(calls[1].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[1].body).includes('owner-key'));
+  assert.match(calls[2].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[2].body).includes('owner-key'));
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
 });
 
-test('budgeted selection checks host architecture, transfer, time and target before ranking',async()=>{
+test('budgeted selection checks host architecture, transfer, time and budget before ranking',async()=>{
   const candidates=[
     {...listing,id:1,cpu_arch:'arm64',gpu_name:'GB10'},
     {...listing,id:2,cpu_arch:undefined}, {...listing,id:3,gpu_name:'NVIDIA GB10'},
@@ -83,11 +83,11 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
   let jobs=createVastJobs(options);
   for(const invalid of [{...offer,estimatedCost:.4151},{...offer,cpuArch:undefined},{...offer,minutes:31}]){
     const j=jobs.createQuote({...quote(),offer:invalid});
-    await assert.rejects(jobs.generate(j),/Cari GPU lagi/);
+    const q=await jobs.generate(j);assert.equal(q.started,undefined);assert.equal(q.quoteVersion,2);
   }
   for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,estimatedCost:.401}]){
     fresh=invalid;
-    await assert.rejects(jobs.generate(jobs.createQuote(quote())),/Cari GPU lagi/);
+    const q=await jobs.generate(jobs.createQuote(quote()));assert.equal(q.state,'expired');assert.equal(q.started,undefined);
   }
   assert.equal(rents,0);fresh=offer;
   let j=jobs.createQuote(quote());await jobs.generate(j);
@@ -96,6 +96,55 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
   now+=30000;jobs.event(j,'rife');now+=2000;jobs.event(j,'encode');now+=800;jobs.event(j,'transfer');
   now+=1000;jobs.save(j,{state:'returning'});
   assert.deepEqual(jobs.publicJob(j).phaseMs,{boot:0,setup:10000,render:30000,rife:2000,encode:800,transfer:1000});
+});
+
+test('fastest within the full budget, cheaper for a tie, including the performance page',async()=>{
+  const fast={...listing,id:74,gpu_mem_bw:2000,inet_down:3000,dph_total:1.30,inet_down_cost:.00335};
+  const fasterOffer=offerInfo(fast,spec);
+  assert.ok(fasterOffer.estimatedCost>.36 && fasterOffer.estimatedCost<.4,JSON.stringify(fasterOffer));
+  const api=createVastProvider(()=>'fixture',async(_url,init)=>{
+    const order=JSON.parse(init.body).order[0][0];
+    return Response.json({offers:order==='gpu_mem_bw'?[fast,{...fast,id:75,dph_total:1.31}]:[listing]});
+  });
+  assert.deepEqual((await api.search(spec,null,undefined,90)).map(o=>o.id),[74,75,42]);
+});
+
+test('unavailable or expired offers retain media and require a new price approval; uncertain rentals never switch',async t=>{
+  for (const lostAtRent of [true,false]) {
+    const other={...offer,id:77,machineId:88}, rentals=[];
+    let available=lostAtRent?[offer,other]:[];
+    const provider={search:async(_spec,_hour,id)=>available.filter(o=>!id || o.id===id),
+      rent:async o=>{rentals.push(o.id);if(o.id===42)throw Object.assign(Error('unavailable'),{providerStatus:410});return 555;}};
+    const config={dir:root(t),provider,origin:'https://example.org'};
+    let jobs=createVastJobs(config), j=jobs.createQuote({...quote(),photo:{key:'kept'},graph:{saved:true}});
+    await jobs.generate(j);
+    if(!lostAtRent){
+      assert.equal(j.state,'expired');assert.equal(rentals.length,0);
+      available=[other];await jobs.generate(j,j.quoteVersion);
+    }
+    assert.equal(j.offer.id,77);assert.ok(!j.started);
+    assert.equal(j.state,'quoted');assert.equal(j.photo.key,'kept');assert.deepEqual(jobs.graph(j),{saved:true});
+    jobs=createVastJobs(config);j=jobs.get(j.id);
+    await jobs.generate(j,1);assert.ok(!rentals.includes(77));
+    await Promise.all([jobs.generate(j,j.quoteVersion),jobs.generate(j,j.quoteVersion)]);
+    assert.equal(j.instance,555);assert.deepEqual(rentals,lostAtRent?[42,77]:[77]);
+  }
+});
+
+test('long render can pass initial ETA and is released at the budget deadline after restart',async t=>{
+  let now=1e12,releases=0, destroyOffline=true;
+  const opts={dir:root(t),clock:()=>now,origin:'https://example.org',provider:{search:async()=>[offer],
+    rent:async()=>111,listLabel:async()=>[{id:111,actual_status:'running'}],charges:async()=>null,
+    destroy:async()=>{releases++;if(destroyOffline)throw Error('temporarily offline');}}};
+  let jobs=createVastJobs(opts),j=jobs.createQuote({...quote(),maxMinutes:90});
+  await jobs.generate(j);const projected=jobs.publicJob(j);
+  assert.ok(projected.rentalWindowMs < 90*60000 && projected.rentalWindowMs>offer.minutes*60000);
+  assert.ok((projected.rentalWindowMs+60000)/3600000*offer.hour+offer.transferEstimate<=.4);
+  jobs.event(j,'render');now=j.started+offer.minutes*60000+1000;
+  await jobs.tick();assert.equal(j.state,'render');assert.equal(releases,0);
+  jobs=createVastJobs(opts);j=jobs.get(j.id);now=j.deadline+1;await jobs.tick();
+  assert.equal(releases,1);assert.equal(j.state,'releasing');
+  destroyOffline=false;await jobs.tick();assert.equal(releases,2);assert.equal(j.state,'failed');assert.match(j.error,/anggaran/);
 });
 
 test('saving a Vast credential verifies only the canonical instance URL and preserves the previous key on failure',async t=>{
@@ -151,8 +200,10 @@ test('expired quote, price increase, worker failure and rental deadline',async t
   let now=1e12,rate=2,destroyed=0;
   const provider={search:async()=>[{...offer,hour:rate}],rent:async()=>123,destroy:async()=>{destroyed++;},charges:async()=>0};
   const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>now});
-  let j=jobs.createQuote(quote());await assert.rejects(jobs.generate(j),/harga berubah/);assert.equal(j.started,undefined);
-  rate=.5;j=jobs.createQuote(quote());now=j.expires+1;await assert.rejects(jobs.generate(j),/kedaluwarsa/);
+  let j=jobs.createQuote(quote());assert.match((await jobs.generate(j)).notice,/berubah/);assert.equal(j.started,undefined);
+  rate=.5;j=jobs.createQuote(quote());
+  await jobs.generate(j,1,true);assert.equal(j.state,'quoted');assert.ok(!j.started);
+  j=jobs.createQuote(quote());now=j.expires+1;assert.equal((await jobs.generate(j)).quoteVersion,2);assert.equal(j.started,undefined);
   j=jobs.createQuote(quote());await jobs.generate(j);now=j.deadline+1;await jobs.tick();
   assert.equal(j.state,'failed');assert.equal(destroyed,1);j=jobs.createQuote(quote());await jobs.generate(j);
   jobs.event(j,'failed','Comfy gagal');await jobs.tick();assert.equal(j.error,'Comfy gagal');assert.equal(destroyed,2);

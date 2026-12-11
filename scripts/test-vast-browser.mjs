@@ -28,7 +28,13 @@ app.post('/api/vast/quotes',upload,async(req,res)=>{
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
 });
-app.post('/api/vast/jobs/:id/generate',(req,res)=>{
+app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
+  const q=quotes.find(q=>q.id===req.params.id);
+  if(req.body.quoteVersion===1){
+    q.quoteVersion=2;q.notice='GPU sudah diambil. Periksa penawaran baru.';
+    q.offer={...q.offer,id:77,name:'GPU pengganti',minutes:24,estimatedCost:.37};return res.json(q);
+  }
+  assert.equal(req.body.quoteVersion,2);
   rentals.push(req.params.id);
   const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
   jobs.push(j);res.json(j);
@@ -101,6 +107,10 @@ try{
     const bounds=await page.locator('#vastControls').boundingBox();
     assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1,'Inline controls fit at '+width+' px');
   }
+  await page.locator('#vastGenerate').click();
+  await page.getByRole('heading',{name:'GPU pengganti'}).waitFor();
+  assert.equal(rentals.length,0);assert.equal(quotes.length,2);
+  assert.match(await page.locator('#vastSpecs').innerText(),/24 menit/);
   await page.locator('#vastGenerate').click();
   await page.locator('#vastTask:not([hidden])').waitFor();assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();
