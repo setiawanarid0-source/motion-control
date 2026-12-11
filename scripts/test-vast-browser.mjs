@@ -6,12 +6,18 @@ import { chromium } from 'playwright-core';
 
 const app=express(), jobs=[], quotes=[], rentals=[];
 const upload=multer().fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
-let releaseOffer, receivedOffer;
+let releaseOffer, receivedOffer, configured=false, canSaveKey=true, saves=0;
+const testKey='local-fixture-vast-key';
 const firstRequest=new Promise(resolve=>{receivedOffer=resolve;});
 const pause=new Promise(resolve=>{releaseOffer=resolve;});
 const pool={accounts:[{id:'fixture',name:'Account 01',canGenerate:true,status:{billingVersion:'NEW',balancePoint:30}}]};
 app.get(['/api/session','/api/accounts/status'],(_req,res)=>res.json(pool));
-app.get('/api/vast/status',(_req,res)=>res.json({configured:true,storage:true,origin:true,canSaveKey:true}));
+app.get('/api/vast/status',(_req,res)=>res.json({configured,storage:true,origin:true,canSaveKey}));
+app.post('/api/vast/credential',express.json(),(req,res)=>{
+  assert.equal(req.get('x-vanta-action'),'vast');
+  assert.equal(req.body.key,testKey);saves++;configured=true;
+  res.json({configured});
+});
 app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
 app.post('/api/vast/quotes',upload,async(req,res)=>{
   const [photo]=req.files.photo,[video]=req.files.video;
@@ -55,6 +61,18 @@ try{
   assert.ok(await page.locator('#imageDrop').isVisible() && await page.locator('#videoDrop').isVisible());
   assert.ok(await page.locator('#accountSelect').isHidden() && await page.locator('#generateBtn').isHidden());
   assert.ok(await page.locator('#vastGenerate').isDisabled());
+  assert.equal(await page.locator('#view-create #vastKey').count(),0);
+  await page.locator('#vastOpenPool').click();
+  await page.locator('#view-vast-accounts.active #vastKey').waitFor();
+  assert.equal(await page.locator('[data-nav-group="accounts"]').getAttribute('aria-expanded'),'true');
+  assert.equal(await page.locator('#vastKey').getAttribute('type'),'password');
+  await page.locator('#vastKey').fill(testKey);
+  await page.locator('#vastSaveKey').click();
+  await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
+  assert.equal(await page.locator('#vastKey').inputValue(),'');
+  assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
+  await page.locator('#vastOpenWorkflow').click();
+  assert.equal(await vast.getAttribute('aria-pressed'),'true');
   await page.locator('#vastSearch').click();
   await firstRequest;
   // Drag/drop updates the common source state even if input.files still holds the earlier photo.
@@ -99,5 +117,12 @@ try{
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
+  await page.goto(base+'/?view=vast-accounts');
+  await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
+  assert.equal(await page.locator('#vastKey').inputValue(),'');
+  canSaveKey=false;await page.reload();
+  await page.getByText('Kunci ini dikelola di Railway.').waitFor();
+  assert.ok(await page.locator('#vastKeyForm').isHidden());
+  assert.equal(saves,1);assert.deepEqual(errors,[]);
   console.log('PASS: Akatz E v3 above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
 }finally{releaseOffer();await browser.close();server.close();}

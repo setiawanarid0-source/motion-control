@@ -9,7 +9,7 @@ const start=js.indexOf('function switchView(view){');
 const end=js.indexOf('\nasync function api(',start);
 assert.ok(start!==-1&&end>start,'Real switchView handler must exist');
 const source=js.slice(start,end);
-const labels=['create','image-create','history','image-history','accounts','kie-accounts'];
+const labels=['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts'];
 const makeClassList=()=>{const items=new Set();return {
   add:(x)=>items.add(x),remove:(x)=>items.delete(x),contains:(x)=>items.has(x),
   toggle:(x,val)=>{const on=val===undefined?!items.has(x):Boolean(val);
@@ -55,4 +55,4 @@ for(const view of labels){
 assert.deepEqual(visited,labels,'kie.ai view bridge must run for all routed pages');
 assert.equal(nodes.get('pageTitle').textContent,'kie.ai Pool');
 assert.doesNotThrow(()=>ctx.switchView('not-a-page'),'Unknown routes must be ignored');
-console.log('PASS: six actual sidebar clicks render the correct page, submenu, and provider; no querySelector.forEach crash');
+console.log('PASS: all sidebar clicks render the correct page, submenu, and provider; no querySelector.forEach crash');

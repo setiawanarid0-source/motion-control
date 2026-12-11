@@ -1,32 +1,31 @@
 #vastControls[hidden], #runningHubControls[hidden], #vastTask[hidden], #runningHubResult[hidden],
-.vast-controls [hidden] { display: none !important; }
+.vast-controls [hidden], .vast-account-panel [hidden] { display: none !important; }
 
 .vast-controls { margin-top: 18px; }
 .vast-controls p, .vast-task p { margin: 8px 0; color: var(--studio-muted); font-size: 13px; }
 .vast-controls p:empty { display: none; }
-.vast-controls details, .vast-task details, #vastSelected {
+.vast-task details, #vastSelected {
   padding: 14px; border: 1px solid var(--studio-border); border-radius: 12px; margin: 12px 0;
 }
-.vast-controls summary, .vast-task summary { cursor: pointer; font-weight: 600; }
+.vast-task summary { cursor: pointer; font-weight: 600; }
 .vast-controls label { display: block; font-weight: 600; min-width: 0; }
 .vast-controls label small { display: block; color: var(--studio-muted); font-weight: 400; }
 .vast-controls input {
   width: 100%; min-width: 0; padding: 10px; min-height: 44px; margin-top: 4px;
   border: 1px solid var(--studio-border); border-radius: 8px; background: var(--studio-bg); color: var(--studio-text);
 }
-.vast-controls a { display: inline-block; color: var(--studio-focus); margin-top: 8px; }
+.vast-account-panel a { display: inline-block; color: var(--studio-focus); margin-top: 8px; }
 .vast-limits { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 14px 0; }
-.vast-key-row { display: flex; align-items: flex-end; gap: 6px; }
-.vast-key-row button { flex: none; }
+.vast-account-panel { max-width: 560px; }
+.vast-account-panel form { display: grid; gap: 10px; }
 #vastSearch { width: 100%; }
 .vast-controls dl, .vast-task dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.45fr); gap: 6px 12px; font-size: 13px; }
 .vast-controls dt, .vast-task dt { color: var(--studio-muted); }
 .vast-controls dd, .vast-task dd { margin: 0; overflow-wrap: anywhere; }
-.vast-controls [data-error] { color: #ffb3b3; }
+.vast-controls [data-error], #view-vast-accounts [data-error] { color: #ffb3b3; }
 .vast-task { padding: 22px; }
 .vast-task h3 { margin: 5px 0; }
 .vast-task video { display: block; width: 100%; max-height: 65vh; margin: 12px 0; background: #090b0e; }
 @media (max-width: 450px) {
-  .vast-key-row { align-items: stretch; flex-direction: column; }
   .vast-task { padding: 14px; }
 }
