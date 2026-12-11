@@ -10,6 +10,27 @@ export function fitsLimits(offer, maxHour, maxMinutes) {
 function compareOffers(a,b) {
   return a.minutes - b.minutes || a.estimatedCost - b.estimatedCost || a.id - b.id;
 }
+// Broaden only a read-only search. Renting still checks the owner's confirmed limits.
+export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId) {
+  const search = async cap => (await provider.search(spec,cap,undefined,1440))
+    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,1440));
+  const affordable=await search(maxHour);
+  let offer=affordable.find(o=>o.minutes<=maxMinutes);
+  if(offer)return {offer};
+
+  const candidates=[...affordable,...await search(Infinity)];
+  offer=candidates.filter(o=>fitsLimits(o,maxHour,maxMinutes)).sort(compareOffers)[0];
+  if(offer)return {offer};
+  const cheapestFirst=(a,b)=>a.hour-b.hour || compareOffers(a,b);
+  const sameRate=candidates.filter(o=>o.hour<=maxHour).sort(compareOffers)[0];
+  const sameTime=candidates.filter(o=>o.minutes<=maxMinutes).sort(cheapestFirst)[0];
+  const alternatives=[sameRate,sameTime].filter(Boolean);
+  if(!alternatives.length && candidates.length)alternatives.push(candidates.sort(cheapestFirst)[0]);
+  return {alternatives:alternatives.map(o=>({
+    name:o.name, hour:o.hour, minutes:o.minutes, estimatedCost:o.estimatedCost,
+    maxHour:o.hour>maxHour?Math.ceil(o.hour*10000)/10000:maxHour, maxMinutes:Math.max(maxMinutes,o.minutes)
+  }))};
+}
 const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
 const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on an empty host.
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
@@ -80,7 +101,7 @@ export function createVastProvider(getKey, request = fetch) {
     const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
-      limit:100,order:[['dph_total','asc']],dph_total:{lte:maxHour},...(id?{id:{eq:id}}:{})};
+      limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     async function listings(order) {
       const data = await api('POST','v0/bundles',{...body,order});
@@ -100,6 +121,8 @@ export function createVastProvider(getKey, request = fetch) {
           offers.set(offer.id,offer);
       }
     }
+    const failed=batches.find(batch=>batch.status==='rejected');
+    if(!offers.size && failed)throw failed.reason;
     return [...offers.values()].sort(compareOffers);
   }
   async function rent(offer, label, callback, token) {

@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { Transform } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, fitsLimits, DEFAULT_MAX_HOUR } from './provider.js';
+import { createVastProvider, findGpuOptions, DEFAULT_MAX_HOUR } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { models, prepareMedia, revision, verifyOutput } from './workflow.js';
@@ -123,10 +123,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? 90);
     if(!Number.isFinite(maxHour) || maxHour<=0 || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>1440)
       throw bad('Masukkan batas tarif positif dan batas sewa 1–1440 menit.');
-    const offers=await provider.search(src.spec,maxHour,undefined,maxMinutes);
-    const offer=offers.find(o=>fitsLimits(o,maxHour,maxMinutes));
-    if(!offer)throw bad('Belum ada GPU yang cocok dengan tarif dan batas waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
+    const {offer,alternatives}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes);
     jobs.source(src.id);
+    if(!offer){
+      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives});
+      throw bad('Belum ada GPU yang cocok dengan tarif dan batas waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
+    }
     const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,maxHour,maxMinutes});
     res.status(201).json(jobs.publicJob(j));

@@ -19,6 +19,10 @@
 .vast-account-panel { max-width: 560px; }
 .vast-account-panel form { display: grid; gap: 10px; }
 #vastSearch { width: 100%; }
+#vastOptions { margin: 10px 0 16px; }
+#vastOptions article { padding: 10px 0; border-top: 1px solid var(--studio-border); }
+#vastOptions button { max-width: 100%; min-height: 44px; white-space: normal; }
+#vastSelected summary { cursor: pointer; padding: 8px 0; }
 .vast-controls dl, .vast-task dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.45fr); gap: 6px 12px; font-size: 13px; }
 .vast-controls dt, .vast-task dt { color: var(--studio-muted); }
 .vast-controls dd, .vast-task dd { margin: 0; overflow-wrap: anywhere; }

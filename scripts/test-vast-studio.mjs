@@ -9,7 +9,7 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import { nativeGraph, models, verifyOutput } from '../vast/workflow.js';
-import { createVastProvider, offerInfo, needs, fitsLimits } from '../vast/provider.js';
+import { createVastProvider, offerInfo, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
 
@@ -75,6 +75,32 @@ test('budgeted selection checks host architecture, transfer, time and budget bef
   assert.equal(fitsLimits({...offer,estimatedCost:.80,hour:.4},.4,90),true);
   assert.equal(fitsLimits({...offer,estimatedCost:.20,hour:.401},.4,90),false);
   assert.equal(fitsLimits({...offer,cpuArch:undefined},1,90),false);
+});
+
+test('a search with no exact match offers only compatible, observed alternatives with explicit new limits',async()=>{
+  const rows=[{...offer,id:1,hour:.35,minutes:75},{...offer,id:2,hour:.42,minutes:57},
+    {...offer,id:3,hour:.43,minutes:42},{...offer,id:4,hour:.20,minutes:25,cpuArch:'arm64'}];
+  const caps=[];
+  const provider={search:async(_spec,cap)=>{caps.push(cap);return rows.filter(o=>o.hour<=cap);}};
+  const lookup=()=>findGpuOptions(provider,spec,.40,60);
+  let result=await lookup();
+  assert.deepEqual(caps,[.40,Infinity]);
+  assert.deepEqual(result.alternatives.map(o=>[o.hour,o.maxHour,o.maxMinutes]),[[.35,.40,75],[.42,.42,60]]);
+  rows.splice(0,rows.length,{...offer,id:5,hour:.5,minutes:70});
+  result=await lookup();
+  assert.deepEqual(result.alternatives.map(o=>[o.maxHour,o.maxMinutes]),[[.5,70]]);
+  rows.length=0;assert.deepEqual((await lookup()).alternatives,[]);
+  rows.push({...offer,id:6,hour:.4,minutes:60});caps.length=0;
+  assert.equal((await lookup()).offer.id,6);assert.deepEqual(caps,[.4]);
+  const api=createVastProvider(()=>'test',async(_url,init)=>{
+    assert.ok(!('dph_total' in JSON.parse(init.body)));return Response.json({offers:[]});
+  });
+  assert.deepEqual(await api.search(spec,Infinity),[]);
+  const offline=createVastProvider(()=>'test',async(_url,init)=>{
+    if(JSON.parse(init.body).order[0][0]==='gpu_mem_bw')throw Error('transport');
+    return Response.json({offers:[]});
+  });
+  await assert.rejects(offline.search(spec,.4),/terhubung/);
 });
 
 test('old or repriced offers cannot rent; stage measurements survive restart',async t=>{
@@ -235,8 +261,12 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   form.set('video',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'v.mp4');
   const receipt=await (await call('/o/sources',{method:'POST',body:form,headers:heads})).json();
   assert.equal(receipt.photoName,'p.png');assert.equal(blobs.size,2);assert.equal(creates,0);
-  const again=async(maxHour,sourceId=receipt.id)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({sourceId,maxHour})});
+  const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({sourceId,maxHour,maxMinutes:60,includeAlternatives})});
+  const empty=await again(.40,receipt.id,true);
+  assert.equal(empty.status,200);const options=await empty.json();
+  assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.55);
+  assert.equal(options.alternatives[0].maxMinutes,60);assert.equal(creates,0);
   assert.equal((await again('')).status,409); // The fixture costs 0.55/hour, above the default.
   assert.equal((await again(.5)).status,409);assert.equal((await again(1,randomUUID())).status,410);
   const r=await again(.55);const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
