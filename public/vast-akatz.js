@@ -12,6 +12,7 @@
   const quoteKey = 'vanta.vast.selectedQuote';
   let sources = () => ({}), selected = false, ready = false, busy = false;
   let quote = null, inputVersion = 0, jobVersion = 0, pendingHistory = null, jobs = [];
+  let historyVisible=false, historyStream=null, historyReadQueued=false, readingLive=false;
   let lastCard = '', connected = null, statusVersion = 0;
   const elem = (tag, text) => {const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
 
@@ -24,7 +25,7 @@
     const data=await response.json().catch(()=>({}));
     if(response.status===401 && data.error==='Silakan login ke VANTA terlebih dahulu.'){
       const inPool=document.getElementById('view-vast-accounts').classList.contains('active');
-      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':'/?workflow=vastAkatzE3'));
+      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':historyVisible?'/?view=history':'/?workflow=vastAkatzE3'));
       throw Error('Masuk ke Vanta untuk melanjutkan.');
     }
     if(!response.ok){const error=new Error(data.error || 'Permintaan Vast.ai gagal.');error.status=response.status;throw error;}
@@ -304,21 +305,48 @@
       Promise.all([status(),refresh(),pushState().catch(()=>message('NotifyState','Status notifikasi perangkat belum tersedia.'))]).catch(error=>message('Feedback',error.message,true));
     }else if(busy){message('Feedback','');}
   }
+  // A change received during an older read needs one more snapshot after that read ends.
+  async function readLiveHistory() {
+    historyReadQueued=true;
+    if(readingLive)return;
+    readingLive=true;
+    try{
+      while(historyVisible && !document.hidden && historyReadQueued){
+        historyReadQueued=false;
+        if(pendingHistory)await pendingHistory;
+        await refresh();
+      }
+    }catch{ /* The normal poll or EventSource reconnect will request a fresh snapshot. */ }
+    finally{readingLive=false;}
+  }
+  function watchHistory(visible) {
+    historyVisible=visible;
+    if(!visible || document.hidden){
+      historyStream?.close();historyStream=null;historyReadQueued=false;return;
+    }
+    if('EventSource' in window && !historyStream){
+      historyStream=new EventSource('/api/vast/history/events');
+      historyStream.onmessage=readLiveHistory;
+    }
+  }
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:phase[j.state],
-      error:j.error,video:j.spec.videoName,resultUrl:j.output?.url,canCancel:canCancel(j),
+      live:!j.releasedAt && !['done','failed'].includes(j.state)?{
+        stage:phase[j.state] || j.state,progress:j.progress,reportedAt:j.reportedAt || j.progress?.at || j.started
+      }:null,error:j.error,video:j.spec.videoName,resultUrl:j.output?.url,canCancel:canCancel(j),
       details:[['Tahap',phase[j.state] || j.state],['Foto',j.spec.photoName],['Video',j.spec.videoName],
         ['Keluaran',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],...jobRows(j)]}));
   }
   const report=error=>message('Feedback',error.message,true);
   document.addEventListener('visibilitychange',()=>{
-    if(!document.hidden && (selected || jobs.some(j=>!j.releasedAt)))refresh().catch(report);
+    watchHistory(historyVisible);
+    if(!document.hidden && (historyVisible || selected || jobs.some(j=>!j.releasedAt)))refresh().catch(report);
   });
   setInterval(()=>{
-    if(!document.hidden && jobs.some(j=>!j.releasedAt))refresh().catch(report);
+    if(!document.hidden && (jobs.some(j=>!j.releasedAt) || (historyVisible && historyStream?.readyState!==1)))refresh().catch(report);
     if(quote && quote.state!=='expired' && quote.expires<=Date.now()){showQuote({...quote,state:'expired'});message('Feedback','Penawaran kedaluwarsa. Tekan Cari pengganti. Referensi masih tersimpan.');}
   },5000);
-  window.vantaVast={bindSources(reader){sources=reader;},get connected(){return connected;},status,select,mediaChanged,refresh,historyItems,cancel};
+  window.vantaVast={bindSources(reader){sources=reader;},get connected(){return connected;},status,select,mediaChanged,refresh,historyItems,watchHistory,cancel};
 })();

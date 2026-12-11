@@ -43,3 +43,13 @@
 #vastDecisions section > div { display: flex; flex-wrap: wrap; gap: 8px; }
 #vastDecisions button { min-height: 44px; padding: 8px 12px; border-radius: 8px; }
 #vastDecisions .primary-btn { background: var(--studio-focus,#bbff52); color: #101410; }
+
+.nora-gallery-caption .vast-history-progress, #noraViewerStatus .vast-history-progress {
+  display: grid; gap: 4px; margin-top: 5px; color: var(--studio-text,#edf2f7);
+  white-space: normal; overflow-wrap: anywhere; font-size: 12px; line-height: 1.4;
+}
+.nora-gallery-caption [data-vast-progress], .nora-gallery-caption .vast-history-progress span {
+  white-space: normal; overflow: visible;
+}
+.vast-history-progress progress { width: 100%; max-width: 19rem; height: 6px; accent-color: var(--studio-focus,#bbff52); }
+.vast-history-progress small { color: var(--studio-muted,#a7b3c1); }

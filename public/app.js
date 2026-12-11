@@ -60,6 +60,7 @@ function switchView(view){
   $('#sidebar').classList.remove('open');
   $('#sidebarOverlay')?.classList.remove('visible');
   document.body.classList.remove('sidebar-open');
+  window.vantaVast?.watchHistory(view==='history');
   if(view==='history'){
     renderHistory();
     window.vantaVast?.refresh().catch(error=>toast(error.message,true));
@@ -1344,7 +1345,9 @@ $('#vastOpenWorkflow').onclick=()=>{
   if(state.workflow!=='vastAkatzE3')$('[data-workflow="vastAkatzE3"]').click();
 };
 const launchParams=new URLSearchParams(location.search);
-if(launchParams.get('view')==='vast-accounts'){
+if(launchParams.get('view')==='history'){
+  switchView('history');
+}else if(launchParams.get('view')==='vast-accounts'){
   switchView('vast-accounts');
 }else if(launchParams.get('workflow')==='vastAkatzE3'){
   $('[data-workflow="vastAkatzE3"]').click();

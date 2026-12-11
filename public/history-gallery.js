@@ -71,6 +71,27 @@
     }
     return '';
   }
+  function liveMarkup(live,detail=false){
+    if(!live)return '';
+    const {stage,progress,reportedAt}=live;
+    const parts=[];
+    if(progress?.segment)parts.push('Segmen '+progress.segment+'/'+progress.segments);
+    if(progress?.max)parts.push('Langkah '+progress.value+'/'+progress.max);
+    const meter=progress?.max?'<progress aria-label="Langkah pada tahap ini" value="'+safeText(progress.value)+'" max="'+safeText(progress.max)+'"></progress>':'';
+    const stamp=reportedAt?new Date(reportedAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'';
+    return '<span class="vast-history-progress"><b>'+safeText(stage)+'</b>'+
+      (parts.length?'<span>'+safeText(parts.join(' · '))+'</span>':'')+meter+
+      (detail && stamp?'<small>Laporan terakhir '+safeText(stamp)+'</small>':'')+'</span>';
+  }
+  function updateLiveTiles(root,visible){
+    const hosts=root.querySelectorAll('[data-vast-progress]');
+    if(!hosts.length)return;
+    const visibleJobs=new Map(visible.map(t=>[String(t.taskId),t.live]));
+    for(const host of hosts){
+      const markup=liveMarkup(visibleJobs.get(host.dataset.vastProgress));
+      if(host.dataset.rendered!==markup){host.innerHTML=markup;host.dataset.rendered=markup;}
+    }
+  }
   function tileHTML(p,t){
     const id=idOf(p,t),isDone=t.status==='success',media=isDone?mediaOf(p,t):null;
     const poster=posterOf(p,t);
@@ -87,7 +108,8 @@
       '<span class="nora-gallery-chip '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>'+
       (p==='motion'?'<span class="nora-gallery-play" aria-hidden="true">▶</span>':'')+'</div>'+
       '<div class="nora-gallery-caption"><strong title="'+safeText(labelOf(p,t))+'">'+safeText(labelOf(p,t))+'</strong>'+
-      '<span>'+safeText(type)+' · '+safeText(dateString(dateOf(p,t)))+'</span></div></button></article>';
+      '<span>'+safeText(type)+' · '+safeText(dateString(dateOf(p,t)))+'</span>'+
+      (t.live?'<span data-vast-progress="'+safeText(id)+'"></span>':'')+'</div></button></article>';
   }
   const signatures={image:'',motion:''};
   function refreshDurations(){
@@ -110,7 +132,7 @@
     // Exclude hidden pages from the DOM, including their image/video requests.
     // Polling can refresh statuses without reloading already visible thumbnails.
     const signature=JSON.stringify([pages[p],sorted.length,...visible.map(t=>
-      [idOf(p,t),t.status,labelOf(p,t),t.statusDetail||'',t.providerProgress?.lastUpdatedAt||'',t.resultUrls?.[0]||t.resultUrl||'',Boolean(t.hasFrameDiagnostics),
+      [idOf(p,t),t.status,labelOf(p,t),t.provider==='vast'?Boolean(t.live):t.statusDetail||'',t.providerProgress?.lastUpdatedAt||'',t.resultUrls?.[0]||t.resultUrl||'',Boolean(t.hasFrameDiagnostics),
        t.references?.[0]||'',t.error||'',t.finishedAt||''])]);
     if(signatures[p]!==signature){
       signatures[p]=signature;
@@ -120,12 +142,16 @@
         '<p>Hasil generasi akan muncul di galeri ini.</p></div>';
       root.querySelectorAll('img').forEach(img=>{img.addEventListener('error',()=>{img.hidden=true;});});
     }
+    if(p==='motion')updateLiveTiles(root,visible);
     if(state.modalProvider===p&&state.modalId){
-      if(!visible.some(t=>idOf(p,t)===state.modalId))close();
+      if(!visible.some(t=>idOf(p,t)===state.modalId) && !(state.openedVast && current()))close();
       else drawModal();
     }
   }
-  function current(){return state[state.modalProvider]?.find(t=>idOf(state.modalProvider,t)===state.modalId);}
+  function current(){
+    const listed=state[state.modalProvider]?.find(t=>idOf(state.modalProvider,t)===state.modalId);
+    return listed || (state.openedVast && window.vantaVast?.historyItems().find(t=>String(t.taskId)===state.modalId));
+  }
   function getIndex(){return state.modalProvider?
     visibleItems(state.modalProvider).findIndex(t=>idOf(state.modalProvider,t)===state.modalId):-1;}
   function actions(p,t){
@@ -197,7 +223,7 @@
   }
   function showModal(p,id){
     const item=state[p].find(t=>idOf(p,t)===String(id));if(!item)return;
-    state.modalProvider=p;state.modalId=String(id);
+    state.modalProvider=p;state.modalId=String(id);state.openedVast=item.provider==='vast';
     state.focus=document.activeElement;
     element('noraGalleryViewer').classList.remove('hidden');
     document.body.classList.add('modal-open');
@@ -209,9 +235,9 @@
     const idx=getIndex(),count=visibleItems(p).length,media=mediaOf(p,t),poster=posterOf(p,t);
     element('noraViewerContext').textContent=p==='image'?'KIE.AI · IMAGE GALLERY':t.provider==='vast'?'VAST.AI · MOTION GALLERY':'RUNNINGHUB · MOTION GALLERY';
     element('noraViewerTitle').textContent=labelOf(p,t);
-    element('noraViewerCounter').textContent=(idx+1)+' / '+count;
-    element('noraViewerPrev').disabled=count<=1;
-    element('noraViewerNext').disabled=count<=1;
+    element('noraViewerCounter').textContent=idx>=0?(idx+1)+' / '+count:'';
+    element('noraViewerPrev').disabled=idx<0||count<=1;
+    element('noraViewerNext').disabled=idx<0||count<=1;
     const host=element('noraViewerMedia');
     const file=media||poster;
     const mediaSignature=JSON.stringify([p,idOf(p,t),file,Boolean(media),t.status==='success',t.status==='failed']);
@@ -231,7 +257,7 @@
       else if(file)host.innerHTML='<img class="nora-viewer-image" alt="Gambar referensi" src="'+safeText(file)+'">';
       else host.innerHTML='<div class="nora-viewer-media-empty"><span>◇</span><p>'+safeText(t.status==='failed'?'Generasi gagal':'Hasil belum tersedia')+'</p></div>';
     }
-    element('noraViewerStatus').innerHTML='<span class="nora-gallery-chip static '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>';
+    element('noraViewerStatus').innerHTML='<span class="nora-gallery-chip static '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>'+liveMarkup(t.live,true);
     element('noraViewerMeta').innerHTML=detailMeta(p,t);
     const actionMarkup=actions(p,t);
     if(element('noraViewerActions').innerHTML!==actionMarkup)element('noraViewerActions').innerHTML=actionMarkup;
@@ -245,7 +271,7 @@
   function move(n){
     const index=getIndex(),list=state.modalProvider?visibleItems(state.modalProvider):[];if(index<0||!list.length)return;
     const next=(index+n+list.length)%list.length;
-    state.modalId=idOf(state.modalProvider,list[next]);
+    state.modalId=idOf(state.modalProvider,list[next]);state.openedVast=list[next].provider==='vast';
     drawModal();
   }
   function close(){
@@ -253,7 +279,7 @@
     setImageExpanded(false);
     modal.classList.add('hidden');
     const video=element('noraViewerMedia')?.querySelector('video');if(video){video.pause();video.removeAttribute('src');video.load();}
-    state.modalProvider=null;state.modalId=null;state.mediaSignature=null;
+    state.openedVast=false;state.modalProvider=null;state.modalId=null;state.mediaSignature=null;
     document.body.classList.remove('modal-open');
     if(state.focus?.isConnected)state.focus.focus({preventScroll:true});
   }

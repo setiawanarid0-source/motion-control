@@ -44,7 +44,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
   const provider=override || createVastProvider(getKey,request), origin=trustedOrigin(env);
-  const jobs=createVastJobs({dir,provider,origin,resultExists:j=>results.exists(j,{size:j.pendingProof.bytes,sha256:j.sha256})});
+  const viewers=new Set();
+  function notifyHistory() {
+    for(const res of viewers){
+      if(res.destroyed || res.writableEnded){viewers.delete(res);continue;}
+      try { if(!res.write('data: changed\n\n'))res.destroy(); }
+      catch { viewers.delete(res);res.destroy(); }
+    }
+  }
+  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>results.exists(j,{size:j.pendingProof.bytes,sha256:j.sha256})});
   const notifications=createRentalNotifications(dir,origin);
   const owner=express.Router(),worker=express.Router(), receiving=new Set();
   const configured=()=>Boolean(getKey() || override);
@@ -112,6 +120,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
+  // Only signal changes. Job data is fetched through the usual authenticated history request.
+  owner.get('/history/events',(req,res)=>{
+    res.set({'Content-Type':'text/event-stream','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'});
+    res.flushHeaders();
+    res.write('retry: 3000\ndata: snapshot\n\n');
+    viewers.add(res);
+    const heartbeat=setInterval(()=>{if(!res.write(': keepalive\n\n'))res.end();},20000);
+    heartbeat.unref();
+    res.once('close',()=>{clearInterval(heartbeat);viewers.delete(res);});
+  });
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
