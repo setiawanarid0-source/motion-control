@@ -26,7 +26,7 @@ for(const id of ['view-create','view-image-create','view-history','view-image-hi
   assert.ok(html.includes('id="'+id+'"'),'Missing dashboard component '+id);
 assert.ok(html.includes('id="kieRefs" type="file"')&&html.includes('multiple hidden'),'Edit has max-two multi-reference upload');
 assert.ok(html.includes('kie-ui.js?v=')&&html.includes('styles.css?v=20261018'),'Versioned user UI');
-assert.ok(app.includes("'image-create':'Image Generation'")&&app.includes("if(view==='history')renderHistory()"),
+assert.ok(app.includes("'image-create':'Image Generation'")&&/if\(view==='history'\)\s*\{?\s*renderHistory\(\)/.test(app),
   'Image routing cannot break existing RunningHub History');
 assert.ok(image.includes('files.length>2')&&image.includes("data-image-mode"),'Two-reference guard and Create/Edit modes');
 assert.ok(image.includes('data-nav-group')&&image.includes('touchend'),'Expandable sidebar and swipe drawer');

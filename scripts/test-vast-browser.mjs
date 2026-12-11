@@ -1,39 +1,103 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import express from 'express';
+import multer from 'multer';
 import { chromium } from 'playwright-core';
 
-const app=express();
-const jobs=[];
-const quote={id:'fixture',state:'quoted',expires:Date.now()+300000,maxMinutes:90,spec:{width:1080,height:1920,duration:21},
-  offer:{id:42,name:'GPU uji',vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:1.2,minutes:29,estimatedCost:.71}};
-let rents=0;
+const app=express(), jobs=[], quotes=[], rentals=[];
+const upload=multer().fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
+let releaseOffer, receivedOffer;
+const firstRequest=new Promise(resolve=>{receivedOffer=resolve;});
+const pause=new Promise(resolve=>{releaseOffer=resolve;});
+const pool={accounts:[{id:'fixture',name:'Account 01',canGenerate:true,status:{billingVersion:'NEW',balancePoint:30}}]};
+app.get(['/api/session','/api/accounts/status'],(_req,res)=>res.json(pool));
 app.get('/api/vast/status',(_req,res)=>res.json({configured:true,storage:true,origin:true,canSaveKey:true}));
-app.get('/api/vast/jobs',(_req,res)=>res.json({jobs}));
-app.post('/api/vast/quotes',(_req,res)=>res.json(quote));
-app.post('/api/vast/jobs/fixture/generate',(_req,res)=>{
-  rents++;const j={...quote,started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};jobs.push(j);res.json(j);
+app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
+app.post('/api/vast/quotes',upload,async(req,res)=>{
+  const [photo]=req.files.photo,[video]=req.files.video;
+  const job={id:'offer-'+(quotes.length+1),state:'quoted',expires:Date.now()+300000,maxMinutes:90,
+    spec:{width:1080,height:1920,duration:21,photoName:photo.originalname,videoName:video.originalname},
+    offer:{id:42,name:'GPU uji',vram:96,ram:192,cores:16,disk:100,ingress:0,egress:.02,hour:1.2,minutes:29,estimatedCost:.71}};
+  quotes.push(job);
+  if(quotes.length===1){receivedOffer();await pause;}
+  res.json(job);
 });
+app.post('/api/vast/jobs/:id/generate',(req,res)=>{
+  rentals.push(req.params.id);
+  const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
+  jobs.push(j);res.json(j);
+});
+app.use('/api',(_req,res)=>res.json({accounts:[],models:[],tasks:[],restoredIds:[]}));
 app.use(express.static('public'));
 const server=app.listen(0,'127.0.0.1');
-await new Promise(r=>server.once('listening',r));
+await new Promise(resolve=>server.once('listening',resolve));
+const base='http://127.0.0.1:'+server.address().port;
 const executablePath=['/usr/bin/google-chrome',chromium.executablePath()].find(p=>fs.existsSync(p));
 const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
 try{
-  const page=await browser.newPage({viewport:{width:393,height:851}});
-  const errors=[];page.on('pageerror',e=>errors.push(e.message));
-  await page.goto('http://127.0.0.1:'+server.address().port+'/vast-akatz.html');
-  await page.locator('#search:enabled').waitFor();assert.ok(await page.locator('#generate').isDisabled());
-  await page.locator('#photo').setInputFiles({name:'p.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
-  await page.locator('#video').setInputFiles({name:'v.mp4',mimeType:'video/mp4',buffer:Buffer.from('fixture')});
-  await page.locator('#search').click();await page.locator('#generate:enabled').waitFor();assert.equal(rents,0);
-  assert.match(await page.locator('#selected').innerText(),/Tarif GPU \+ disk/);
-  await page.locator('#generate').click();await page.locator('#jobs .job').waitFor();assert.equal(rents,1);
-  await page.locator('#jobs summary').click();assert.match(await page.locator('#jobs dl').innerText(),/Instance\s+#123/);
+  const page=await browser.newPage({viewport:{width:1280,height:900}});
+  page.setDefaultTimeout(8000);
+  const errors=[],legacySubmissions=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('request',r=>{if(r.method()==='POST' && new URL(r.url()).pathname.startsWith('/api/generate'))legacySubmissions.push(r.url());});
+  await page.route('https://**',r=>r.abort());
+  await page.goto(base);
+  const cards=page.locator('#workflowList > .workflow-card'),vast=cards.nth(0),rife=cards.nth(1);
+  assert.deepEqual((await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.workflow))).slice(0,3),['vastAkatzE3','rife60','motionflyHD']);
+  assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
+  const initial=page.url();
+  const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');
+  await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
+  await video.setInputFiles({name:'driver.mp4',mimeType:'video/mp4',buffer:Buffer.from('fixture')});
+  await vast.click();
+  assert.equal(page.url(),initial);
+  assert.equal(await page.locator('#view-create input[type="file"]').count(),2);
+  assert.ok(await page.locator('#imageDrop').isVisible() && await page.locator('#videoDrop').isVisible());
+  assert.ok(await page.locator('#accountSelect').isHidden() && await page.locator('#generateBtn').isHidden());
+  assert.ok(await page.locator('#vastGenerate').isDisabled());
+  await page.locator('#vastSearch').click();
+  await firstRequest;
+  // Drag/drop updates the common source state even if input.files still holds the earlier photo.
+  await page.locator('#imageDrop').evaluate(drop=>{
+    const data=new DataTransfer();data.items.add(new File(['replacement'],'photo2.png',{type:'image/png'}));
+    drop.dispatchEvent(new DragEvent('drop',{dataTransfer:data,bubbles:true,cancelable:true}));
+  });
+  releaseOffer();
+  await page.locator('#vastSearch:enabled').waitFor();
+  assert.ok(await page.locator('#vastGenerate').isDisabled());
+  assert.ok(await page.locator('#vastSelected').isHidden());
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Tarif GPU \+ disk/);
+  assert.equal(rentals.length,0);
+  // Switching to a video-only workflow and back retains both sources and the selected offer.
+  await rife.click();assert.ok(await page.locator('#imageDrop').isHidden());
+  assert.ok(await page.locator('#accountSelect').isVisible() && await page.locator('#vastControls').isHidden());
+  await vast.click();
+  assert.equal(page.url(),initial);assert.match(await page.locator('#imagePreview').innerText(),/photo2.png/);
   for(const width of [360,800,1280]){
-    await page.setViewportSize({width,height:850});
-    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'Viewport '+width);
+    await page.setViewportSize({width,height:900});
+    const bounds=await page.locator('#vastControls').boundingBox();
+    assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1,'Inline controls fit at '+width+' px');
   }
-  assert.deepEqual(errors,[]);
-  console.log('Vast quote, separate rent action and cost history verified at 360, 800 and 1280 px.');
-}finally{await browser.close();server.close();}
+  await page.locator('#vastGenerate').click();
+  await page.locator('#vastTask:not([hidden])').waitFor();assert.deepEqual(rentals,['offer-2']);
+  await page.locator('#vastJob summary').click();
+  assert.match(await page.locator('#vastJob dl').innerText(),/Instance\s+#123/);
+  const result='/api/vast/jobs/offer-2/video';
+  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),charges:.62,chargesAt:Date.now(),
+    output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
+  await page.locator('[data-nav-group="history"]').click();
+  await page.locator('[data-view="history"]').click();
+  await page.locator('[data-history-filter="success"]').click();
+  await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').click();
+  assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
+  assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
+  assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
+  assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);
+  await page.goto(base+'/?workflow=vastAkatzE3');
+  assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
+  console.log('PASS: Akatz E v3 above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
+}finally{releaseOffer();await browser.close();server.close();}
