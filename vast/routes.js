@@ -87,7 +87,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       ]);
       for (const r of receipts) if (r.status==='rejected') throw r.reason;
       const [reference,guide]=receipts.map(r=>r.value);
-      const spec={...source.spec,inputBytes:reference.size+guide.size};
+      const spec={...source.spec,inputBytes:reference.size+guide.size,
+        photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
       const offers=await provider.search(spec,maxHour);
       if (!offers.length) throw bad('Belum ada GPU yang memenuhi kebutuhan klip dan batas tarif ini.',409);
       const j=jobs.createQuote({id,spec,graph:source.graph,photo:reference,video:guide,offer:offers[0],maxHour,maxMinutes});

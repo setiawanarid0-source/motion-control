@@ -17,8 +17,8 @@ async function api(path, method='GET',body){
   if(body instanceof FormData)options.body=body;
   else if(body){headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
   const response=await fetch('/api/vast/'+path,options);
-  if(response.status===401 && path!=='credential'){location.assign('/login.html?next=%2Fvast-akatz.html');throw Error('Masuk ke Vanta untuk melanjutkan.');}
   const data=await response.json().catch(()=>({}));
+  if(response.status===401 && data.error==='Silakan login ke VANTA terlebih dahulu.'){location.assign('/login.html?next=%2Fvast-akatz.html');throw Error('Masuk ke Vanta untuk melanjutkan.');}
   if(!response.ok)throw Error(data.error || 'Vanta tidak dapat menyelesaikan permintaan.');return data;
 }
 function controls(){
@@ -36,7 +36,7 @@ function offerRows(o){return [
 function showQuote(j) {
   quote=j;el('selected').hidden=!j;
   if(j){const o=j.offer;el('gpuName').textContent=o.name;
-    pairs(el('specs'),[...offerRows(o),['Output',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],
+    pairs(el('specs'),[...offerRows(o),...(j.spec.photoName?[['Foto',j.spec.photoName],['Video',j.spec.videoName]]:[]),['Output',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],
       ['Estimasi waktu','± '+o.minutes+' menit termasuk penyiapan'],['Estimasi total',usd(o.estimatedCost)+' termasuk perkiraan transfer'],
       ['Batas sewa',j.maxMinutes+' menit']]);
     el('quoteAge').textContent='Penawaran #'+o.id+' · berlaku hingga '+when(j.expires)+'. Estimasi awal memakai perkiraan kecepatan GPU dan unduhan model.';
