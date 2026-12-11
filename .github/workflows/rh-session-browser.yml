@@ -34,6 +34,9 @@ jobs:
         run: node scripts/test-rh-session-browser.mjs
         env:
           RH_TEST_BROWSER: ${{ matrix.browser }}
+      - name: Verify Vast workflow quote, rent action and mobile layout
+        if: matrix.browser == 'chromium'
+        run: node scripts/test-vast-browser.mjs
       - name: Save synthetic-session screenshots
         if: always()
         uses: actions/upload-artifact@v4

@@ -215,14 +215,15 @@ export function turbo8GraphForInputs(options){
   return graph;
 }
 
-function buildTurbo8Graph({imageName,videoName,source,characterLoraFile,turboLoraFile},temporal){
+function buildTurbo8Graph({imageName,videoName,source,characterLoraFile,turboLoraFile,localModels=false},temporal){
   assertAkatzBaseline(source);
   const usesPublicTurbo=source.akatzRecipe==='turbo8-ref2v';
-  if(!file(imageName)||!file(videoName)||!lora(characterLoraFile)||(!usesPublicTurbo&&!lora(turboLoraFile)))
+  const validLora=localModels?name=>typeof name==='string'&&/^[a-zA-Z0-9._-]+\.safetensors$/.test(name):lora;
+  if(!file(imageName)||!file(videoName)||!validLora(characterLoraFile)||(!usesPublicTurbo&&!validLora(turboLoraFile)))
     throw Error('Referensi atau receipt model Akatz Turbo8 belum valid.');
   if(source.totalFrames>362){
     const prototypeSource={...source,totalFrames:362,akatzExpression:false,akatzFaceControl:false,akatzSubjectMask:false};
-    const prototype=buildTurbo8Graph({imageName,videoName,source:prototypeSource,characterLoraFile,turboLoraFile},turbo8TemporalPlan(prototypeSource));
+    const prototype=buildTurbo8Graph({imageName,videoName,source:prototypeSource,characterLoraFile,turboLoraFile,localModels},turbo8TemporalPlan(prototypeSource));
     return withAkatzVariant(extendTurbo8Graph(prototype,source,temporal),source,temporal.segments);
   }
   const graph=editorApi();
@@ -249,6 +250,14 @@ function buildTurbo8Graph({imageName,videoName,source,characterLoraFile,turboLor
   else graph['6']={class_type:'RHLoraLoader',inputs:{model:['1',0],clip:['2',0],lora_name:'',
     file_name:turboLoraFile,strength_model:1,strength_clip:0}};
   graph['7'].inputs.file_name=characterLoraFile;
+  if(localModels){
+    for(const id of ['6','7']){
+      const node=graph[id];
+      node.class_type='LoraLoader';
+      node.inputs.lora_name=node.inputs.file_name;
+      delete node.inputs.file_name;
+    }
+  }
   graph['1000'].inputs.video=videoName;
   for(const node of Object.values(graph)){
     if(node.class_type==='MiniMaxH3ReferenceToVideo'){
