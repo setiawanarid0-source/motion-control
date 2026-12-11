@@ -18,6 +18,13 @@ app.post('/api/vast/credential',express.json(),(req,res)=>{
   assert.equal(req.body.key,testKey);saves++;configured=true;
   res.json({configured});
 });
+const historyFeeds=new Set();
+app.get('/api/vast/history/events',(_req,res)=>{
+  res.set('Content-Type','text/event-stream');
+  res.write('retry: 400\ndata: snapshot\n\n');historyFeeds.add(res);
+  res.once('close',()=>historyFeeds.delete(res));
+});
+function announceHistory(){for(const feed of historyFeeds)feed.write('data: changed\n\n');}
 app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
 app.post('/api/vast/quotes',upload,async(req,res)=>{
   const [photo]=req.files.photo,[video]=req.files.video;
@@ -132,18 +139,36 @@ try{
   await notice.getByRole('button',{name:'Lanjutkan +10 menit',exact:true}).click();
   await page.locator('#vastDecisions[hidden]').waitFor({state:'attached'});
   assert.deepEqual(decisions,['extend']);assert.equal(rentals.length,1);
+  await page.locator('[data-nav-group="history"]').click();
+  await page.locator('[data-view="history"]').click();
+  await page.locator('[data-history-filter="process"]').click();
+  const tile=page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]');
+  await tile.getByText('Segmen 3/4 · Langkah 5/8').waitFor();
+  await tile.click();
+  await page.locator('#noraViewerStatus').getByText('Segmen 3/4 · Langkah 5/8').waitFor();
+  assert.equal(historyFeeds.size,1);
+  // No refresh or navigation between worker progress, stage change and the finished MP4.
+  jobs[0].progress={segment:4,segments:4,value:2,max:8,at:Date.now()};announceHistory();
+  await page.locator('#noraViewerStatus').getByText('Segmen 4/4 · Langkah 2/8').waitFor({timeout:3500});
+  assert.match(await tile.textContent(),/Segmen 4\/4 · Langkah 2\/8/);
+  for(const feed of historyFeeds)feed.end();
+  Object.assign(jobs[0],{state:'rife',progress:null});
+  await page.locator('#noraViewerStatus').getByText('Interpolasi RIFE').waitFor({timeout:3500});
+  assert.equal(await page.locator('#noraViewerStatus progress').count(),0);
   const result='/api/vast/jobs/offer-2/video';
   Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),charges:.62,chargesAt:Date.now(),
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
-  await page.locator('[data-nav-group="history"]').click();
-  await page.locator('[data-view="history"]').click();
-  await page.locator('[data-history-filter="success"]').click();
-  await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').click();
+  announceHistory();
+  await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
+  assert.equal(await tile.count(),0);
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
   assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);
+  await page.goto(base+'/?view=history');
+  assert.ok(await page.locator('#view-history.active').isVisible());
+  await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').waitFor();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
   await page.goto(base+'/?view=vast-accounts');

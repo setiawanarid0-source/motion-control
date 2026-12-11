@@ -15,7 +15,7 @@ const EXTENSION = 10 * 60000;
 const roundUp = dollars => Math.ceil(dollars * 10000) / 10000;
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-export function createVastJobs({dir, provider, origin, resultExists=async()=>false, clock=Date.now}) {
+export function createVastJobs({dir, provider, origin, resultExists=async()=>false, onChange=()=>{}, clock=Date.now}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const jobs = new Map(), busy = new Map(), polling = new Set();
   for (const name of fs.readdirSync(dir)) {
@@ -34,6 +34,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         j.phaseMs ??= {};
         j.phaseMs[j.state]=(j.phaseMs[j.state] || 0)+Math.max(0,now-j.phaseStarted);
       }
+      j.stateChangedAt=now;
       j.progress=null;
       j.phaseStarted=timedPhases.has(patch.state)?now:null;
     }
@@ -43,6 +44,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
+    if(j.started && (patch.state || patch.progress || patch.instance || patch.chargesAt || patch.deadline)) onChange();
     return j;
   }
   function createQuote({id=randomUUID(),offer,spec,graph,photo,video,maxHour,maxMinutes}) {
@@ -155,7 +157,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const phaseMs={...j.phaseMs};
     if (j.phaseStarted!=null && timedPhases.has(j.state))
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
-    return {id:j.id,state:j.state,progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,
+    return {id:j.id,state:j.state,reportedAt:Math.max(j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes),phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,

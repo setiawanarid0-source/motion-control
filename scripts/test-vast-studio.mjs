@@ -238,6 +238,19 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:heads})));assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
+  const controller=new AbortController();t.after(()=>controller.abort());
+  const feed=await call('/o/history/events',{signal:controller.signal});
+  assert.match(feed.headers.get('content-type'),/text\/event-stream/);
+  const reader=feed.body.getReader(), decoder=new TextDecoder();
+  assert.match(decoder.decode((await reader.read()).value),/data: snapshot/);
+  try {
+    const update=await call(remote+'/event',{method:'POST',headers:{...auth,'Content-Type':'application/json'},
+      body:JSON.stringify({stage:'render',progress:{segment:1,segments:2,value:3,max:8}})});
+    assert.equal(update.status,200);
+    assert.match(decoder.decode((await reader.read()).value),/data: changed/);
+    const {jobs:running}=await (await call('/o/jobs')).json();
+    assert.equal(running[0].progress.value,3);assert.ok(running[0].reportedAt>=running[0].started);
+  }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].inputs.frame_rate,60);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
