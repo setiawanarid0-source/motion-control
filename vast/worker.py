@@ -156,6 +156,10 @@ class VantaReleaseH3Models:
 NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
 """)
 
+    if manifest.get('memoryProfile'):
+        node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
+        download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
+
     def install():
         for name in list(REPOS)[1:]:
             clone(name)
@@ -224,8 +228,8 @@ def await_output(prompt_id, graph, client, proc, ws):
                     node = str(data.get('node'))
                     active_node = node
                     kind = graph.get(node, {}).get('class_type')
-                    if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'SamplerCustomAdvanced']:
-                        phase = {'RIFEInterpolation': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
+                    if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
+                        phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
                             event(phase, progress={'reset': True, **segments.get(node, {})})
                             last_phase = phase
@@ -233,7 +237,7 @@ def await_output(prompt_id, graph, client, proc, ws):
                         continue
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
                     node = str(data.get('node') or active_node)
-                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife'}.get(graph.get(node, {}).get('class_type'))
+                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get(node, {}).get('class_type'))
                     if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
                         event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
                         last_progress = time.monotonic()
@@ -271,7 +275,10 @@ def await_output(prompt_id, graph, client, proc, ws):
 def render(manifest):
     graph = manifest['graph']
     log = (WORK / 'comfy.log').open('ab')
-    proc = subprocess.Popen([sys.executable, 'main.py', '--listen', '127.0.0.1', '--port', '8188',
+    memory_flags = []
+    if manifest.get('memoryProfile'):
+        memory_flags = ['--cache-none', '--reserve-vram', '2' if manifest.get('compact16') else '1']
+    proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags, '--listen', '127.0.0.1', '--port', '8188',
                              '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log)
     try:
         for _ in range(180):

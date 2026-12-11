@@ -13,12 +13,12 @@
   const sourceKey='vanta.vast.savedSource';
   const minuteKey='vanta.vast.maxMinutes';
   const savedMinutes=Number(sessionStorage.getItem(minuteKey));
-  if(Number.isInteger(savedMinutes) && savedMinutes>=1 && savedMinutes<=1440)el('Minutes').value=String(savedMinutes);
+  if(Number.isInteger(savedMinutes) && savedMinutes>=1 && savedMinutes<=60)el('Minutes').value=String(savedMinutes);
   const rate=value=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4}).format(value);
   let noMatch=false;
   const hourKey='vanta.vast.maxHour';
   const savedHour=sessionStorage.getItem(hourKey);
-  if(Number.isFinite(Number(savedHour)) && Number(savedHour)>0)el('Hour').value=savedHour;
+  if(Number.isFinite(Number(savedHour)) && Number(savedHour)>0 && Number(savedHour)<=.40)el('Hour').value=savedHour;
   let savedSource=null;
   try{
     const stored=JSON.parse(sessionStorage.getItem(sourceKey));
@@ -85,11 +85,15 @@
       sessionStorage.setItem(quoteKey,job.id);
       const o=job.offer;el('GpuName').textContent=o.name;
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Perkiraan selesai',o.minutes+' menit termasuk persiapan'],
+        ...(o.estimate?[['Dasar waktu render',o.estimate.samples?'Median '+o.estimate.samples+' render E v3 serupa pada model GPU ini':'Perkiraan awal · belum ada pengukuran GPU ini untuk ukuran dan durasi serupa']]:[]),
         ['Estimasi total',usd(o.estimatedCost)+' termasuk transfer']]);
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit'],
           ['Perkiraan biaya transfer',usd(o.transferEstimate)]]:[]),
+        ...(o.estimate?[['Profil memori',o.compact16?'Kelas 16 GB · RIFE per satu frame':'Kelas 24 GB ke atas · RIFE per dua frame'],['Perhitungan persiapan','4 menit awal + unduhan sekitar '+o.estimate.coldGB+' GB pada 65% kecepatan '+number(o.estimate.down)+' Mbps'],
+          ['Perhitungan render',o.estimate.samples?'Waktu render dan RIFE dari job yang selesai, dengan ukuran dan jumlah segmen yang sama':
+          o.estimate.segments+' segmen × 4,5 menit + '+number(job.spec.duration)+' detik video × 0,15 menit, disesuaikan dengan resolusi dan bandwidth memori GPU'+(o.compact16?' serta perkiraan tambahan 35% untuk pemindahan model':'')]]:[]),
         ['Batas sewa',job.maxMinutes+' menit termasuk persiapan']]);
       el('QuoteAge').textContent=job.state==='expired' || job.expires<=Date.now()?
         'Penawaran sebelumnya sudah tidak aktif. Referensi masih tersimpan.':
@@ -117,6 +121,10 @@
       const card=elem('article');
       card.append(elem('strong',moreMoney && moreTime?'Pilihan dengan tarif dan waktu lebih tinggi':moreTime?'Tetap di tarif Anda':'Tetap dalam batas waktu Anda'));
       card.append(elem('p',a.name+' · '+rate(a.hour)+'/jam · sekitar '+a.minutes+' menit · estimasi total '+usd(a.estimatedCost)+' termasuk transfer'));
+      if(a.maxHour>.40 || a.maxMinutes>60){
+        card.append(elem('p','Melebihi batas E v3. Anda bisa mencari lagi dengan batas semula.'));
+        area.append(card);continue;
+      }
       const apply=elem('button','Cari dengan batas '+limits);
       apply.type='button';apply.className='secondary-btn';
       apply.onclick=()=>{
@@ -379,6 +387,7 @@
       if(!quote && !sources().photo && !sources().video){
         if(!savedSource && found.sourceId && found.mediaExpires>Date.now())
           rememberSource({id:found.sourceId,expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
+        if(found.maxHour>.40 || found.maxMinutes>60){showQuote(null);return;}
         el('Hour').value=String(found.maxHour ?? 0.40);
         el('Minutes').value=String(found.maxMinutes);
         showQuote(found);message('Feedback',found.notice || 'Penawaran sebelumnya memakai foto dan video yang tertera di atas.');

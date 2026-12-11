@@ -62,6 +62,53 @@ export function nativeGraph(source) {
   return result;
 }
 
+// Convert a staged E v3 graph (including reference pairs saved before this release).
+// Keep each sampler, seed, context latent and crop. Only the image joins and output change.
+export function compactGraph(staged, spec, smallGpu=false) {
+  const graph=structuredClone(staged);
+  const final=graph['490'], rife=graph[final.inputs.images[0]];
+  const handoff=graph[rife.inputs.images[0]], segments=[];
+  function collect([id]) {
+    const {class_type,inputs}=graph[id];
+    if(class_type==='ImageBatch'){
+      collect(inputs.image1);collect(inputs.image2);
+    }else if(class_type==='ImageCrop')segments.push(id);
+    else throw Error('Susunan segmen E v3 tidak dikenali.');
+  }
+  collect(handoff.inputs.images);
+  // Short legacy graphs loaded the whole guide once and sliced it at each window.
+  const first=graph['1000'];
+  for(const crop of segments.slice(1)){
+    const id=String(Number(crop)-15),node=graph[id];
+    if(node.class_type==='ImageFromBatch' && node.inputs.image[0]==='1000')
+      graph[id]={class_type:'VHS_LoadVideo',inputs:{...first.inputs,skip_first_frames:node.inputs.batch_index,frame_load_cap:node.inputs.length}};
+  }
+  first.inputs.frame_load_cap ||= Math.min(spec.frames,124);
+  let previous=null;
+  for(const [index,crop] of segments.entries()){
+    const id='vast_part_'+index;
+    const loader=graph[String(Number(crop)-15)];
+    if(loader?.class_type!=='VHS_LoadVideo')throw Error('Sumber segmen E v3 tidak dikenali.');
+    if(previous)loader.inputs.skip_first_frames=[previous,1];
+    const next=segments[index+1];
+    graph[id]={class_type:'VantaStoreSegment',inputs:{images:[crop,0],
+      next_start:next?graph[String(Number(next)-15)].inputs.skip_first_frames:0,
+      ...(previous?{previous:[previous,0]}:{})}};
+    previous=id;
+  }
+  graph['490']={class_type:'VantaRifeEncode',inputs:{segments:[previous,0],frames:spec.frames,
+    output_frames:spec.outputFrames,audio:Boolean(final.inputs.audio),crf:final.inputs.crf,model_name:rife.inputs.model_name,
+    batch_size:smallGpu?1:rife.inputs.batch_size}};
+  const keep={};
+  function visit(id){
+    if(keep[id])return;
+    keep[id]=graph[id];
+    for(const link of Object.values(graph[id].inputs))if(Array.isArray(link))visit(link[0]);
+  }
+  visit('490');
+  return keep;
+}
+
 export async function prepareMedia(video, image) {
   const source = await prepareTurbo8Input(video, 'standard', image);
   try {
@@ -74,7 +121,7 @@ export async function prepareMedia(video, image) {
     } catch { /* The full-rate video always supplies the expression reference. */ }
     const spec = {frames: source.totalFrames, width: source.outputWidth, height: source.outputHeight,
       duration: source.totalFrames / 24, hasAudio: source.hasAudio, fps: 60,
-      outputFrames: Math.floor(source.totalFrames / 24 * 60), cues: expressionCues.length};
+      outputFrames: Math.floor(source.totalFrames * 5 / 2), cues: expressionCues.length};
     return {spec, graph: nativeGraph({...source, expressionCues, seed: randomInt(2 ** 32)}),
       photo: source.referenceFile.path, video: source.file.path, release: source.release};
   } catch (err) { await source.release(); throw err; }
