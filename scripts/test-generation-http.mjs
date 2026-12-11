@@ -66,7 +66,7 @@ try{
   assert.ok(defaultEditor.headers.get('content-disposition').includes(TURBO8_CALIBRATED_EDITOR_FILENAME));
   const editor=await defaultEditor.json();
   assert.equal(editor.extra.vanta_export.source_revision,TURBO8_CALIBRATED_REVISION);
-  assert.deepEqual(editor.extra.vanta_export.sampling_shift,{video:6,audio:3});
+  assert.deepEqual(editor.extra.vanta_export.sampling_shift,{video:12,audio:3});
   assert.deepEqual(editor,await explicitE.json());
   const jobId=crypto.randomUUID();
   const form=(mode='standard',workflow='motionflyHD')=>{

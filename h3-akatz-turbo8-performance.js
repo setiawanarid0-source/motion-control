@@ -18,24 +18,33 @@ function intervals(samples,begin,end,predicate,minSamples){
   return result;
 }
 
+// Keep coverage from the start through the end of a busy window. Reserve
+// space for both eyes and mouth when both have measured events.
+function spreadEvents(events,limit){
+  if(events.length<=limit)return events;
+  if(limit===1)return [events[0]];
+  return Array.from({length:limit},(_,i)=>events[Math.round(i*(events.length-1)/(limit-1))]);
+}
+
 export function performancePrompt(segment,samples){
   const first=segment.loadStart,limit=first+segment.inputFrames;
-  const begin=Math.ceil(first/2),end=Math.ceil(limit/2);
-  if(!samples||samples.length<end)return instructions;
-  const moments=[];
+  const begin=Math.ceil(first/2),end=Math.min(Math.ceil(limit/2),samples?.length??0);
+  if(begin>=end)return instructions;
+  const mouth=[],eyes=[];
   const seconds=frame=>(frame/24).toFixed(2);
   for(const [value,label] of mouthNames.entries()){
     if(value===0)continue;
     for(const [a,b] of intervals(samples,begin,end,x=>(x&7)===value,3))
-      moments.push([a,label+' from '+seconds(2*a-first)+' to '+seconds(Math.min(2*b,limit)-first)+' s']);
+      mouth.push([a,label+' from '+seconds(2*a-first)+' to '+seconds(Math.min(2*b,limit)-first)+' s']);
   }
   for(const [a,b] of intervals(samples,begin,end,x=>(x&8)!==0,1)){
     const timing=b-a<4?'around '+seconds(a+b-1-first):'from '+seconds(2*a-first)+' to '+seconds(Math.min(2*b,limit)-first);
-    moments.push([a,'eyelids narrow '+timing+' s']);
+    eyes.push([a,'eyelids narrow '+timing+' s']);
   }
-  // Small, reliable observations only. Rapid speech or ambiguous tracking
-  // still has the unmodified full-rate visual reference.
-  if(!moments.length||moments.length>10)return instructions;
+  if(!mouth.length&&!eyes.length)return instructions;
+  mouth.sort((a,b)=>a[0]-b[0]);
+  const mouthLimit=Math.min(mouth.length,10-Math.min(5,eyes.length));
+  const moments=[...spreadEvents(mouth,mouthLimit),...spreadEvents(eyes,10-mouthLimit)];
   return instructions+' Timing observed in this section of <Video 1>: '+moments.sort((a,b)=>a[0]-b[0]).map(x=>x[1]).join(', ')+'.';
 }
 
