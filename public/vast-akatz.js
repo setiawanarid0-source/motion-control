@@ -37,6 +37,7 @@
     const {photo,video}=sources();
     el('Search').disabled=!selected || !ready || busy || !photo || !video;
     const refreshOffer=quote && (quote.state==='expired' || quote.expires<=Date.now() || !withinBudget(quote));
+    el('Generate').dataset.action=refreshOffer?'refresh':'rent';
     el('Generate').querySelector('span').textContent=refreshOffer?'Cari pengganti':'Generate · sewa GPU';
     el('Generate').disabled=!selected || !ready || busy || !quote;
     for(const id of ['Hour','Minutes'])el(id).disabled=busy;
@@ -129,9 +130,10 @@
   };
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy)return;
+    const refreshOnly=el('Generate').dataset.action==='refresh';
     const id=quote.id,version=inputVersion;busy=true;controls();message('Feedback','Memeriksa kembali GPU dan tarif…');
     try{
-      const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1});
+      const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1,refreshOnly});
       if(!job.started){
         if(version===inputVersion && selected){showQuote(job);message('Feedback',job.notice || 'Periksa penawaran terbaru.',job.state==='expired');}
         return;

@@ -66,19 +66,19 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     return save(j,{state:'quoted',offer,expires:clock()+QUOTE_LIFE,
       notice:reason+' Penawaran baru tersedia. Periksa biaya dan waktu, lalu tekan Generate untuk menyetujui.'});
   }
-  async function generate(j, version=1) {
+  async function generate(j, version=1, refreshOnly=false) {
     if (!j) throw bad('Penawaran tidak ditemukan.',404);
     if (busy.has(j.id)) return busy.get(j.id);
-    const pending=generateOnce(j,version);
+    const pending=generateOnce(j,version,refreshOnly);
     busy.set(j.id,pending);
     try { return await pending; } finally { busy.delete(j.id); }
   }
-  async function generateOnce(j, version) {
+  async function generateOnce(j, version, refreshOnly) {
     if (j.started) return j;
     if (!origin) throw bad('Alamat pengiriman Vanta belum tersedia.',503);
     if (clock()-j.created>=RETENTION) throw bad('Masa simpan referensi berakhir. Unggah media kembali.',410);
     if (version!==(j.quoteVersion || 1)) return j;
-    if (j.state==='expired' || j.expires<=clock() || !fitsBudget(j.offer,j.maxMinutes))
+    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsBudget(j.offer,j.maxMinutes))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const [offer]=await provider.search(j.spec,j.maxHour,j.offer.id,j.maxMinutes);

@@ -201,7 +201,9 @@ test('expired quote, price increase, worker failure and rental deadline',async t
   const provider={search:async()=>[{...offer,hour:rate}],rent:async()=>123,destroy:async()=>{destroyed++;},charges:async()=>0};
   const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>now});
   let j=jobs.createQuote(quote());assert.match((await jobs.generate(j)).notice,/berubah/);assert.equal(j.started,undefined);
-  rate=.5;j=jobs.createQuote(quote());now=j.expires+1;assert.equal((await jobs.generate(j)).quoteVersion,2);assert.equal(j.started,undefined);
+  rate=.5;j=jobs.createQuote(quote());
+  await jobs.generate(j,1,true);assert.equal(j.state,'quoted');assert.ok(!j.started);
+  j=jobs.createQuote(quote());now=j.expires+1;assert.equal((await jobs.generate(j)).quoteVersion,2);assert.equal(j.started,undefined);
   j=jobs.createQuote(quote());await jobs.generate(j);now=j.deadline+1;await jobs.tick();
   assert.equal(j.state,'failed');assert.equal(destroyed,1);j=jobs.createQuote(quote());await jobs.generate(j);
   jobs.event(j,'failed','Comfy gagal');await jobs.tick();assert.equal(j.error,'Comfy gagal');assert.equal(destroyed,2);

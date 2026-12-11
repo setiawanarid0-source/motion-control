@@ -98,7 +98,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       await Promise.allSettled([source?.release?.(),...[photo,video].filter(Boolean).map(f=>fs.promises.rm(f.path,{force:true}))]);
     }
   });
-  owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1);res.status(202).json(jobs.publicJob(j));});
+  owner.post('/jobs/:id/generate',async(req,res)=>{ready();const j=await jobs.generate(owned(req),req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').slice(0,80).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
