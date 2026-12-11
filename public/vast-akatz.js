@@ -12,7 +12,7 @@
   const quoteKey = 'vanta.vast.selectedQuote';
   let sources = () => ({}), selected = false, ready = false, busy = false;
   let quote = null, inputVersion = 0, jobVersion = 0, pendingHistory = null, jobs = [];
-  let lastCard = '';
+  let lastCard = '', connected = null, statusVersion = 0;
   const elem = (tag, text) => {const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
 
   async function api(path, method='GET', body) {
@@ -23,7 +23,8 @@
     const response=await fetch('/api/vast/'+path,options);
     const data=await response.json().catch(()=>({}));
     if(response.status===401 && data.error==='Silakan login ke VANTA terlebih dahulu.'){
-      location.assign('/login.html?next='+encodeURIComponent('/?workflow=vastAkatzE3'));
+      const inPool=document.getElementById('view-vast-accounts').classList.contains('active');
+      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':'/?workflow=vastAkatzE3'));
       throw Error('Masuk ke Vanta untuk melanjutkan.');
     }
     if(!response.ok){const error=new Error(data.error || 'Permintaan Vast.ai gagal.');error.status=response.status;throw error;}
@@ -67,22 +68,37 @@
     message('Feedback','');
   }
   async function status() {
-    const s=await api('status');ready=s.configured && s.storage && s.origin;
-    el('Connection').hidden=s.configured && !s.canSaveKey;
-    el('Connection').open=!s.configured;
-    el('Connection').querySelector('summary').textContent=s.configured?'Akun Vast.ai terhubung':'Hubungkan Vast.ai';
-    el('KeyForm').hidden=!s.canSaveKey;
-    if(!s.canSaveKey && !s.configured)el('KeyHelp').textContent='Tambahkan VAST_API_KEY pada Variables layanan Vanta di Railway.';
-    el('SetupState').textContent=!s.storage || !s.origin?'Penyimpanan atau alamat pengiriman Vanta belum siap.':
-      s.configured?'':'Hubungkan akun untuk melihat penawaran GPU.';
+    const version=++statusVersion;
+    try{
+      const s=await api('status');
+      if(version!==statusVersion)return;
+      connected=s.configured;
+      ready=connected && s.storage && s.origin;
+      const account=connected?'API key Vast.ai sudah terpasang.':'API key Vast.ai belum terpasang.';
+      message('PoolState',account);
+      message('SetupState',!connected?account:ready?account:'Penyimpanan atau alamat pengiriman Vanta belum siap.');
+      el('OpenPool').hidden=connected;
+      el('KeyForm').hidden=!s.canSaveKey;
+      el('SaveKey').textContent=connected?'Ganti kunci':'Simpan kunci';
+      el('KeyHelp').textContent=s.canSaveKey?'Vanta menyimpan API key secara terenkripsi.':
+        connected?'Kunci ini dikelola di Railway.':'Tambahkan VAST_API_KEY di pengaturan layanan Vanta di Railway.';
+    }catch(error){
+      if(version!==statusVersion)return;
+      connected=null;ready=false;
+      message('PoolState',error.message,true);message('SetupState',error.message,true);
+      el('KeyForm').hidden=true;el('OpenPool').hidden=false;el('KeyHelp').textContent='';
+    }
+    if(document.getElementById('view-vast-accounts').classList.contains('active'))window.vantaKiePoolSummary?.();
     controls();
   }
   el('KeyForm').onsubmit=async event=>{
     event.preventDefault();
-    const button=event.currentTarget.querySelector('button');button.disabled=true;
+    const button=el('SaveKey');
+    if(button.disabled)return;
+    button.disabled=true;message('KeyMsg','Menyimpan kunci…');
     try{
       await api('credential','POST',{key:el('Key').value});el('Key').value='';mediaChanged();
-      message('KeyMsg','Akun terhubung.');await status();
+      message('KeyMsg','API key tersimpan.');await status();
     }catch(error){message('KeyMsg',error.message,true);}
     finally{button.disabled=false;}
   };
@@ -203,5 +219,5 @@
     if(!document.hidden && jobs.some(j=>!j.releasedAt))refresh().catch(report);
     if(quote && quote.expires<=Date.now()){showQuote(null);message('Feedback','Penawaran kedaluwarsa. Cari GPU untuk memperbarui harga.');}
   },5000);
-  window.vantaVast={bindSources(reader){sources=reader;},select,mediaChanged,refresh,historyItems,cancel};
+  window.vantaVast={bindSources(reader){sources=reader;},get connected(){return connected;},status,select,mediaChanged,refresh,historyItems,cancel};
 })();

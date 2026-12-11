@@ -41,6 +41,16 @@
     else if(dx>0&&startX<24&&!el('sidebar').classList.contains('open'))openSidebar();
   },{passive:true});
   function updateProviderIndicator(){
+    if(state.view==='vast-accounts'){
+      const configured=window.vantaVast?.connected;
+      document.querySelector('.balance-pill span').textContent='Vast.ai';
+      el('poolReadyUnit').textContent='akun terpasang';
+      el('poolCredits').textContent=configured==null?'—':configured?'1':'0';
+      el('poolCount').textContent=configured==null?'Status belum tersedia':configured?'Kunci terpasang':'Kunci belum terpasang';
+      document.querySelector('.sidebar-foot small').textContent='Vast.ai pool';
+      el('poolDot').classList.toggle('ready',configured===true);
+      return;
+    }
     const kiePage=['image-create','image-history','kie-accounts'].includes(state.view);
     const count=kiePage?kie.accounts.length:
       state.accounts.filter(a=>a.canGenerate===true).length;

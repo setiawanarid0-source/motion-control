@@ -48,7 +48,7 @@ function switchView(view){
   document.querySelectorAll('.view').forEach(v=>v.classList.toggle('active',v.id===`view-${view}`));
   document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
   const titles={create:'Motion Control','image-create':'Image Generation',history:'Motion History',
-    'image-history':'Image History',accounts:'RunningHub Pool','kie-accounts':'kie.ai Pool'};
+    'image-history':'Image History',accounts:'RunningHub Pool','kie-accounts':'kie.ai Pool','vast-accounts':'Vast.ai Pool'};
   $('#pageTitle').textContent=titles[view]||'VANTA Studio';
   const group=['create','image-create'].includes(view)?'create':
     ['history','image-history'].includes(view)?'history':'accounts';
@@ -65,6 +65,7 @@ function switchView(view){
     window.vantaVast?.refresh().catch(error=>toast(error.message,true));
   }
   if(view==='accounts')refreshAccounts();
+  if(view==='vast-accounts')window.vantaVast?.status();
   window.vantaKieNavigation?.(view);
 }
 
@@ -230,7 +231,7 @@ function runningHubPoolFunding(status){
   return known(status.remainCoins)?Number(status.remainCoins)>0?'available':'empty':'unverified';
 }
 function updatePoolSummary(){
-  if(['image-create','image-history','kie-accounts'].includes(state.view)){
+  if(['image-create','image-history','kie-accounts','vast-accounts'].includes(state.view)){
     window.vantaKiePoolSummary?.();updateGenerate();return;
   }
   const funded=state.accounts.filter(a=>a.canGenerate===true&&runningHubPoolFunding(a.status)==='available');
@@ -1337,7 +1338,15 @@ $$('.mode-card').forEach(b=>b.onclick=()=>{
 });
 initDropzone($('#imageDrop'),$('#referenceImage'),'image');initDropzone($('#videoDrop'),$('#videoReference'),'video');
 window.vantaVast?.bindSources(()=>({photo:state.image,video:state.video}));
-if(new URLSearchParams(location.search).get('workflow')==='vastAkatzE3'){
+$('#vastOpenPool').onclick=()=>switchView('vast-accounts');
+$('#vastOpenWorkflow').onclick=()=>{
+  switchView('create');
+  if(state.workflow!=='vastAkatzE3')$('[data-workflow="vastAkatzE3"]').click();
+};
+const launchParams=new URLSearchParams(location.search);
+if(launchParams.get('view')==='vast-accounts'){
+  switchView('vast-accounts');
+}else if(launchParams.get('workflow')==='vastAkatzE3'){
   $('[data-workflow="vastAkatzE3"]').click();
 }
 $('#generateBtn').onclick=generate;$('#refreshAccounts').onclick=refreshAccounts;
