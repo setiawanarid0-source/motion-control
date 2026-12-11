@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR } from './provider.js';
+import { findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -65,7 +65,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
   function createQuote({id=randomUUID(),offer,spec,graph,photo,video,maxHour,maxMinutes,sourceId,mediaExpires}) {
     const created=clock();
     const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
-      pricing:'hourly',spec,offer,maxHour:maxHour ?? DEFAULT_MAX_HOUR,maxMinutes,sourceId,mediaExpires,
+      pricing:PRICING_POLICY,spec,offer,maxHour:maxHour ?? DEFAULT_MAX_HOUR,maxMinutes,sourceId,mediaExpires,
       photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
       label:'vanta-e3-'+id};
     return saveGraph(j,graph);
@@ -100,10 +100,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     source(j.id);
     if (version!==(j.quoteVersion || 1)) return j;
     if(j.state==='source')throw bad('Cari GPU sebelum menekan Generate.',409);
-    if(j.pricing!=='hourly'){
+    if(j.pricing!==PRICING_POLICY){
       // Existing rentals keep their agreed deadline. Unused legacy quotes require a fresh approval.
-      save(j,{pricing:'hourly',maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
-      return await replaceOffer(j,'Aturan tarif berubah menjadi batas per jam.');
+      save(j,{pricing:PRICING_POLICY,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
+      return await replaceOffer(j,'Pilih penawaran baru dengan transfer gratis.');
     }
     if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(j.offer,j.maxHour,j.maxMinutes))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
@@ -111,7 +111,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const [offer]=await provider.search(j.spec,j.maxHour,j.offer.id,j.maxMinutes);
     if (!fitsLimits(offer,j.maxHour,j.maxMinutes) || offer.id!==j.offer.id || offer.machineId!==j.offer.machineId ||
         offer.minutes>j.offer.minutes || offer.estimatedCost>j.offer.estimatedCost || offer.hour>j.offer.hour ||
-        offer.ingress>j.offer.ingress || offer.egress>j.offer.egress || j.expires<=clock())
+        j.expires<=clock())
       return await replaceOffer(j,'Penawaran sebelumnya berubah atau sudah diambil.');
     source(j.id);
     const token=randomBytes(32).toString('base64url');

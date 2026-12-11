@@ -16,7 +16,7 @@ import { createVastStudio } from '../vast/routes.js';
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const spec = {frames:6,duration:.25,outputFrames:15,width:1080,height:1080,hasAudio:false};
 const listing = {id:42,machine_id:64,cpu_arch:'amd64',num_gpus:1,gpu_name:'GPU Fixture',gpu_ram:96000,cpu_ram:256000,disk_space:220,
-  cpu_cores_effective:16,inet_down:750,inet_down_cost:.001,inet_up_cost:.02,dph_total:.55};
+  cpu_cores_effective:16,inet_down:750,inet_down_cost:0,inet_up_cost:0,dph_total:.55};
 const offer = offerInfo(listing,spec);
 const root = t => {const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-vast-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));return dir;};
 const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHour:1});
@@ -91,33 +91,49 @@ test('budgeted selection checks host architecture, transfer, time and budget bef
     return Response.json({offers:candidates});
   });
   const list=await api.search(spec,.55,undefined,30);
-  assert.deepEqual(list.map(o=>o.id),[4,6]);
-  assert.ok(list[0].estimatedCost>.4 && list[0].minutes<list[1].minutes);
+  assert.deepEqual(list.map(o=>o.id),[6]);
+  assert.equal(list[0].estimatedCost,Math.ceil(.4*list[0].minutes/60*10000)/10000);
   assert.deepEqual((await api.search(spec,null,undefined,30)).map(o=>o.id),[6]);
   assert.equal(fitsLimits({...offer,estimatedCost:.80,hour:.4},.4,90),true);
   assert.equal(fitsLimits({...offer,estimatedCost:.20,hour:.401},.4,90),false);
   assert.equal(fitsLimits({...offer,cpuArch:undefined},1,90),false);
 });
 
-test('a search with no exact match offers only compatible, observed alternatives with explicit new limits',async()=>{
-  const rows=[{...offer,id:1,hour:.35,minutes:75},{...offer,id:2,hour:.42,minutes:57},
-    {...offer,id:3,hour:.43,minutes:42},{...offer,id:4,hour:.20,minutes:25,cpuArch:'arm64'}];
-  const caps=[];
-  const provider={search:async(_spec,cap)=>{caps.push(cap);return rows.filter(o=>o.hour<=cap);}};
-  const lookup=()=>findGpuOptions(provider,spec,.40,60);
-  let result=await lookup();
-  assert.deepEqual(caps,[.40,Infinity]);
-  assert.deepEqual(result.alternatives.map(o=>[o.hour,o.maxHour,o.maxMinutes]),[[.35,.40,75],[.42,.42,60]]);
-  rows.splice(0,rows.length,{...offer,id:5,hour:.5,minutes:70});
-  result=await lookup();
-  assert.deepEqual(result.alternatives.map(o=>[o.maxHour,o.maxMinutes]),[[.5,70]]);
-  rows.length=0;assert.deepEqual((await lookup()).alternatives,[]);
-  rows.push({...offer,id:6,hour:.4,minutes:60});caps.length=0;
-  assert.equal((await lookup()).offer.id,6);assert.deepEqual(caps,[.4]);
-  const api=createVastProvider(()=>'test',async(_url,init)=>{
-    assert.ok(!('dph_total' in JSON.parse(init.body)));return Response.json({offers:[]});
+test('search, recheck and rental only accept explicit free network traffic both ways',async()=>{
+  for(const field of ['inet_down_cost','inet_up_cost']){
+    for(const value of [undefined,null,' ',false,[],.00000001,'0.01',-1]){
+      assert.equal(offerInfo({...listing,[field]:value},spec),null);
+    }
+    assert.equal(offerInfo({...listing,[field]:'0.0000'},spec).transferEstimate,0);
+  }
+  let requests=0;
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    requests++;
+    const body=JSON.parse(init.body);
+    assert.deepEqual(body.inet_down_cost,{eq:0});assert.deepEqual(body.inet_up_cost,{eq:0});
+    return Response.json({offers:[{...listing,inet_up_cost:.001}]});
   });
-  assert.deepEqual(await api.search(spec,Infinity),[]);
+  assert.deepEqual(await api.search(spec,1,listing.id),[]);
+  assert.deepEqual((await findGpuOptions(api,spec,.3,60)).alternatives,[]);
+  const reads=requests;
+  await assert.rejects(api.rent({...offer,egress:.01},'test','unused','unused'),/transfer/);
+  assert.equal(requests,reads);
+});
+
+test('a search with no exact match offers only compatible, observed alternatives with explicit new limits',async()=>{
+  const rows=[{...offer,id:1,hour:.30,minutes:55},{...offer,id:2,hour:.39,minutes:42},
+    {...offer,id:3,hour:.25,minutes:25,egress:.0001},{...offer,id:4,hour:.20,minutes:25,cpuArch:'arm64'},
+    {...offer,id:5,hour:.41,minutes:25},{...offer,id:6,hour:.30,minutes:61}];
+  const caps=[];
+  const provider={search:async(_spec,cap)=>{caps.push(cap);return rows;}};
+  const lookup=()=>findGpuOptions(provider,spec,.35,45);
+  let result=await lookup();
+  assert.deepEqual(caps,[.35,.40]);
+  assert.deepEqual(result.alternatives.map(o=>[o.hour,o.maxHour,o.maxMinutes]),[[.30,.35,55],[.39,.39,45]]);
+  rows.splice(0,2);
+  assert.deepEqual((await lookup()).alternatives,[]);
+  rows.push({...offer,id:7,hour:.35,minutes:45});caps.length=0;
+  assert.equal((await lookup()).offer.id,7);assert.deepEqual(caps,[.35]);
   const offline=createVastProvider(()=>'test',async(_url,init)=>{
     if(JSON.parse(init.body).order[0][0]==='gpu_mem_bw')throw Error('transport');
     return Response.json({offers:[]});
@@ -134,11 +150,16 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
     const j=jobs.createQuote({...quote(),offer:invalid});
     const q=await jobs.generate(j);assert.equal(q.started,undefined);assert.equal(q.quoteVersion,2);
   }
-  for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,hour:1.1}]){
+  for(const invalid of [{...offer,cpuArch:'arm64'},{...offer,minutes:31},{...offer,hour:1.1},{...offer,ingress:.02},{...offer,egress:.03},{...offer,ingress:undefined}]){
     fresh=invalid;
     const q=await jobs.generate(jobs.createQuote(quote()));assert.equal(q.state,'expired');assert.equal(q.started,undefined);
   }
   assert.equal(rents,0);fresh=offer;
+  const legacy=jobs.createQuote(quote());
+  jobs.save(legacy,{pricing:'hourly',offer:{...offer,ingress:.025,transferEstimate:1.33}});
+  await jobs.generate(legacy);
+  assert.equal(legacy.pricing,'hourly-free-transfer');assert.equal(legacy.quoteVersion,2);
+  assert.equal(legacy.offer.transferEstimate,0);assert.equal(rents,0);
   let j=jobs.createQuote(quote());await jobs.generate(j);
   jobs.event(j,'setup');now+=4000;jobs.event(j,'setup');now+=6000;jobs.event(j,'render');
   jobs=createVastJobs(options);j=jobs.get(j.id);
@@ -148,9 +169,9 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
 });
 
 test('fastest within the full budget, cheaper for a tie, including the performance page',async()=>{
-  const fast={...listing,id:74,gpu_mem_bw:2000,inet_down:3000,dph_total:1.30,inet_down_cost:.00335};
+  const fast={...listing,id:74,gpu_mem_bw:2000,inet_down:3000,dph_total:1.30};
   const fasterOffer=offerInfo(fast,spec);
-  assert.ok(fasterOffer.estimatedCost>.36 && fasterOffer.estimatedCost<.4,JSON.stringify(fasterOffer));
+  assert.equal(fasterOffer.estimatedCost,Math.ceil(fasterOffer.minutes/60*1.30*10000)/10000);
   const api=createVastProvider(()=>'fixture',async(_url,init)=>{
     const order=JSON.parse(init.body).order[0][0];
     return Response.json({offers:order==='gpu_mem_bw'?[fast,{...fast,id:75,dph_total:1.31}]:[listing]});
