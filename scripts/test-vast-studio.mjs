@@ -53,6 +53,42 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
 });
 
+test('saving a Vast credential verifies only the canonical instance URL and preserves the previous key on failure',async t=>{
+  const dir=root(t), storage={ready:true}, calls=[];
+  const app=express();app.use(express.json());
+  const original='fixture-original-key', replacement='fixture-replacement-key';
+  let reply='ok';
+  const request=async(raw,init)=>{
+    const url=new URL(raw);calls.push(url.pathname);
+    assert.equal(url.origin,'https://console.vast.ai');
+    assert.equal(url.pathname,'/api/v1/instances/');
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');
+    assert.deepEqual(JSON.parse(url.searchParams.get('select_filters')),{label:{eq:'vanta-connection-check'}});
+    assert.equal(init.headers.Authorization,'Bearer '+(reply==='ok'?original:replacement));
+    if(reply==='redirect')return Response.redirect('https://example.invalid/',301);
+    if(reply==='invalid')return Response.json({success:false,error:'auth_error'},{status:404});
+    if(reply==='offline')throw new TypeError('fetch failed');
+    return Response.json({success:true,instances:[]});
+  };
+  const studio=createVastStudio({dataDir:dir,env:{APP_MASTER_KEY:'fixture'},media:storage,results:storage,
+    encrypt:key=>'stored:'+hash(key),decrypt:value=>value.slice(7),watch:false,request});
+  app.use('/api/vast',studio.owner);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port+'/api/vast';
+  const save=key=>fetch(base+'/credential',{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},body:JSON.stringify({key})});
+  assert.equal((await (await fetch(base+'/status')).json()).configured,false);
+  assert.deepEqual(await (await save(original)).json(),{configured:true});
+  const vault=path.join(dir,'vast-e3','credential.enc');
+  assert.equal(fs.readFileSync(vault,'utf8'),'stored:'+hash(original));
+  assert.equal((await (await fetch(base+'/status')).json()).configured,true);
+  for(const [mode,status,message] of [['invalid',401,/Kunci API ditolak/],['redirect',502,/pengalihan/],['offline',502,/gagal terhubung/]]){
+    reply=mode;const res=await save(replacement);
+    assert.equal(res.status,status);assert.match((await res.json()).error,message);
+    assert.equal(fs.readFileSync(vault,'utf8'),'stored:'+hash(original));
+  }
+  assert.equal(calls.length,4);
+});
+
 test('lost create response survives restart; receipt and release retries never create another lease',async t=>{
   const dir=root(t);let now=1e12,creates=0,deletes=0;
   const provider={search:async()=>[offer],rent:async()=>{creates++;throw Error('lost response');},
