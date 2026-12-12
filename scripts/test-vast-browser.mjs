@@ -13,6 +13,12 @@ const pause=new Promise(resolve=>{releaseOffer=resolve;});
 const pool={accounts:[{id:'fixture',name:'Account 01',canGenerate:true,status:{billingVersion:'NEW',balancePoint:30}}]};
 app.get(['/api/session','/api/accounts/status'],(_req,res)=>res.json(pool));
 app.get('/api/vast/status',(_req,res)=>res.json({configured,storage:true,origin:true,canSaveKey}));
+let balanceReads=0,credit=3.15;
+app.get('/api/vast/credit',(_req,res)=>{
+  balanceReads++;
+  res.json({checkedAt:Date.UTC(2026,11,12,18,30),credit,creditField:'credit',
+    instanceCost:0.35,creditIssue:credit===null?'denied':null});
+});
 app.post('/api/vast/credential',express.json(),(req,res)=>{
   assert.equal(req.get('x-vanta-action'),'vast');
   assert.equal(req.body.key,testKey);saves++;configured=true;
@@ -136,9 +142,23 @@ try{
   await page.locator('#view-vast-accounts.active #vastKey').waitFor();
   assert.equal(await page.locator('[data-nav-group="accounts"]').getAttribute('aria-expanded'),'true');
   assert.equal(await page.locator('#vastKey').getAttribute('type'),'password');
+  assert.equal(balanceReads,0);assert.ok(await page.locator('#vastCreditPanel').isHidden());
   await page.locator('#vastKey').fill(testKey);
   await page.locator('#vastSaveKey').click();
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
+  const balance=page.locator('#vastCreditValue');
+  await balance.getByText(/3,15/).waitFor();
+  assert.equal(balanceReads,1);
+  assert.match(await page.locator('#vastUsageValue').innerText(),/0,35/);
+  assert.match(await page.locator('#vastUsageLabel').innerText(),/12 Des \(UTC\)/);
+  assert.match(await page.locator('#vastCreditTime').innerText(),/13 Des.*WIB/);
+  const updateCredit=page.getByRole('button',{name:'Perbarui saldo Vast.ai'});
+  credit=null;await updateCredit.click();
+  await page.locator('#vastCreditNote').getByText(/izin API key/).waitFor();
+  assert.equal(await balance.innerText(),'—');
+  credit=0;await updateCredit.click();await balance.getByText(/0,00/).waitFor();
+  assert.equal(balanceReads,3);
+  assert.equal(await page.locator('#view-vast-accounts a[href="https://cloud.vast.ai/billing/"]').count(),1);
   assert.equal(await page.locator('#vastKey').inputValue(),'');
   assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
   await page.locator('#vastOpenWorkflow').click();
@@ -378,6 +398,11 @@ try{
   assert.equal(uploads.length,2);assert.equal(rentals.length,1);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
+  await balance.getByText(/0,00/).waitFor();
+  assert.equal(balanceReads,4);
+  await page.setViewportSize({width:360,height:780});
+  assert.ok(await updateCredit.isVisible());
+  assert.ok(await page.locator('#view-vast-accounts').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.equal(await page.locator('#vastKey').inputValue(),'');
   canSaveKey=false;await page.reload();
   await page.getByText('Kunci ini dikelola di Railway.').waitFor();

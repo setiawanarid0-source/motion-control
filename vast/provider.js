@@ -276,9 +276,24 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       if(e.providerStatus!==404 || e.providerCode!=='not_found')throw e;
     }
   }
-  async function charges(id, start) {
+  async function accountCredit() {
+    let user;
+    try { user=await api('GET','v0/users/current'); }
+    catch (error) {
+      if(error.providerIssue!=='redirect')throw error;
+      // Only use the known Vast origin, never the Location header with our bearer token.
+      user=await api('GET','v0/users/current/');
+    }
+    // The user record can contain a separate accounting balance as well as prepaid credit.
+    const field=Object.hasOwn(user,'credit')?'credit':'balance';
+    const value=user[field];
+    if((typeof value!=='number' && !(typeof value==='string' && /^-?\d+(?:\.\d+)?$/.test(value.trim()))) ||
+       !Number.isFinite(Number(value))) throw Error('Nilai kredit tidak tersedia.');
+    return {amount:Number(value),field};
+  }
+  async function instanceCharges(id, start, end) {
     const day = Math.floor(start/86400000)*86400;
-    const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(Date.now()/1000)},type:{in:['instance']}}),format:'table',latest_first:'true',limit:'100'});
+    const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(end/1000)},type:{in:['instance']}}),format:'table',latest_first:'true',limit:'100'});
     let total = 0, matched = false;
     const seen=new Set();
     do {
@@ -286,7 +301,10 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       const data = await api('GET','v0/charges/?'+query);
       if (!Array.isArray(data.results)) throw Object.assign(Error('Laporan tagihan tidak lengkap.'),{providerIssue:'format'});
       for (const v of data.results) {
-        if (v?.source !== 'instance-'+id || (v.type && v.type!=='instance')) continue;
+        if (v?.type && v.type!=='instance') continue;
+        if (id!==null && v?.source!=='instance-'+id) continue;
+        if (id===null && v?.type!=='instance' && !/^instance-\d+$/.test(v?.source))
+          throw Error('Jenis tagihan tidak tersedia.');
         if (!['number','string'].includes(typeof v.amount) || !String(v.amount).trim() || !nonnegative(v.amount))
           throw Object.assign(Error('Nilai tagihan tidak valid.'),{providerIssue:'amount'});
         matched=true;
@@ -297,7 +315,9 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       seen.add(data.next_token);
       query.set('after_token',data.next_token);
     } while(true);
-    return matched ? total : null;
+    return matched || id===null ? total : null;
   }
-  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges};
+  const charges=(id,start)=>instanceCharges(id,start,Date.now());
+  const dailyCharges=now=>instanceCharges(null,now,now);
+  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges,accountCredit,dailyCharges};
 }

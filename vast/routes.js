@@ -72,6 +72,38 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.get('/status',(_req,res)=>res.json({configured:configured(),storage:media.ready && results.ready,
     origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision}));
+  // This is separate from readiness and pricing. A restricted billing key must not block rendering.
+  function creditIssue(reason) {
+    if(reason?.providerStatus===403)return 'denied';
+    if(reason?.providerStatus===401)return 'invalid';
+    if(reason?.providerStatus===429)return 'busy';
+    return 'unavailable';
+  }
+  let creditRead,credentialVersion=0;
+  async function readCredit() {
+    const now=Date.now();
+    const [credit,usage]=await Promise.allSettled([provider.accountCredit(),provider.dailyCharges(now)]);
+    return {
+      checkedAt:now,
+      credit:credit.status==='fulfilled'?credit.value.amount:null,
+      creditField:credit.status==='fulfilled'?credit.value.field:null,
+      creditIssue:credit.status==='rejected'?creditIssue(credit.reason):null,
+      instanceCost:usage.status==='fulfilled'?usage.value:null,
+      usageIssue:usage.status==='rejected'?creditIssue(usage.reason):null
+    };
+  }
+  owner.get('/credit',async(_req,res)=>{
+    if(!configured())throw bad('Pasang API key Vast.ai terlebih dahulu.',409);
+    const version=credentialVersion;
+    const pending=creditRead ??= readCredit();
+    try {
+      const result=await pending;
+      if(version!==credentialVersion)throw bad('Akun berubah. Perbarui saldo.',409);
+      res.json(result);
+    } finally {
+      if(creditRead===pending)creditRead=null;
+    }
+  });
   owner.get('/notifications/key',(_req,res)=>res.json({key:notifications.publicKey()}));
   owner.post('/notifications/device',(req,res)=>{
     notifications.publicKey();notifications.subscribe(req.body);res.sendStatus(204);
@@ -90,6 +122,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     await createVastProvider(()=>value,request).listLabel('vanta-connection-check');
     fs.writeFileSync(vault+'.new',encrypt(value),{mode:0o600,flush:true});
     fs.renameSync(vault+'.new',vault);
+    credentialVersion++;
+    creditRead=null;
     res.json({configured:true});
   });
   function requireReady(req,res,next) {ready();next();}
