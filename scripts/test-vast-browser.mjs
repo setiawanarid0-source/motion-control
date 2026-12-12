@@ -163,8 +163,15 @@ try{
   assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
   await page.locator('#vastOpenWorkflow').click();
   assert.equal(await vast.getAttribute('aria-pressed'),'true');
+  const minutes=page.locator('#vastMinutes');
+  assert.equal(await minutes.inputValue(),'60');
+  await minutes.fill('0');await page.locator('#vastSearch').click();
+  await page.locator('#vastFeedback').getByText(/menit bulat/).waitFor();
+  assert.equal(uploads.length,0);assert.equal(quotes.length,0);
+  await minutes.fill('90');assert.ok(await minutes.evaluate(input=>input.checkValidity()));
   await page.locator('#vastSearch').click();
   await firstRequest;
+  assert.equal(quotes[0].maxHour,.40);assert.equal(quotes[0].maxMinutes,90);
   // Drag/drop updates the common source state even if input.files still holds the earlier photo.
   await page.locator('#imageDrop').evaluate(drop=>{
     const data=new DataTransfer();data.items.add(new File(['replacement'],'photo2.png',{type:'image/png'}));
@@ -368,25 +375,30 @@ try{
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   assert.equal(Number(await page.locator('#vastHour').inputValue()),.5);
+  await minutes.fill('90');
   await page.locator('#vastHour').fill('0,55');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
-  assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,60);
+  assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,90);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 90 menit/);
   await page.locator('#vastList input[value="43"]').check();
   await page.reload();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(Number(await page.locator('#vastHour').inputValue()),.55);
+  assert.equal(await minutes.inputValue(),'90');
   assert.equal(await page.locator('#vastList input:checked').inputValue(),'43');
   assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
   await page.getByRole('button',{name:'Cari GPU lain'}).click();
   await page.getByRole('heading',{name:/GPU berikutnya/}).waitFor();
   assert.equal(uploads.length,2);assert.equal(rentals.length,1);
   assert.equal(quotes.at(-1).maxHour,.55);
+  assert.equal(quotes.at(-1).maxMinutes,90);
+  await minutes.fill('120');assert.ok(await page.locator('#vastGenerate').isHidden());
   await page.locator('#vastHour').fill('0.35');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
-  assert.equal(quotes.at(-1).maxHour,.35);
+  assert.equal(quotes.at(-1).maxHour,.35);assert.equal(quotes.at(-1).maxMinutes,120);
   await page.locator('#vastHour').fill('');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();

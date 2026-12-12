@@ -1,6 +1,6 @@
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
-import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY } from './provider.js';
+import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -148,6 +148,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     source(j.id);
     if (version!==(j.quoteVersion || 1)) return j;
     if(j.state==='source')throw bad('Cari GPU sebelum menekan Generate.',409);
+    if(!validLeaseMinutes(j.maxMinutes,clock()))
+      throw bad('Periksa batas sewa lalu cari GPU lagi dengan referensi tersimpan.',410);
     if(j.pricing!==PRICING_POLICY){
       // Existing rentals keep their agreed deadline. Unused legacy quotes require a fresh approval.
       save(j,{pricing:PRICING_POLICY,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
@@ -160,14 +162,14 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const existing=activeRental(j);
     if(existing)return existing;
-    const targeted=await provider.search(j.spec,j.maxHour,selected);
+    const targeted=await provider.search(j.spec,j.maxHour,selected,j.maxMinutes);
     let match=matchSelection(targeted,selected,j.maxHour);
     if(!match.offer && targeted.some(o=>String(o.machineId)===String(selected.machineId)))
       return await replaceOffer(j,match.reason);
     if(!match.offer){
       // A targeted query can miss inventory visible in the normal search. Check the
       // same selection once there before showing alternatives, without a second lease.
-      const inventory=await provider.search(j.spec,j.maxHour);
+      const inventory=await provider.search(j.spec,j.maxHour,undefined,j.maxMinutes);
       const retry=matchSelection(inventory,selected,j.maxHour);
       if(!retry.offer){
         const reason=inventory.some(o=>String(o.machineId)===String(selected.machineId))?retry.reason:match.reason;
@@ -185,6 +187,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(concurrent)return concurrent;
     const token=randomBytes(32).toString('base64url');
     const started=clock(), deadline=started+j.maxMinutes*60000;
+    if(offer.availableUntil!=null && offer.availableUntil<deadline)
+      return await replaceOffer(j,'Sisa waktu mesin sudah kurang dari batas sewa yang dipilih.');
     // A lost response must reconcile this intent. It must never start a second lease.
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
       budgetDeadline:false,monitorWorker:true,pendingFirstStart:true});
@@ -335,6 +339,9 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(j.releaseIssueAt)return {kind:'release',at:j.releaseIssueAt,title:'Pelepasan GPU belum dikonfirmasi',
       message:'Biaya mungkin masih berjalan. Vanta terus mencoba melepas GPU. Periksa status mesin di Vast.ai.'};
     if(j.verified || j.state==='releasing' || j.state==='returning' || clock()>=j.deadline)return null;
+    if(j.instance && j.deadline-clock()<=DECISION_LEAD && !hasExtensionWindow(j))
+      return {kind:'leaseLimit',at:j.deadline-DECISION_LEAD,title:'Batas sewa mesin hampir habis',
+        message:'Mesin ini tidak tersedia untuk tambahan 10 menit. Vanta akan melepasnya saat batas sewa tercapai.'};
     if(!j.lastWorker){
       if(canStart(j))return {kind:'inactive',at:j.startupAt,title:'Mesin belum aktif',
         message:'Nyalakan mesin yang sama atau hentikan sewa. Batas waktu tetap berjalan. Biaya disk bisa tetap dikenakan.'};
@@ -367,7 +374,11 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if((j.alertKind || null)!==(alert?.kind || null))save(j,{alertKind:alert?.kind || null});
     if(alert)onAlert(j,alert);
   }
+  function hasExtensionWindow(j) {
+    return j.offer?.availableUntil==null || j.deadline+EXTENSION<=j.offer.availableUntil;
+  }
   function decisionOffer(j) {
+    if (j && !hasExtensionWindow(j)) return null;
     if (j?.upload && j.upload.offset===j.upload.total) return null;
     if (!j?.instance || j.releasedAt || j.verified || ![...timedPhases,'returning'].includes(j.state)) return null;
     const left=j.deadline-clock();
