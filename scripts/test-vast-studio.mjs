@@ -73,10 +73,66 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
     return Response.json(data);
   });
   assert.equal((await api.search(spec,1))[0].hour,.55);assert.equal(calls[0].body.allocated_storage,100);
-  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,2);
+  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,3);
+  assert.deepEqual(calls.map(c=>c.body.num_gpus),[{in:[1,2]},{eq:1},{eq:2}]);
   assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
-  assert.match(calls[2].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[2].body).includes('owner-key'));
+  assert.match(calls[3].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[3].body).includes('owner-key'));
+  await api.search(spec,.65,42,2);
+  assert.deepEqual(calls[4].body.num_gpus,{eq:2});
+  assert.deepEqual(calls[4].body.dph_total,{lte:.65});
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
+});
+
+test('hourly limit covers all GPUs plus disk, with lower and higher user limits and new hosts on repeat',async()=>{
+  const rows=Array.from({length:7},(_,i)=>({...listing,id:10+i,machine_id:20+i,num_gpus:i===6?2:1,
+    dlperf:80-i,search:{totalHour:i===0?.28:.40,diskHour:.03},gpu_ram:16376,cpu_ram:null}));
+  rows.push({...rows[6],id:17,machine_id:27,dlperf:150,search:{totalHour:.55}},
+    {...rows[0],id:18,dlperf:60},{...rows[1],id:19,machine_id:29,num_gpus:3},
+    {...rows[6],id:20,machine_id:30,gpu_ram:8192,gpu_total_ram:16384},
+    {...rows[6],id:21,machine_id:31,inet_up_cost:.01});
+  const api=createVastProvider(()=>'fixture',async()=>Response.json({offers:rows}));
+  const page=(max,recent=[])=>findGpuOptions(api,spec,max,60,null,recent);
+  const keys=options=>options.choices.map(o=>o.machineId+':'+o.gpuCount);
+  assert.deepEqual(keys(await page(.30)),['20:1']);
+  const a=await page(.40);
+  assert.deepEqual(keys(a),['20:1','21:1','22:1','23:1','26:2']);
+  const dual=a.choices.at(-1);
+  assert.equal(dual.hour,.4);
+  assert.equal(dual.estimatedCost,Math.ceil(dual.minutes/60*.4*10000)/10000);
+  assert.equal(dual.minutes,a.choices[1].minutes);
+  const b=await page(.4,keys(a));
+  assert.deepEqual(keys(b),['24:1','25:1']);
+  const c=await page(.4,[...keys(a),...keys(b)]);
+  assert.equal(c.repeated,true);assert.deepEqual(keys(c),keys(a));
+  assert.equal((await page(.55)).offer.id,17);
+  const history=[{offer:a.offer,spec,verified:true,state:'done',phaseMs:{render:240000,rife:60000}}];
+  assert.equal(estimateOffer(dual,spec,history).estimate.samples,0);
+});
+
+test('only a stored choice may rent, once, after rechecking price, identity and card count',async t=>{
+  const single={...offer,hour:.29},dual={...offer,id:43,machineId:99,gpuCount:2,hour:.55};
+  let live=dual;
+  const rentals=[];
+  const provider={search:async()=>[single,live],rent:async o=>{rentals.push(o);return 120;}};
+  const config={dir:root(t),origin:'https://example.org',provider};
+  let jobs=createVastJobs(config);
+  const make=()=>jobs.createQuote({...quote(),maxHour:.6,offer:single,choices:[single,dual]});
+  const id=make().id;
+  jobs=createVastJobs(config);
+  const j=jobs.get(id);
+  for(const invalid of [500,'43',null,{id:43,hour:.01}])
+    await assert.rejects(jobs.generate(j,1,false,invalid),/penawaran terbaru/);
+  for(const change of [{hour:.56},{hour:.61},{machineId:100},{gpuCount:1},{egress:.01},{name:'Other'}]){
+    live={...dual,...change};
+    const updated=await jobs.generate(make(),1,false,dual.id);
+    assert.equal(updated.quoteVersion,2);assert.ok(!updated.started);
+  }
+  assert.equal(rentals.length,0);
+  live={...dual,hour:.50};
+  await Promise.all([jobs.generate(j,1,false,43),jobs.generate(j,1,false,42)]);
+  assert.deepEqual(rentals.map(o=>[o.id,o.gpuCount,o.hour]),[[43,2,.50]]);
+  assert.equal(jobs.publicJob(j).offer.id,43);
+  assert.equal(jobs.publicJob(j).choices,null);
 });
 
 test('GPU selection checks host architecture, transfer and price without computing a forecast',async()=>{
@@ -349,7 +405,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   await assert.rejects(verifyOutput(video,spec));await assert.rejects(verifyOutput(final,{...spec,hasAudio:true}));
   const blobs=new Map();let stored,token,creates=0,deletes=0;const stages=[];
   const fixtureOffer={...offer,hour:.40};
-  const provider={search:async()=>[fixtureOffer],rent:async(_o,_label,_url,t)=>{creates++;token=t;return 123;},
+  const pair={...fixtureOffer,id:45,machineId:67,gpuCount:2,hour:.48};
+  const provider={search:async()=>[fixtureOffer,pair],rent:async(o,_label,_url,t)=>{assert.equal(o.id,45);creates++;token=t;return 123;},
     destroy:async()=>{assert.ok(stored);deletes++;stages.push('released');},listLabel:async()=>[],charges:async()=>null};
   const media={ready:true,putFile:async(key,file)=>{const b=fs.readFileSync(file);blobs.set(key,b);return {key,sha256:hash(b),size:b.length};},
     open:async key=>({body:Readable.from([blobs.get(key)]),contentLength:blobs.get(key).length})};
@@ -380,7 +437,9 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
-  await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:heads})));assert.equal(creates,1);
+  assert.deepEqual(q.choices.map(o=>o.id),[42,45]);
+  await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({offerId:45})})));assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
   const controller=new AbortController();t.after(()=>controller.abort());
@@ -396,7 +455,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const {jobs:running}=await (await call('/o/jobs')).json();
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
-  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
+  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
   const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});

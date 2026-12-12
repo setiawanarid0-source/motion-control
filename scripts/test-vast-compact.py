@@ -1,5 +1,9 @@
 """Check segment seams, final-frame coverage and the actual streaming MP4 writer without a GPU."""
 import json
+import os
+import time
+from types import SimpleNamespace
+from unittest.mock import patch
 from pathlib import Path
 import subprocess
 import sys
@@ -9,7 +13,7 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vast.compact_nodes import frame_blocks, encode_mp4
+from vast.compact_nodes import frame_blocks, encode_mp4, DualRife
 
 
 class StreamingTest(unittest.TestCase):
@@ -30,6 +34,73 @@ class StreamingTest(unittest.TestCase):
                     for i in range(take):
                         positions.append(np.interp(i*2/5, np.arange(len(local)), local))
                 np.testing.assert_allclose(positions,np.minimum(count-1,np.arange(count*5//2)*2/5))
+
+    def test_second_device_streams_before_last_segment(self):
+        """Real pipe and FFmpeg, with a local CUDA/VFI stand-in. No network or GPU."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            folders = SimpleNamespace(get_output_directory=lambda:temp, get_temp_directory=lambda:temp,
+                                      get_input_directory=lambda:temp, models_dir=temp)
+            (root/'torch.py').write_text("""
+import contextlib, os
+from types import SimpleNamespace
+assert os.environ['CUDA_VISIBLE_DEVICES']=='GPU-second'
+assert 'VANTA_JOB_TOKEN' not in os.environ
+cuda=SimpleNamespace(device_count=lambda:1)
+amp=SimpleNamespace(autocast=lambda device:contextlib.nullcontext())
+uint8='uint8'
+def from_numpy(x):return x
+""")
+            (root/'rife').mkdir()
+            (root/'rife/__init__.py').touch()
+            (root/'rife/rife_comfyui_wrapper.py').write_text("""
+class Pixel:
+    def clamp(self,*args):return self
+    def __mul__(self,value):return self
+    def to(self,dtype):return self
+    def contiguous(self):return self
+    def cpu(self):return self
+    def numpy(self):return self
+    def tobytes(self):return bytes(32*32*3)
+class RIFEWrapper:
+    def __init__(self,path,use_fp16):
+        assert use_fp16 and path.endswith('/rife/flownet.pkl')
+    def interpolate_frames(self,images,source,target,scale,batch_size):
+        assert (source,target,scale,batch_size)==(24,60,1,2)
+        return [Pixel()]*(len(images)*5//2)
+""")
+            cfg = dict(frames=16, output_frames=40, model_name='flownet.pkl', batch_size=2, crf=14, audio=False)
+            with patch.dict(os.environ, {'VANTA_RIFE_GPU':'GPU-second', 'VANTA_JOB_TOKEN':'fake',
+                      'VANTA_RIFE_CONFIG':json.dumps(cfg),'PYTHONPATH':temp+os.pathsep+os.getenv('PYTHONPATH','')}):
+                pipeline = DualRife(folders)
+            try:
+                for start, count in [(0, 9), (9, 7)]:
+                    file = root/str(start)
+                    np.zeros((count,32,32,3), dtype=np.float32).tofile(file)
+                    pipeline.submit((str(file),count,32,32))
+                    if not start:
+                        limit = time.monotonic()+10
+                        while not pipeline.progress.exists() and pipeline.process.poll() is None and time.monotonic()<limit:
+                            time.sleep(.05)
+                        self.assertEqual(pipeline.progress.read_text(),'20')
+                progress = []
+                pipeline.finish(progress.append)
+                self.assertEqual(progress[-1],40)
+                self.assertFalse(any(Path(x).exists() for x in pipeline.parts))
+                info=subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(pipeline.output)])
+                stream=json.loads(info)['streams'][0]
+                self.assertEqual((stream['avg_frame_rate'],stream['nb_frames']),('60/1','40'))
+            finally:
+                if pipeline.process.poll() is None:
+                    pipeline.process.kill()
+                    pipeline.process.wait()
+
+    def test_reject_truncated_stream(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'part'
+            np.zeros(3,dtype=np.float32).tofile(path)
+            with self.assertRaises(ValueError):
+                list(frame_blocks(iter([(path,1,1,1)]),2))
 
     def test_encode_with_and_without_audio(self):
         with tempfile.TemporaryDirectory() as temp:

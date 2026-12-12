@@ -37,6 +37,21 @@ class Reply:
             yield value
 
 
+class DispatchTest(unittest.TestCase):
+    def test_visible_devices(self):
+        node = {'class_type': 'VantaRifeEncode', 'inputs': {'segments': ['p', 0], 'frames': 144}}
+        manifest = {'graph': {'490': node}, 'gpuCount': 2}
+        for raw, first, second in [('', '0', '1'), ('4,7', '4', '7'), ('GPU-a,GPU-b', 'GPU-a', 'GPU-b')]:
+            with patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': raw}):
+                env = worker.render_env(manifest)
+                self.assertEqual(env['CUDA_VISIBLE_DEVICES'], first)
+                self.assertEqual(env['VANTA_RIFE_GPU'], second)
+                self.assertEqual(worker.json.loads(env['VANTA_RIFE_CONFIG']), {'frames': 144})
+                self.assertNotIn('VANTA_RIFE_GPU', worker.render_env({}))
+        with patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': '3'}):
+            self.assertRaises(RuntimeError, worker.render_env, manifest)
+
+
 class DownloadTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

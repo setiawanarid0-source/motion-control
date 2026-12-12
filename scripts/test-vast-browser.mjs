@@ -45,6 +45,15 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
+  if(job.maxHour>=.50){
+    job.offer={...job.offer,gpuCount:1,machineId:21};
+    job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
+    if(req.body.recent?.includes('22:2')){
+      assert.ok(req.body.recent.includes('21:1'));
+      job.offer={...job.offer,id:44,machineId:23,name:'GPU berikutnya'};
+      job.choices=[job.offer];
+    }
+  }
   quotes.push(job);
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
@@ -53,10 +62,12 @@ app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
   const q=quotes.find(q=>q.id===req.params.id);
   assert.equal(req.body.refreshOnly,false);
   if(req.body.quoteVersion===1){
+    assert.equal(req.body.offerId,43);
+    delete q.choices;
     q.quoteVersion=2;q.notice='GPU sudah diambil. Periksa penawaran baru.';
     q.offer={...q.offer,id:77,name:'GPU pengganti',minutes:68,renderMinutes:58,estimatedCost:.3548,ram:null};return res.json(q);
   }
-  assert.equal(req.body.quoteVersion,2);
+  assert.equal(req.body.quoteVersion,2);assert.equal(req.body.offerId,77);
   rentals.push(req.params.id);
   const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
   jobs.push(j);res.json(j);
@@ -153,8 +164,12 @@ try{
     const bounds=await page.locator('#vastControls').boundingBox();
     assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1,'Inline controls fit at '+width+' px');
   }
+  await page.locator('#vastList input[value="43"]').check();
+  assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/0,50/);
+  assert.equal(rentals.length,0);
   await page.locator('#vastGenerate').click();
-  await page.getByRole('heading',{name:'GPU pengganti'}).waitFor();
+  await page.getByRole('heading',{name:/GPU pengganti/}).waitFor();
   assert.equal(rentals.length,0);assert.equal(quotes.length,2);
   assert.match(await page.locator('#vastSpecs').innerText(),/68 menit/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 60 menit/);
@@ -214,9 +229,24 @@ try{
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
   assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,60);
+  await page.locator('#vastList input[value="43"]').check();
   await page.reload();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(Number(await page.locator('#vastHour').inputValue()),.55);
+  assert.equal(await page.locator('#vastList input:checked').inputValue(),'43');
+  assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
+  await page.getByRole('button',{name:'Cari GPU lain'}).click();
+  await page.getByRole('heading',{name:/GPU berikutnya/}).waitFor();
+  assert.equal(uploads.length,2);assert.equal(rentals.length,1);
+  assert.equal(quotes.at(-1).maxHour,.55);
+  await page.locator('#vastHour').fill('0.35');
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(quotes.at(-1).maxHour,.35);
+  await page.locator('#vastHour').fill('');
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(quotes.at(-1).maxHour,.4);
   const previous=quotes.at(-1);
   previous.pricing='hourly';
   previous.offer.ingress=.025;

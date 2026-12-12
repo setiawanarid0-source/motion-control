@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
-  <link rel="stylesheet" href="/vast-akatz.css?v=20261212-offer-options" />
+  <link rel="stylesheet" href="/vast-akatz.css?v=20261212-gpu-picker" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
 </head>
 <body>
@@ -155,14 +155,18 @@
               <p id="vastSetupState" role="status">Memeriksa akun Vast.ai…</p>
               <button type="button" id="vastOpenPool" class="ghost-btn" hidden>Buka Account Pool</button>
               <div class="vast-limits">
-                <label for="vastHour">Tarif maksimum GPU + disk <small>USD/jam</small><input id="vastHour" type="text" inputmode="decimal" value="0.40" placeholder="0.40"></label>
+                <label for="vastHour">Tarif maksimum per mesin <small>USD/jam</small><input id="vastHour" type="text" inputmode="decimal" value="0.40" placeholder="0.40"></label>
                 <label for="vastMinutes">Batas sewa awal <small>Menit</small><input id="vastMinutes" type="number" value="60" min="1" max="60" required></label>
               </div>
-              <p>Anda bisa mengubah tarif per jam. Vanta hanya memilih GPU dengan transfer masuk dan keluar gratis.</p>
+              <p>Tarif mencakup 1 atau 2 GPU dan disk. Transfer gratis. Kosongkan untuk memakai US$0,40/jam.</p>
               <p id="vastSavedSource" role="status"></p>
-              <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari GPU</button>
+              <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
               <p id="vastFeedback" role="status"></p>
               <div id="vastOptions" hidden></div>
+              <fieldset id="vastChoices" hidden>
+                <legend>Pilih GPU</legend>
+                <div id="vastList"></div>
+              </fieldset>
               <div id="vastSelected" hidden>
                 <h3 id="vastGpuName"></h3><dl id="vastSpecs"></dl>
                 <p id="vastLeaseNote" role="status"></p>
@@ -427,7 +431,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261212-e3-estimate-after-selection" defer></script>
+  <script src="/vast-akatz.js?v=20261212-gpu-picker" defer></script>
   <script src="/app.js?v=20261211-live-motion-history" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261211-live-motion-history" defer></script>

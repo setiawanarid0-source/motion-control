@@ -125,20 +125,21 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Masukkan tarif per jam lebih dari nol.');
     if(!Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>MAX_MINUTES)
       throw bad('Pilih lama sewa 1–60 menit.');
-    const {offer,alternatives,availability}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes);
+    const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
+    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes,null,recent);
     jobs.source(src.id);
     if(!offer){
       if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives,availability});
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
-      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,maxHour,maxMinutes});
-    res.status(201).json(jobs.publicJob(j));
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,choices,maxHour,maxMinutes});
+    res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
     if(!selected.started && selected.maxMinutes>MAX_MINUTES)
       throw bad('Batas penawaran lama berubah. Tekan Cari GPU dengan referensi tersimpan.',410);
-    const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
+    const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
   // Only signal changes. Job data is fetched through the usual authenticated history request.
   owner.get('/history/events',(req,res)=>{
@@ -168,7 +169,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j);
-    res.json({revision,memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
+    res.json({revision,gpuCount:j.offer.gpuCount ?? 1,memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
       graph:compact?compactGraph(graph,j.spec,j.offer.compact16):graph,models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });
