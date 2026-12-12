@@ -166,10 +166,10 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       response = await request(BASE + path, {method, redirect:'manual', signal:AbortSignal.timeout(30000),
         headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}, ...(body?{body:JSON.stringify(body)}:{})});
     } catch (cause) {
-      throw Object.assign(Error('Vanta gagal terhubung ke API Vast.ai.', {cause}), {status:502});
+      throw Object.assign(Error('Vanta gagal terhubung ke API Vast.ai.', {cause}), {status:502,providerIssue:'network'});
     }
     if (response.status >= 300 && response.status < 400) {
-      throw Object.assign(Error('Alamat API Vast.ai mengembalikan pengalihan.'), {status:502});
+      throw Object.assign(Error('Alamat API Vast.ai mengembalikan pengalihan.'), {status:502,providerIssue:'redirect'});
     }
     const data = await response.json().catch(()=>({}));
     if (!response.ok || data.success === false) {
@@ -278,21 +278,22 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   async function charges(id, start) {
     const day = Math.floor(start/86400000)*86400;
-    const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(Date.now()/1000)},type:{in:['instance']}}),limit:'100'});
+    const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(Date.now()/1000)},type:{in:['instance']}}),format:'table',latest_first:'true',limit:'100'});
     let total = 0, matched = false;
     const seen=new Set();
     do {
-      const data = await api('GET','v0/charges?'+query);
-      if (!Array.isArray(data.results)) throw Error('Laporan tagihan tidak lengkap.');
+      // Match the Vast CLI's canonical path. Never forward the API key to a redirect.
+      const data = await api('GET','v0/charges/?'+query);
+      if (!Array.isArray(data.results)) throw Object.assign(Error('Laporan tagihan tidak lengkap.'),{providerIssue:'format'});
       for (const v of data.results) {
         if (v?.source !== 'instance-'+id || (v.type && v.type!=='instance')) continue;
         if (!['number','string'].includes(typeof v.amount) || !String(v.amount).trim() || !nonnegative(v.amount))
-          throw Error('Nilai tagihan tidak valid.');
+          throw Object.assign(Error('Nilai tagihan tidak valid.'),{providerIssue:'amount'});
         matched=true;
         total+=Number(v.amount);
       }
       if (!data.next_token) break;
-      if (seen.has(data.next_token)) throw Error('Halaman tagihan berulang.');
+      if (seen.has(data.next_token)) throw Object.assign(Error('Halaman tagihan berulang.'),{providerIssue:'pagination'});
       seen.add(data.next_token);
       query.set('after_token',data.next_token);
     } while(true);
