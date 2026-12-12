@@ -153,6 +153,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
         404:'Penawaran atau instance Vast.ai sudah tidak tersedia.',410:'Penawaran GPU sudah diambil.',429:'Vast.ai sedang membatasi permintaan.'}[status];
       const err = Error(message || 'Permintaan Vast.ai gagal (' + response.status + (code?' · '+code:'') + ').');
       err.providerStatus = status;
+      err.providerCode = code;
       err.status = status >= 400 && status < 500 ? status : 502;
       throw err;
     }
@@ -234,7 +235,10 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     try {
       const data = await api('DELETE','v0/instances/'+id);
       if (data.success !== true) throw Error('Penghentian instance belum dikonfirmasi.');
-    } catch(e) { if (e.providerStatus !== 404 && e.providerStatus !== 410) throw e; }
+    } catch(e) {
+      // A proxy's HTTP 404/410 alone does not establish that billing ended.
+      if(e.providerStatus!==404 || e.providerCode!=='not_found')throw e;
+    }
   }
   async function charges(id, start) {
     const day = Math.floor(start/86400000)*86400;

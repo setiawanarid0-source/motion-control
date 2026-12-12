@@ -52,8 +52,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       catch { viewers.delete(res);res.destroy(); }
     }
   }
-  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j)});
   const notifications=createRentalNotifications(dir,origin);
+  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
+    onAlert:(j,alert)=>{if(watch)void notifications.warn(j,alert).catch(()=>{});}});
   const owner=express.Router(),worker=express.Router();
   const delivery=createDelivery({dir,jobs,results,verify,updateLease});
   const configured=()=>Boolean(getKey() || override);
@@ -145,7 +146,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
       console.info('Vanta E v3 Generate',JSON.stringify({job:j.id.slice(0,8),state:j.state,version:j.quoteVersion,
         started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
-      res.status(j.started?202:200).json(jobs.publicJob(j));
+      res.status(j.started?202:200).json({...jobs.publicJob(j),existingRental:j.id!==selected.id});
     } catch(error) {
       console.warn('Vanta E v3 Generate',JSON.stringify({job:selected.id.slice(0,8),state:selected.state,
         status:error.status || 500,providerStatus:error.providerStatus}));
@@ -195,6 +196,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{
     await streamMedia(await media.open(req.vastJob[role].key,req.headers.range),req,res);
+  });
+  worker.post('/:id/heartbeat',(req,res)=>{
+    jobs.heartbeat(req.vastJob);
+    res.sendStatus(204);
   });
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob;jobs.event(j,req.body?.stage,String(req.body?.detail || ''),req.body?.progress);

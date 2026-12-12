@@ -44,22 +44,34 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
     const transfer=job.state==='transfer', marker=job.id+(transfer?'|mp4':'');
     const payload=JSON.stringify({jobId:job.id,transfer,stage:phases[job.state],progress:job.progress,
       deadline:offer.deadline,minutes:offer.minutes,extra:offer.extraRental,total:offer.projectedTotal});
+    return dispatch(marker,offer.deadline,payload);
+  }
+  async function warn(job,alert){
+    if(!origin || !alert || job.releasedAt)return;
+    const marker=job.id+'|'+alert.kind+'|'+alert.at;
+    // Delivery on a release failure must work even after the original deadline.
+    const expires=alert.kind==='release'?alert.at+86400000:job.deadline;
+    const payload=JSON.stringify({jobId:job.id,warning:alert.kind,title:alert.title,
+      message:alert.message,instance:job.instance,deadline:expires});
+    return dispatch(marker,expires,payload,120);
+  }
+  async function dispatch(marker,deadlineAt,payload,maxTTL=Infinity){
     await Promise.all(state.devices.map(async device=>{
       const now=Date.now(), endpoint=device.sub.endpoint, key=endpoint+'|'+marker;
-      if (device.delivered[marker]===offer.deadline || inFlight.has(key) || retryAt.get(key)>now) return;
-      const ttl=Math.floor((offer.deadline-now)/1000);
+      if (device.delivered[marker]===deadlineAt || inFlight.has(key) || retryAt.get(key)>now) return;
+      const ttl=Math.min(maxTTL,Math.floor((deadlineAt-now)/1000));
       if(ttl<1)return;
       inFlight.add(key);
       try {
         await send(device.sub,payload,{TTL:ttl,urgency:'high',timeout:8000,vapidDetails:{subject:origin,...state.vapid}});
         for(const [id,deadline] of Object.entries(device.delivered)) if(deadline<now)delete device.delivered[id];
-        device.delivered[marker]=offer.deadline;persist();retryAt.delete(key);
+        device.delivered[marker]=deadlineAt;persist();retryAt.delete(key);
       } catch(e) {
         if ([404,410].includes(e.statusCode)) remove(endpoint);
-        else retryAt.set(key,Math.min(offer.deadline,now+30000));
+        else retryAt.set(key,Math.min(deadlineAt,now+30000));
       } finally { inFlight.delete(key); }
     }));
     for (const [key,time] of retryAt) if(time<=Date.now())retryAt.delete(key);
   }
-  return {publicKey,subscribe,remove,notify};
+  return {publicKey,subscribe,remove,notify,warn};
 }
