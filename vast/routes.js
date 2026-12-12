@@ -153,6 +153,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw error;
     }
   });
+  owner.post('/jobs/:id/start',async(req,res)=>{
+    ready();
+    const j=await jobs.startExisting(owned(req),req.body?.instance);
+    res.json(jobs.publicJob(j));
+  });
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
   // Only signal changes. Job data is fetched through the usual authenticated history request.
   owner.get('/history/events',(req,res)=>{

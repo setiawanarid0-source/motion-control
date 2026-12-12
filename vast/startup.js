@@ -5,6 +5,8 @@ const messages = {
   creating:'Vast.ai sedang menyiapkan mesin',
   scheduling:'Menunggu jadwal mesin di Vast.ai',
   loading:'Mengunduh atau menyiapkan Docker',
+  inactive:'Mesin belum aktif',
+  starting:'Menunggu Vast.ai menyalakan mesin',
   running:'Mesin aktif, menunggu program render',
   fetch:'Mesin terhubung, mengambil program render',
   setup:'Program terhubung, menyiapkan lingkungan',
@@ -36,8 +38,8 @@ export const bootFailures = new Set(['bootstrap','runtime','dependency','weights
 export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
 export function machineState(instance) {
   if(!instance)return 'missing';
-  const state=String(instance.actual_status || '').trim().toLowerCase();
-  if(state==='running')return 'running';
+  const state=String(instance.actual_status || instance.cur_state || '').trim().toLowerCase();
+  if(state==='running' || instance.cur_state==='running')return 'running';
   const msg=typeof instance.status_msg==='string'?instance.status_msg.slice(0,2000):'';
   if(/no space left|insufficient disk|disk quota exceeded/i.test(msg))return 'disk';
   if(/manifest unknown|pull access denied|manifest .*not found|no matching manifest|repository does not exist/i.test(msg))return 'image';
@@ -45,6 +47,10 @@ export function machineState(instance) {
   if(/too many requests|toomanyrequests|rate limit/i.test(msg))return 'throttled';
   if(/i\/o timeout|connection timed out|dial tcp|network is unreachable|tls handshake timeout/i.test(msg))return 'network';
   if(['creating','scheduling','loading','exited','offline','stopped','error'].includes(state))return state;
+  if(['connecting','starting'].includes(state))return 'starting';
+  // Some hosts have downloaded the image but still expose Start in the console.
+  // A loaded image alone is never evidence of a running worker.
+  if(['inactive','loaded'].includes(state) || /^Successfully loaded\s/i.test(msg.trim()))return 'inactive';
   if(/pulling|downloading|extracting/i.test(msg))return 'loading';
   return 'unavailable';
 }

@@ -361,6 +361,25 @@
   const progressText=j=>stageLabel(j)+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+
     (j.progress?.unit==='bytes'?' · '+Math.floor(100*j.progress.value/j.progress.max)+'% terkirim':j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
   const cards=new Map(),warningCards=new Map(),dismissed=new Set();
+  const starting=new Set();
+  function startButton(job,showError){
+    const button=elem('button','Nyalakan mesin ini');
+    button.type='button';button.className='ghost-btn';
+    button.onclick=async()=>{
+      if(starting.has(job.id))return;
+      starting.add(job.id);button.disabled=true;button.textContent='Memeriksa mesin…';
+      try{
+        acceptJob(await api('jobs/'+encodeURIComponent(job.id)+'/start','POST',{instance:job.instance}));
+      }catch(error){
+        showError(error.message);
+      }finally{
+        starting.delete(job.id);
+        button.disabled=false;button.textContent='Nyalakan mesin ini';
+        await refresh().catch(()=>{});
+      }
+    };
+    return button;
+  }
   function showWarnings(host){
     const visible=new Set();
     for(const j of jobs){
@@ -382,12 +401,15 @@
           try{await cancel(j.id);}catch(e){card.lastChild.textContent=e.message;}
           finally{stop.disabled=false;}
         };
-        actions.append(stop,link,close);
+        actions.append(stop,link);
+        if(a.kind==='inactive')actions.append(startButton(j,text=>{card.lastChild.textContent=text;}));
+        actions.append(close);
         card.append(elem('h3',a.title),elem('p'),elem('p'),actions,elem('p'));
         warningCards.set(id,card);host.prepend(card);
       }
       const [,detail,info,actions]=card.children;
-      if(detail.textContent!==a.message)detail.textContent=a.message;
+      const explanation=a.kind==='inactive'?gpuName(j.offer)+' · '+usd(j.offer.hour)+'/jam · batas '+when(j.deadline)+'. '+a.message:a.message;
+      if(detail.textContent!==explanation)detail.textContent=explanation;
       const label=(j.instance?'GPU #'+j.instance+' · ':'')+j.spec.videoName+' · Perkiraan pada tarif penuh '+usd(j.estimatedRental);
       if(info.textContent!==label)info.textContent=label;
       actions.firstChild.hidden=!canCancel(j) || Boolean(j.decision);
@@ -517,6 +539,10 @@
       const link=elem('a','Unduh MP4');link.href=o.url+'?download=1';link.className='download-btn';link.download='';
       host.append(elem('p',o.width+' × '+o.height+' · '+o.fps+' FPS · '+o.frames+' frame · '+number(o.bytes/1e6)+' MB'),player,link);
     }else if(canCancel(job)){
+      if(job.alert?.kind==='inactive'){
+        host.append(elem('p','#'+job.instance+' · '+usd(job.offer.hour)+'/jam · hingga '+when(job.deadline)+'. '+job.alert.message),
+          startButton(job,text=>message('Feedback',text,true)));
+      }
       const button=elem('button','Hentikan sewa');button.type='button';button.className='ghost-btn';
       button.onclick=async()=>{button.disabled=true;try{await cancel(job.id);}catch(error){message('Feedback',error.message,true);}finally{button.disabled=false;}};
       host.append(button);

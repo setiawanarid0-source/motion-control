@@ -244,7 +244,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   async function listLabel(label) {
     const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
     const basic=query.get('select_cols');
-    query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg']));
+    query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg','cur_state','machine_id','dph_total','inet_down_cost','inet_up_cost']));
     let data;
     try { data=await api('GET','v1/instances/?'+query); }
     catch(e) {
@@ -254,6 +254,11 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
     return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
+  }
+  async function start(id) {
+    if(!Number.isSafeInteger(id) || id<=0)throw Error('Nomor mesin tidak valid.');
+    const data=await api('PUT','v0/instances/'+id,{state:'running'});
+    if(data.success!==true)throw Error('Vast.ai belum mengonfirmasi permintaan Start.');
   }
   async function destroy(id) {
     try {
@@ -277,5 +282,5 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     } while(true);
     return matched ? total : null;
   }
-  return {search,transferSummary,jobHistory,rent,listLabel,destroy,charges};
+  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges};
 }

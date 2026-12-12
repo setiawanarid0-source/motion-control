@@ -252,12 +252,45 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (!j?.started || terminal.has(j.state) || j.verified) return;
     save(j,{state:'releasing',error:'Render dihentikan oleh pemilik.'});
   }
+  // Inactive may also mean the owner pressed Stop in the provider console.
+  // Never resume a stopped lease from a poll, a notification or a page refresh.
+  function canStart(j) {
+    return j.state==='boot' && j.startup==='inactive' && j.started && j.instance && !j.releasedAt &&
+      !j.fetchAt && !j.lastWorker && !j.runningSince && !j.startRequestedAt && !j.verified &&
+      j.deadline-clock()>30000 && clock()-j.startupAt>=20000 && fitsLimits(j.offer,j.maxHour);
+  }
+  async function startExisting(j,instance) {
+    const current=()=>instance===j.instance && canStart(j);
+    if(!current())throw bad('Status mesin berubah. Periksa progres terbaru.',409);
+    const rows=await provider.listLabel(j.label);
+    const row=rows.find(r=>r.id===instance && r.label===j.label);
+    if(!current() || machineState(row)!=='inactive' ||
+        (row.machine_id!=null && String(row.machine_id)!==String(j.offer.machineId)) ||
+        (row.dph_total!=null && !(Number(row.dph_total)>=0 && Number(row.dph_total)<=j.offer.hour)) ||
+        [row.inet_down_cost,row.inet_up_cost].some(x=>x!=null && !/^0+(\.0+)?$/.test(String(x).trim())))
+      throw bad('Status atau tarif mesin berubah. Tidak ada perintah Start yang dikirim.',409);
+    // Persist before the PUT. A lost reply or a concurrent click cannot start it again.
+    const now=clock();
+    save(j,{startRequestedAt:now,startup:'starting',lastProbe:now});
+    syncAlert(j);
+    try { await provider.start(instance); }
+    catch {
+      if(j.state==='boot' && !j.fetchAt && !j.lastWorker)save(j,{startUnconfirmed:true});
+    }
+    syncAlert(j);
+    return j;
+  }
   function alertFor(j) {
     if(!j.started || j.releasedAt)return null;
     if(j.releaseIssueAt)return {kind:'release',at:j.releaseIssueAt,title:'Pelepasan GPU belum dikonfirmasi',
       message:'Biaya mungkin masih berjalan. Vanta terus mencoba melepas GPU. Periksa status mesin di Vast.ai.'};
     if(j.verified || j.state==='releasing' || j.state==='returning' || clock()>=j.deadline)return null;
     if(!j.lastWorker){
+      if(canStart(j))return {kind:'inactive',at:j.startupAt,title:'Mesin belum aktif',
+        message:'Nyalakan mesin yang sama atau hentikan sewa. Batas waktu tetap berjalan. Biaya disk bisa tetap dikenakan.'};
+      if(j.startRequestedAt && !j.fetchAt && (j.startUnconfirmed || clock()-j.startRequestedAt>=SILENT_WARNING))
+        return {kind:'startup',at:j.startRequestedAt,title:'Menunggu konfirmasi Start',
+          message:'Vanta memeriksa mesin yang sama. Jika program belum terhubung 5 menit setelah Start, Vanta akan melepas GPU.'};
       if(j.runningSince!=null && clock()-j.runningSince>=SILENT_WARNING)
         return {kind:'startup',at:j.runningSince,title:j.fetchAt?'Program belum selesai dimuat':'Program render belum terhubung',
           message:'Mesin sudah aktif. Vanta meminta pelepasan jika program belum siap setelah 5 menit sejak mesin aktif.'};
@@ -356,7 +389,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         const patch={lastProbe:now};
         // A live callback takes precedence over a stale marketplace snapshot.
         if(j.state==='boot' && !j.lastWorker && !j.fetchAt){
-          patch.startup=code;
+          patch.startup=code==='inactive' && j.startRequestedAt?'starting':code;
           if(code==='running')patch.runningSince=j.runningSince ?? now;
           else if(instance && ['creating','scheduling','loading'].includes(instance.actual_status))patch.runningSince=null;
         }
@@ -366,6 +399,9 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
             now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
             ['exited','offline','stopped','error'].includes(instance.actual_status))))
           save(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
+      }
+      if (j.state==='boot' && !j.lastWorker && j.startRequestedAt && !j.fetchAt && clock()-j.startRequestedAt>=FIRST_CONTACT_LIMIT) {
+        save(j,{state:'releasing',error:'Program belum terhubung 5 menit setelah Start. Vanta meminta pelepasan GPU.'});
       }
       if (clock()>=resumeChecksAt && j.state==='boot' && !j.lastWorker && j.runningSince!=null && clock()-j.runningSince>=FIRST_CONTACT_LIMIT) {
         save(j,{state:'releasing',error:'Program render tidak terhubung setelah 5 menit mesin aktif. Vanta meminta pelepasan GPU.'});
@@ -405,6 +441,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
+  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

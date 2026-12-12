@@ -85,6 +85,10 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
   assert.deepEqual(calls[4].body.num_gpus,{eq:2});
   assert.deepEqual(calls[4].body.dph_total,{lte:.65});
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
+  await api.start(123);
+  assert.equal(calls.at(-1).method,'PUT');assert.match(calls.at(-1).url,/v0\/instances\/123$/);
+  assert.deepEqual(calls.at(-1).body,{state:'running'});
+  await assert.rejects(api.start('123'),/valid/);
 });
 
 test('hourly limit covers all GPUs plus disk, with lower and higher user limits and new hosts on repeat',async()=>{
@@ -693,6 +697,80 @@ test('a lost rental response blocks a second quote while Vanta reconciles the fi
   assert.equal(original.state,'reconcile');
   jobs=createVastJobs(opts);await jobs.tick();
   assert.equal((await jobs.generate(make())).id,original.id);assert.equal(calls,1);
+});
+
+test('a loaded but inactive instance can start only once on owner request, without another rental or extension',async t=>{
+  let now=1e12,rents=0;const starts=[];
+  let row={id:55,actual_status:'loading',machine_id:64,dph_total:.017,status_msg:'Successfully loaded pytorch/image PRIVATE'};
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[offer],rent:async()=>{rents++;return 55;},listLabel:async label=>[{label,...row}],
+    start:async id=>{starts.push(id);}}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  const deadline=j.deadline;
+  await jobs.tick();assert.equal(j.startup,'loading');
+  now+=390000;row.actual_status='loaded';await jobs.tick();
+  assert.equal(j.startup,'inactive');assert.equal(jobs.publicJob(j).alert,null);
+  now+=20001;await jobs.tick();
+  assert.equal(jobs.publicJob(j).alert.kind,'inactive');assert.equal(starts.length,0);
+  assert.doesNotMatch(JSON.stringify(j),/PRIVATE/);
+  await assert.rejects(jobs.startExisting(j,99),{status:409});
+  const same=row;
+  for(const change of [{id:56},{label:'another'},{machine_id:123},{inet_down_cost:.0001},{inet_up_cost:.1},
+    {dph_total:.56},{actual_status:'running'},{actual_status:'stopped'},{cur_state:'running'}]){
+    row={...same,...change};await assert.rejects(jobs.startExisting(j,55),{status:409});
+  }
+  assert.deepEqual(starts,[]);row=same;
+  const attempts=await Promise.allSettled([jobs.startExisting(j,55),jobs.startExisting(j,55)]);
+  assert.equal(attempts.filter(a=>a.status==='fulfilled').length,1);assert.equal(j.startup,'starting');
+  jobs=createVastJobs(opts);j=jobs.get(j.id);now+=30000;await jobs.tick();
+  await assert.rejects(jobs.startExisting(j,55),{status:409});
+  jobs.startup(j,'fetch');jobs.heartbeat(j);now+=300000;jobs.heartbeat(j);await jobs.tick();
+  assert.equal(j.state,'setup');assert.equal(j.deadline,deadline);assert.deepEqual(starts,[55]);assert.equal(rents,1);
+});
+
+test('Start is an owner action and can only target its original inactive instance',async t=>{
+  const calls=[];
+  const provider={search:async()=>[offer],rent:async()=>55,start:async id=>calls.push(id),
+    listLabel:async label=>[{id:55,label,actual_status:'inactive'}]};
+  const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},watch:false,
+    provider,media:{ready:true},results:{ready:true}});
+  const app=express();app.use(express.json());app.use('/owner',studio.owner);app.use('/worker',studio.worker);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const j=await studio.jobs.generate(studio.jobs.createQuote(quote()));
+  await studio.jobs.tick();studio.jobs.save(j,{startupAt:Date.now()-30000});
+  const post=async(instance,custom={},prefix='owner')=>fetch('http://127.0.0.1:'+server.address().port+'/'+prefix+'/jobs/'+j.id+'/start',{
+    method:'POST',headers:{'Content-Type':'application/json',...custom},body:JSON.stringify({instance})});
+  const h={'X-Vanta-Action':'vast'};
+  assert.equal((await post(55)).status,403);
+  assert.equal((await post(55,{...h,'sec-fetch-site':'cross-site'})).status,403);
+  assert.equal((await post(55,h,'worker')).status,403);
+  assert.equal((await post(123,h)).status,409);
+  const reply=await post(55,h);
+  assert.equal(reply.status,200);
+  const job=await reply.json();assert.equal(job.startup.code,'starting');assert.ok(!('tokenHash' in job));
+  assert.equal((await post(55,h)).status,409);assert.deepEqual(calls,[55]);
+});
+
+test('inactive startup handles a lost reply, cancellation, deadline and callbacks during recheck',async t=>{
+  for (const race of ['timeout','cancel','deadline','worker']) {
+    let now=1e12,starts=0,stops=0,checking=false;
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+      search:async()=>[offer],rent:async()=>55,destroy:async()=>{stops++;},charges:async()=>null,
+      start:async()=>{starts++;throw Error('network');},listLabel:async label=>{
+        if(checking){
+          if(race==='cancel')jobs.cancel(j);
+          if(race==='deadline')now=j.deadline;
+          if(race==='worker')jobs.startup(j,'fetch');
+        }
+        return [{id:55,label,actual_status:'unknown',status_msg:'Successfully loaded pytorch/image'}];
+      }}});
+    const j=await jobs.generate(jobs.createQuote(quote()));await jobs.tick();now+=30000;await jobs.tick();checking=true;
+    if(race==='timeout'){
+      await jobs.startExisting(j,55);assert.equal(jobs.publicJob(j).alert.kind,'startup');
+      await assert.rejects(jobs.startExisting(j,55),{status:409});now+=300000;
+    } else await assert.rejects(jobs.startExisting(j,55),{status:409});
+    await jobs.tick();assert.equal(starts,race==='timeout'?1:0);assert.equal(stops,race==='worker'?0:1);
+  }
 });
 
 test('silent boot warns after two minutes and releases after five minutes of observed running, including restart',async t=>{

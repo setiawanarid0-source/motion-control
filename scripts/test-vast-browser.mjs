@@ -84,7 +84,13 @@ app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
   if(generateMode==='lost')return res.status(202).type('json').end('{"id":');
   res.json(j);
 });
-const decisions=[];
+const decisions=[],starts=[];
+app.post('/api/vast/jobs/:id/start',express.json(),(req,res)=>{
+  const j=jobs.find(j=>j.id===req.params.id);
+  starts.push(req.body.instance);
+  j.alert=null;j.startup={code:'starting',at:Date.now(),label:'Menunggu Vast.ai menyalakan mesin'};
+  res.json(j);
+});
 app.post('/api/vast/jobs/:id/decision',express.json(),(req,res)=>{
   const job=jobs.find(j=>j.id===req.params.id);
   assert.equal(req.body.deadline,job.decision.deadline);
@@ -220,6 +226,19 @@ try{
   jobs[0].startup={code:'loading',at:Date.now(),label:'Mengunduh atau menyiapkan Docker'};
   await page.evaluate(()=>window.vantaVast.refresh());
   await page.locator('#vastJob').getByText(/menyiapkan Docker/).waitFor({timeout:4000});
+  jobs[0].startup={code:'inactive',at:Date.now(),label:'Mesin belum aktif'};
+  jobs[0].alert={kind:'inactive',at:Date.now(),title:'Mesin belum aktif',message:'Nyalakan mesin yang sama atau hentikan sewa.'};
+  jobs[0].deadline=Date.now()+1800000;
+  await page.setViewportSize({width:360,height:800});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  const inactive=page.locator('#vastDecisions [data-warning="inactive"]');
+  assert.match(await inactive.innerText(),/jam.*batas/);
+  assert.ok(await inactive.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await inactive.getByRole('button',{name:'Nyalakan mesin ini'}).click();
+  await page.locator('#vastJob').getByText(/Menunggu Vast.ai menyalakan/).waitFor({timeout:4000});
+  assert.deepEqual(starts,[123]);assert.deepEqual(rentals,['offer-2']);assert.equal(uploads.length,2);
+  assert.equal(await inactive.count(),0);
+  await page.setViewportSize({width:1280,height:900});
   jobs[0].state='setup';
   jobs[0].startup={code:'packages',at:Date.now(),label:'Memasang dependensi',preparation:{done:2,total:8,cached:1,bytes:1e9}};
   await page.evaluate(()=>window.vantaVast.refresh());
