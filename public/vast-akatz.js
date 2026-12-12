@@ -75,7 +75,8 @@
     for(const [key,value] of rows)list.append(elem('dt',key),elem('dd',value));
   }
   function offerRows(o) {
-    return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+' GB VRAM · '+number(o.ram)+' GB RAM · '+number(o.cores)+' vCPU'],
+    const ram=o.ram>0?number(o.ram)+' GB RAM':'RAM tidak tercantum';
+    return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+' GB VRAM · '+ram+' · '+number(o.cores)+' vCPU'],
       ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ['Transfer masuk / keluar',usd(o.ingress)+' / '+usd(o.egress)+' per GB'],...(o.dlperf?[['Skor DLPerf',number(o.dlperf)]]:[])];
   }
@@ -84,8 +85,7 @@
     return job?.pricing==='hourly-free-transfer' && o?.ingress===0 && o.egress===0 && o.transferEstimate===0;
   }
   function withinBudget(job) {
-    return hasFreeTransfer(job) && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour &&
-      job.offer.minutes>0 && job.offer.minutes<=job.maxMinutes;
+    return hasFreeTransfer(job) && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour;
   }
   function showQuote(job,notice) {
     if(job && !hasFreeTransfer(job)){
@@ -97,9 +97,14 @@
     if(job){
       sessionStorage.setItem(quoteKey,job.id);
       const o=job.offer;el('GpuName').textContent=o.name;
+      const extraMinutes=o.minutes-job.maxMinutes;
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Perkiraan selesai',o.minutes+' menit termasuk persiapan'],
         ...(o.estimate?[['Dasar waktu render',o.estimate.samples?'Median '+o.estimate.samples+' render E v3 serupa pada model GPU ini':'Perkiraan awal · belum ada pengukuran GPU ini untuk ukuran dan durasi serupa']]:[]),
-        ['Transfer masuk dan keluar','Gratis'],['Estimasi biaya sewa',usd(o.estimatedCost)]]);
+        ['Transfer masuk dan keluar','Gratis'],
+        ...(extraMinutes>0?[['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)]]:[]),
+        ['Estimasi biaya sewa hingga selesai',usd(o.estimatedCost)]]);
+      el('LeaseNote').textContent=extraMinutes>0?
+        'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit. Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':'';
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),
@@ -122,13 +127,11 @@
     noMatch=true;
     const area=el('Options');
     area.replaceChildren();
-    const alternatives=(result.alternatives || []).filter(a=>a.ingress===0 && a.egress===0 && a.maxMinutes<=60);
-    const {fastestMinutes,transfer,incomplete}=result.availability || {};
+    const alternatives=(result.alternatives || []).filter(a=>a.ingress===0 && a.egress===0 && a.maxHour>result.maxHour);
+    const {transfer,incomplete}=result.availability || {};
     const limit=rate(result.maxHour)+'/jam';
-    let summary='Belum ada GPU dengan transfer gratis untuk '+limit+' dan '+result.maxMinutes+' menit.';
-    if(fastestMinutes>result.maxMinutes){
-      summary='Pada tarif hingga '+limit+', estimasi tercepat dengan transfer gratis adalah '+fastestMinutes+' menit. Batas Anda '+result.maxMinutes+' menit.';
-    }else if(transfer?.checked===0){
+    let summary='Belum ada GPU dengan transfer gratis hingga '+limit+'.';
+    if(transfer?.checked===0){
       summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi E v3 hingga '+limit+'.';
     }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
       const reasons=[];
@@ -140,17 +143,15 @@
     if(incomplete)area.append(elem('p','Sebagian data pembanding belum tersedia. Coba cari lagi.'));
     else if(!alternatives.length)area.append(elem('p','Anda bisa mencari lagi dengan referensi yang tersimpan.'));
     for(const a of alternatives){
-      const moreTime=a.maxMinutes>result.maxMinutes, moreMoney=a.maxHour>result.maxHour;
-      const limits=[...(moreMoney?[rate(a.maxHour)+'/jam']:[]),...(moreTime?[a.maxMinutes+' menit']:[])].join(' dan ');
       const card=elem('article');
-      card.append(elem('strong',moreMoney && moreTime?'Alternatif di luar tarif dan waktu Anda':moreTime?'Tetap di tarif Anda':'Tarif terendah yang ditemukan dalam batas waktu Anda'));
+      card.append(elem('strong','Tarif terendah yang ditemukan dengan transfer gratis'));
       card.append(elem('p',a.name+' · '+rate(a.hour)+'/jam · sekitar '+a.minutes+' menit · estimasi total '+usd(a.estimatedCost)+' · transfer gratis'));
-      const apply=elem('button','Cari dengan batas '+limits);
+      const apply=elem('button','Cari dengan batas '+rate(a.maxHour)+'/jam');
       apply.type='button';apply.className='secondary-btn';
       apply.onclick=()=>{
         if(busy || !selected)return;
-        if(moreMoney){el('Hour').value=String(a.maxHour);sessionStorage.setItem(hourKey,String(a.maxHour));}
-        if(moreTime){el('Minutes').value=String(a.maxMinutes);sessionStorage.setItem(minuteKey,String(a.maxMinutes));}
+        el('Hour').value=String(a.maxHour);
+        sessionStorage.setItem(hourKey,String(a.maxHour));
         el('Search').focus();
         el('Search').click();
       };

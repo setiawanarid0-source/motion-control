@@ -1,5 +1,5 @@
 import fs from 'node:fs';
-import { findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY } from './provider.js';
+import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -105,14 +105,14 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       save(j,{pricing:PRICING_POLICY,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
       return await replaceOffer(j,'Pilih penawaran baru dengan transfer gratis.');
     }
-    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(j.offer,j.maxHour,j.maxMinutes))
+    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(j.offer,j.maxHour))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
-    const [offer]=await provider.search(j.spec,j.maxHour,j.offer.id,j.maxMinutes);
-    if (!fitsLimits(offer,j.maxHour,j.maxMinutes) || offer.id!==j.offer.id || offer.machineId!==j.offer.machineId ||
-        offer.minutes>j.offer.minutes || offer.estimatedCost>j.offer.estimatedCost || offer.hour>j.offer.hour ||
-        j.expires<=clock())
+    const [current]=await provider.search(j.spec,j.maxHour,j.offer.id);
+    if (!fitsLimits(current,j.maxHour) || current.id!==j.offer.id || current.machineId!==j.offer.machineId ||
+        current.hour>j.offer.hour || j.expires<=clock())
       return await replaceOffer(j,'Penawaran sebelumnya berubah atau sudah diambil.');
+    const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
     source(j.id);
     const token=randomBytes(32).toString('base64url');
     const started=clock(), deadline=started+j.maxMinutes*60000;
