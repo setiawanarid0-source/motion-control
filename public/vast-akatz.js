@@ -334,7 +334,7 @@
   };
 
   const progressText=j=>phase[j.state]+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+
-    (j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
+    (j.progress?.unit==='bytes'?' · '+Math.floor(100*j.progress.value/j.progress.max)+'% terkirim':j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
   const cards=new Map();
   function showDecisions() {
     const host=el('Decisions');
@@ -367,10 +367,12 @@
         cards.set(job.id,card);host.append(card);
       }
       card.dataset.deadline=String(d.deadline);
-      const [,info,costs,expiry,actions]=card.children;
+      const [title,info,costs,expiry,actions]=card.children;
+      title.textContent=job.state==='transfer'?'MP4 belum selesai dikirim':'Lanjutkan render?';
       info.textContent=job.spec.videoName+' · '+progressText(job);
       costs.textContent='Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total jika dipakai penuh '+usd(d.projectedTotal)+'.';
-      expiry.textContent='Tanpa pilihan, GPU dilepas pukul '+when(d.deadline)+'.';
+      expiry.textContent='Tanpa pilihan, GPU dilepas pukul '+when(d.deadline)+'.'+
+        (job.state==='transfer'?' Jika pengiriman belum selesai saat itu, video bisa hilang.':'');
       actions.firstChild.textContent='Lanjutkan +'+d.minutes+' menit';
     }
   }

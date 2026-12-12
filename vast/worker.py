@@ -338,25 +338,73 @@ def render(manifest):
         log.close()
 
 
+def read_receipt(response, sha, size):
+    if response.status_code not in (200, 202):
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    if not isinstance(body, dict):
+        return None
+    if (response.status_code == 200 and body.get('received') is True and
+            body.get('sha256') == sha and body.get('bytes') == size):
+        return 'confirmed'
+    offset = body.get('offset')
+    if (body.get('received') is False and type(offset) is int and 0 <= offset <= size and
+            (body.get('sha256') == sha or (offset == 0 and body.get('sha256') is None))):
+        return offset
+    return None
+
+
 def deliver(path):
     event('transfer')
     h = hashlib.sha256()
+    size = path.stat().st_size
+    if not size:
+        raise ValueError('MP4 kosong.')
     with path.open('rb') as f:
         for chunk in iter(lambda: f.read(2**20), b''):
             h.update(chunk)
-    for attempt in range(12):
+    sha = h.hexdigest()
+    offset = None
+    attempts = 0
+    highest = 0
+    while attempts < 12:
         try:
+            # Recover the last flushed byte after a restart or a lost response.
+            if offset is None or offset == size:
+                r = requests.get(REMOTE + '/receipt', headers=HEADERS, timeout=(10, 25), allow_redirects=False)
+                status = read_receipt(r, sha, size)
+                if status == 'confirmed':
+                    return
+                if status is None or status == size:
+                    raise requests.RequestException('Menunggu bukti penerimaan MP4.')
+                offset = status
             with path.open('rb') as f:
-                r = requests.put(REMOTE + '/result', data=f, timeout=(25, 480),
-                                 headers={**HEADERS, 'Content-Type': 'video/mp4', 'X-Content-SHA256': h.hexdigest()})
-            if r.ok:
+                f.seek(offset)
+                part = f.read(8 * 1024**2)
+            end = offset + len(part)
+            headers = {**HEADERS, 'Content-Type': 'video/mp4', 'X-Content-SHA256': sha,
+                       'Content-Range': f'bytes {offset}-{end - 1}/{size}',
+                       'X-Part-SHA256': hashlib.sha256(part).hexdigest()}
+            r = requests.put(REMOTE + '/result', data=part, headers=headers,
+                             timeout=(20, 120), allow_redirects=False)
+            status = read_receipt(r, sha, size)
+            if status == 'confirmed':
                 return
-            if r.status_code in (400, 401, 403, 410, 413, 422):
+            if r.status_code in (400, 401, 410, 413, 422):
                 raise ValueError('Vanta menolak MP4 (' + str(r.status_code) + ').')
+            if status == end and end > highest:
+                highest = offset = end
+                attempts = 0
+                continue
         except requests.RequestException:
             pass
-        time.sleep(min(30, 2 ** attempt))
-    raise RuntimeError('MP4 selesai tetapi pengiriman ke Vanta gagal setelah percobaan ulang.')
+        offset = None
+        time.sleep(min(30, 2 ** attempts))
+        attempts += 1
+    raise RuntimeError('Vanta belum mengonfirmasi MP4 setelah percobaan ulang.')
 
 
 def main():

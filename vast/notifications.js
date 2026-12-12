@@ -41,18 +41,19 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
   }
   async function notify(job, offer) {
     if (!origin || !offer) return;
-    const payload=JSON.stringify({jobId:job.id,stage:phases[job.state],progress:job.progress,
+    const transfer=job.state==='transfer', marker=job.id+(transfer?'|mp4':'');
+    const payload=JSON.stringify({jobId:job.id,transfer,stage:phases[job.state],progress:job.progress,
       deadline:offer.deadline,minutes:offer.minutes,extra:offer.extraRental,total:offer.projectedTotal});
     await Promise.all(state.devices.map(async device=>{
-      const now=Date.now(), endpoint=device.sub.endpoint, key=endpoint+'|'+job.id;
-      if (device.delivered[job.id]===offer.deadline || inFlight.has(key) || retryAt.get(key)>now) return;
+      const now=Date.now(), endpoint=device.sub.endpoint, key=endpoint+'|'+marker;
+      if (device.delivered[marker]===offer.deadline || inFlight.has(key) || retryAt.get(key)>now) return;
       const ttl=Math.floor((offer.deadline-now)/1000);
       if(ttl<1)return;
       inFlight.add(key);
       try {
         await send(device.sub,payload,{TTL:ttl,urgency:'high',timeout:8000,vapidDetails:{subject:origin,...state.vapid}});
         for(const [id,deadline] of Object.entries(device.delivered)) if(deadline<now)delete device.delivered[id];
-        device.delivered[job.id]=offer.deadline;persist();retryAt.delete(key);
+        device.delivered[marker]=offer.deadline;persist();retryAt.delete(key);
       } catch(e) {
         if ([404,410].includes(e.statusCode)) remove(endpoint);
         else retryAt.set(key,Math.min(offer.deadline,now+30000));

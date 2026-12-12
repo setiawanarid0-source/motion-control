@@ -76,8 +76,9 @@
     const {stage,progress,reportedAt}=live;
     const parts=[];
     if(progress?.segment)parts.push('Segmen '+progress.segment+'/'+progress.segments);
-    if(progress?.max)parts.push('Langkah '+progress.value+'/'+progress.max);
-    const meter=progress?.max?'<progress aria-label="Langkah pada tahap ini" value="'+safeText(progress.value)+'" max="'+safeText(progress.max)+'"></progress>':'';
+    if(progress?.unit==='bytes')parts.push(Math.floor(100*progress.value/progress.max)+'% terkirim');
+    else if(progress?.max)parts.push('Langkah '+progress.value+'/'+progress.max);
+    const meter=progress?.max?'<progress aria-label="Progres tahap ini" value="'+safeText(progress.value)+'" max="'+safeText(progress.max)+'"></progress>':'';
     const stamp=reportedAt?new Date(reportedAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'';
     return '<span class="vast-history-progress"><b>'+safeText(stage)+'</b>'+
       (parts.length?'<span>'+safeText(parts.join(' · '))+'</span>':'')+meter+

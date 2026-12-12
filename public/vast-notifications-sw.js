@@ -5,8 +5,8 @@ self.addEventListener('push',event=>{
   const d=event.data.json();
   if(!d.jobId || Date.now()>=d.deadline)return;
   const progress=(d.progress?.segment?' · segmen '+d.progress.segment+'/'+d.progress.segments:'')+
-    (d.progress?.max?' · langkah '+d.progress.value+'/'+d.progress.max:'');
-  event.waitUntil(self.registration.showNotification('Vanta · Lanjutkan render?',{
+    (d.progress?.unit==='bytes'?' · '+Math.floor(100*d.progress.value/d.progress.max)+'% terkirim':d.progress?.max?' · langkah '+d.progress.value+'/'+d.progress.max:'');
+  event.waitUntil(self.registration.showNotification(d.transfer?'Vanta · MP4 belum selesai dikirim':'Vanta · Lanjutkan render?',{
     body:d.stage+progress+'. Batas '+clock(d.deadline)+'. Tambah '+d.minutes+' menit ≈ '+usd(d.extra)+
       ' biaya sewa. Estimasi total jika dipakai penuh '+usd(d.total)+'.',
     tag:'vast-decision-'+d.jobId,renotify:true,requireInteraction:true,data:d,

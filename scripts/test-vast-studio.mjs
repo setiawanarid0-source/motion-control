@@ -547,8 +547,12 @@ test('opted-in devices receive the actionable quote once per deadline, with retr
   service.subscribe(sub);await Promise.all([service.notify(job,d),service.notify(job,d)]);
   assert.equal(log.length,1);assert.equal(log[0].payload.extra,.075);assert.equal(log[0].payload.progress.value,7);
   service=createRentalNotifications(dir,'https://vanta.example',send);assert.equal(service.publicKey(),key);
-  await service.notify(job,d);assert.equal(log.length,1);d.deadline+=600000;failure=410;await service.notify(job,d);
-  await service.notify(job,d);assert.equal(log.length,2);
+  await service.notify(job,d);assert.equal(log.length,1);
+  job.state='transfer';
+  await service.notify(job,d);await service.notify(job,d);
+  assert.equal(log.length,2);assert.equal(log[1].payload.transfer,true);
+  d.deadline+=600000;failure=410;await service.notify(job,d);
+  await service.notify(job,d);assert.equal(log.length,3);
 });
 
 test('device notification shows progress and cost; only an explicit action on a live deadline requests a decision',async()=>{
@@ -571,4 +575,72 @@ test('device notification shows progress and cost; only an explicit action on a 
   await click('extend');assert.deepEqual(JSON.parse(requests[0].options.body),{action:'extend',deadline:data.deadline});
   ok=false;await click('stop');assert.equal(opened.length,2);
   data.deadline=Date.now()-1;await click('extend');assert.equal(requests.length,2);assert.equal(opened.length,3);
+});
+
+test('MP4 transfer resumes after restart, validates parts, survives storage failures and limits the receipt token',async t=>{
+  const dataDir=root(t),token='t'.repeat(43),headers={authorization:'Bearer '+token};
+  let broken=true,badRead=true,stored,releases=0;
+  const results={
+    mirror:async(_j,{sourceFile})=>{if(broken)throw Error('offline');stored=fs.readFileSync(sourceFile);},
+    exists:async()=>!!stored,
+    open:async()=>({body:Readable.from([badRead?Buffer.alloc(stored.length):stored]),contentType:'video/mp4'})
+  };
+  const opts={dataDir,results,env:{},watch:false,provider:{destroy:async()=>{releases++;}},verify:async()=>({fps:60})};
+  let studio=createVastStudio(opts);
+  const j=studio.jobs.createQuote(quote()),deadline=Date.now()+120000;
+  studio.jobs.save(j,{started:Date.now(),deadline,state:'transfer',instance:1,tokenHash:hash(token)});
+  const app=express();
+  app.use('/w',(req,res,next)=>studio.worker(req,res,next));
+  app.use('/o',(req,res,next)=>studio.owner(req,res,next));
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(r=>server.once('listening',r));t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port;
+  const remote=url+'/w/'+j.id,download=url+'/o/jobs/'+j.id+'/video';
+  const bytes=Buffer.from('mp4-fixture'),sha=hash(bytes);
+  const send=(from,body,part=hash(body))=>fetch(remote+'/result',{method:'PUT',body,headers:{...headers,
+    'content-range':'bytes '+from+'-'+(from+body.length-1)+'/'+bytes.length,'x-content-sha256':sha,'x-part-sha256':part}});
+  const status=async()=>await (await fetch(remote+'/receipt',{headers})).json();
+  const first=bytes.subarray(0,4),last=bytes.subarray(4);
+  assert.equal((await send(0,first)).status,202);
+  assert.equal(studio.jobs.publicJob(j).progress.value,4);
+  assert.equal(j.deadline,deadline);
+  assert.equal((await fetch(download)).status,404);
+  studio=createVastStudio(opts);
+  assert.deepEqual(await status(),{received:false,offset:4,sha256:sha});
+  assert.equal((await send(0,first)).status,409);
+  assert.equal((await send(4,last,'0'.repeat(64))).status,422);
+  assert.equal((await status()).offset,4);
+  assert.equal((await send(4,last)).status,200);
+  assert.equal(releases,1);
+  assert.deepEqual(await status(),{received:true,sha256:sha,bytes:bytes.length});
+  assert.equal((await fetch(remote+'/receipt')).status,403);
+  assert.equal((await fetch(remote+'/manifest',{headers})).status,403);
+  studio=createVastStudio(opts);
+  const recovered=studio.jobs.get(j.id);
+  assert.equal(recovered.localCopy,true);
+  assert.equal((await fetch(download,{headers:{range:'bytes=0-3'}})).status,206);
+  assert.deepEqual(Buffer.from(await (await fetch(download)).arrayBuffer()),bytes);
+  broken=false;
+  recovered.archiveRetry=0;await studio.recover(recovered);
+  assert.equal(recovered.localCopy,true,'incorrect readback must not replace the local file');
+  badRead=false;
+  recovered.archiveRetry=0;await studio.recover(recovered);
+  assert.equal(recovered.localCopy,false);
+  assert.equal(recovered.state,'done');
+  assert.equal(recovered.deadline,deadline);
+  assert.equal(releases,1);
+  assert.deepEqual(Buffer.from(await (await fetch(download)).arrayBuffer()),bytes);
+  recovered.receiptUntil=Date.now()-1000;
+  assert.equal((await fetch(remote+'/receipt',{headers})).status,403);
+});
+
+test('a partial MP4 cannot extend the rental or appear as a completed video',async t=>{
+  let now=Date.now(),stopped=0;
+  const jobs=createVastJobs({dir:root(t),provider:{destroy:async()=>{stopped++;}},clock:()=>now});
+  const j=jobs.createQuote(quote());
+  jobs.save(j,{started:now,deadline:now+10000,instance:9,state:'transfer',upload:{offset:3,total:6}});
+  assert.equal(jobs.decisionOffer(j).minutes,10);
+  now=j.deadline;await jobs.tick();
+  assert.equal(stopped,1);assert.equal(j.state,'failed');assert.equal(jobs.publicJob(j).output,null);
+  assert.match(j.error,/sebelum MP4 terkirim lengkap/);
 });

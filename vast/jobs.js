@@ -92,6 +92,12 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.releasedAt || clock() > j.deadline + 60000 || terminal.has(j.state)) return false;
     return timingSafeEqual(Buffer.from(j.tokenHash,'hex'),Buffer.from(digest(token),'hex'));
   }
+  // After GPU release the former worker token may only check its own final receipt.
+  function authorizeReceipt(j,token) {
+    if(authorize(j,token))return true;
+    return Boolean(j?.verified && j.receiptHash && j.receiptUntil>clock() && token?.length===43 &&
+      timingSafeEqual(Buffer.from(j.receiptHash,'hex'),Buffer.from(digest(token),'hex')));
+  }
   async function replaceOffer(j, reason, excludedId, checkedRows) {
     const version=(j.quoteVersion || 1)+1;
     // Invalidate old approvals before a network call, including across a restart.
@@ -186,6 +192,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     save(j,{state:'releasing',error:'Render dihentikan oleh pemilik.'});
   }
   function decisionOffer(j) {
+    if (j?.upload && j.upload.offset===j.upload.total) return null;
     if (!j?.instance || j.releasedAt || j.verified || ![...timedPhases,'returning'].includes(j.state)) return null;
     const left=j.deadline-clock();
     if (left<=0 || left>DECISION_LEAD) return null;
@@ -222,10 +229,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     polling.add(j.id);
     try {
       // Resume across a restart after S3 accepted the verified file but before the local receipt was committed.
-      if (j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
+      if (!j.upload && j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
       if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
-        save(j,{state:'releasing',error:j.budgetDeadline?'Render dihentikan saat mencapai batas waktu anggaran US$0,40.':'Batas waktu sewa tercapai.'});
+        save(j,{state:'releasing',error:j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total)?'Batas sewa tercapai sebelum MP4 terkirim lengkap.':j.budgetDeadline?'Render dihentikan saat mencapai batas waktu anggaran US$0,40.':'Batas waktu sewa tercapai.'});
       }
       if (!j.instance) {
         const matches = await provider.listLabel(j.label);
@@ -257,7 +264,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         fs.rmSync(path.join(dir,j.id),{recursive:true,force:true});jobs.delete(j.id);return;
       }
       try { await reconcile(j); } catch { /* Retry against the same lease. */ }
-      if (j.releasedAt && j.pendingProof && !j.verified) {
+      if (!j.upload && j.releasedAt && j.pendingProof && !j.verified) {
         try {
           const proof=j.pendingProof;
           if (await resultExists(j) && j.pendingProof===proof)
@@ -271,6 +278,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,generate,event,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
+  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

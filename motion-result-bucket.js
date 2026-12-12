@@ -60,7 +60,7 @@ export function createMotionResultBucket({env=process.env,client,request=axios.g
     }
     catch(error){if(isNotFound(error))return false;throw error;}
   }
-  async function mirror(task,{sourceFile,sha256,size}={}){
+  async function mirror(task,{sourceFile,sha256,size,repair=false}={}){
     if(!ready)throw Error('Railway Motion Results bucket is not configured');
     const objectKey=key(task);
     if(!objectKey)throw Error('Video has already expired or has invalid completion time');
@@ -69,7 +69,7 @@ export function createMotionResultBucket({env=process.env,client,request=axios.g
       throw Error('Original ZIP video requires verified extracted MP4 bytes');
     if(pending.has(objectKey))return pending.get(objectKey);
     const promise=(async()=>{
-      if(await exists(task,size==null?undefined:{size,sha256}))return objectKey;
+      if(!repair && await exists(task,size==null?undefined:{size,sha256}))return objectKey;
       const upstream=sourceFile?{headers:{'content-type':'video/mp4'},data:fs.createReadStream(sourceFile)}:await request(task.resultUrl,{
         responseType:'stream',timeout:120000,maxRedirects:3,
         validateStatus:status=>status===200
