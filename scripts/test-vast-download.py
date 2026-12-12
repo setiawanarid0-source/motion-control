@@ -3,7 +3,9 @@ import hashlib
 import os
 import sys
 import tempfile
+import threading
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -119,6 +121,52 @@ class DownloadTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             worker.download(self.url, self.dest, self.digest)
         self.assertFalse(self.dest.exists())
+
+    def test_setup_overlaps_install_and_weights_without_counting_private_media(self):
+        work = self.dest.parent
+        ready = threading.Event()
+        manifest = {'models': [{'path': 'model.bin', 'url': self.url, 'sha256': self.digest}],
+                    'photo': {'sha256': 'photo'}, 'video': {'sha256': 'video'}, 'gpuCount': 2}
+        self.enter_patch(patch.object(worker, 'WORK', work))
+        self.enter_patch(patch.object(worker, 'COMFY', work / 'ComfyUI'))
+        for key in ('clone', 'event', 'run', 'start_stage'):
+            self.enter_patch(patch.object(worker, key))
+        self.enter_patch(patch.object(worker, '_stats', {}))
+
+        def install(_manifest):
+            self.assertTrue(ready.wait(4))
+
+        def download(url, dest, digest, private=False, track=False):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if private:
+                self.assertFalse(track)
+                return
+            self.assertTrue(track)
+            if dest.name == 'rife.zip':
+                with zipfile.ZipFile(dest, 'w') as z:
+                    z.writestr('src/flownet.pkl', b'weights')
+                return False
+            ready.set()
+            return True
+
+        self.enter_patch(patch.object(worker, 'prepare_tools', install))
+        self.enter_patch(patch.object(worker, 'download', download))
+        worker.setup(manifest)
+        self.assertEqual(worker.stats(), {'bytes': 0, 'done': 2, 'total': 2, 'cached': 1})
+        self.assertEqual((worker.COMFY / 'models/rife/flownet.pkl').read_bytes(), b'weights')
+        self.assertEqual([c.args[0] for c in worker.start_stage.call_args_list], ['packages', 'cuda', 'models'])
+
+    def test_cross_revision_cache_requires_exact_checksum(self):
+        blob = worker.cached_weight(self.url).parents[2] / 'blobs' / self.digest
+        blob.parent.mkdir(parents=True)
+        blob.write_bytes(b'abcdef')
+        self.assertTrue(worker.download(self.url, self.dest, self.digest))
+        http.get.assert_not_called()
+        self.dest.unlink()
+        blob.write_bytes(b'bad')
+        http.get.side_effect = [Reply(200, [b'abcdef'])]
+        self.assertFalse(worker.download(self.url, self.dest, self.digest))
+        self.assertEqual(self.dest.read_bytes(), b'abcdef')
 
     def test_verified_cached_weight_requires_no_download(self):
         cached = worker.cached_weight(self.url)

@@ -1,3 +1,4 @@
+import {bootstrap} from './startup.js';
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
 export const DEFAULT_MAX_HOUR = 0.40;
@@ -25,7 +26,9 @@ function compareOffers(a,b) {
 // Keep each host / card-count combination once, even if Vast changes its listing ID.
 function shortlist(rows, recent, spec, history) {
   const keys=new Set(), seen=new Set(recent);
-  const unique=rows.filter(o=>{
+  const unique=rows.map(o=>estimateOffer(o,spec,history))
+    .sort((a,b)=>a.minutes*a.estimatedCost-b.minutes*b.estimatedCost ||
+      a.estimatedCost-b.estimatedCost || a.minutes-b.minutes || compareOffers(a,b)).filter(o=>{
     const key=o.machineId+':'+(o.gpuCount ?? 1);
     if(keys.has(key))return false;
     keys.add(key);
@@ -33,15 +36,16 @@ function shortlist(rows, recent, spec, history) {
   });
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
+  // Apply the user's cap first. Never drop a choice because of its ETA.
+  // Time and projected cost have equal weight on a proportional scale.
   const best=pool.slice(0,5);
   // Keep the best of each available configuration visible on the first page.
   const other=pool.find(o=>o.gpuCount!==best[0].gpuCount);
   if(other && !best.includes(other))best[best.length-1]=other;
-  const choices=best.map(o=>estimateOffer(o,spec,history));
-  return {offer:choices[0],choices,repeated:!fresh.length};
+  return {offer:best[0],choices:best,repeated:!fresh.length};
 }
 
-// Estimate only shortlisted GPUs. A forecast never determines eligibility or changes the lease.
+// Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows) {
   const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
   const search = async cap => eligible(await provider.search(spec,cap),cap);
@@ -108,24 +112,40 @@ export function offerInfo(o, spec) {
   };
 }
 
+function median(values){
+  const sorted=values.slice().sort((a,b)=>a-b);
+  const mid=Math.floor(sorted.length/2);
+  return (sorted[mid]+sorted[Math.floor((sorted.length-1)/2)])/2;
+}
+
 export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
   const units = Math.max(.25, spec.width * spec.height / (1080 * 1920));
   // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
-  const setupMinutes = 4 + coldGB * 8000 / Math.max(10,down * .65) / 60;
+  const planningSetup=4+coldGB*8000/Math.max(10,down*.65)/60;
+  const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
+  const observedSetup=prior.filter(j=>offer.machineId && j.offer.machineId===offer.machineId &&
+    j.offer.name===offer.name && j.phaseMs?.boot>0 && j.phaseMs?.setup>0)
+    .map(j=>(j.phaseMs.boot+j.phaseMs.setup)/60000).filter(Number.isFinite);
+  const setupMinutes=observedSetup.length?median(observedSetup):planningSetup;
   const relativeSpeed = Math.max(.55,Math.min(2.5,(offer.memoryBandwidth || 1000)/1000));
   const segments=segmentsFor(spec.frames);
   // A fallback planning model, not a hardware benchmark. Smaller cards may move more weights.
   const offloadFactor=compact16?1.35:1;
-  const fallback=(segments*4.5+spec.duration*.15)*units/relativeSpeed*offloadFactor;
-  const samples=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE &&
-    (j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) && j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
+  const h3=segments*4.5*units/relativeSpeed*offloadFactor;
+  const rife=spec.duration*.15*units/relativeSpeed;
+  // H3 requires the previous segment. Only the completed segment can overlap
+  // with RIFE. Never divide startup, H3 or the final RIFE tail by card count.
+  const overlap=offer.gpuCount===2 ? Math.min(h3,rife)*(segments-1)/segments : 0;
+  const samples=prior.filter(j=>(j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
+    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
     segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
     j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
-    .filter(v=>Number.isFinite(v) && v>0).sort((a,b)=>a-b);
-  const mid=Math.floor(samples.length/2);
-  const renderMinutes=samples.length?(samples[mid]+samples[Math.floor((samples.length-1)/2)])/2:fallback;
-  const estimate={samples:samples.length,segments,coldGB,down,relativeSpeed,offloadFactor};
+    .filter(v=>Number.isFinite(v) && v>0);
+  // Observed dual-card wall time already includes any overlap.
+  const renderMinutes=samples.length?median(samples):h3+rife-overlap;
+  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,
+    ...(samples.length?{}:{h3,rife,overlap})};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
   return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};
 }
@@ -215,10 +235,6 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   async function rent(offer, label, callback, token) {
     if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');
     // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.
-    const bootstrap = 'import os,urllib.request as u,runpy,pathlib,time\n' +
-      'p=pathlib.Path("/tmp/vanta-worker.py")\n' +
-      'for attempt in range(12):\n try:\n  req=u.Request(os.environ["VANTA_JOB_URL"]+"/worker.py",headers={"Authorization":"Bearer "+os.environ["VANTA_JOB_TOKEN"]})\n  p.write_bytes(u.urlopen(req,timeout=60).read());break\n except OSError:\n  if attempt==11: raise\n  time.sleep(5)\n' +
-      'runpy.run_path(str(p),run_name="__main__")';
     const data = await api('PUT','v0/asks/'+offer.id,{image:IMAGE,disk:offer.disk,label,runtype:'args',
       target_state:'running',cancel_unavail:true,env:'-e VANTA_JOB_URL='+callback+' -e VANTA_JOB_TOKEN='+token,
       args:['python','-c',bootstrap]});
@@ -227,7 +243,15 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   async function listLabel(label) {
     const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
-    const data = await api('GET','v1/instances/?'+query);
+    const basic=query.get('select_cols');
+    query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg']));
+    let data;
+    try { data=await api('GET','v1/instances/?'+query); }
+    catch(e) {
+      if(![400,422].includes(e.providerStatus))throw e;
+      query.set('select_cols',basic);
+      data=await api('GET','v1/instances/?'+query);
+    }
     if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
     return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
   }

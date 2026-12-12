@@ -39,6 +39,8 @@
 #vastList label:focus-within { outline: 2px solid var(--studio-focus,#bbff52); outline-offset: 2px; }
 #vastList span { display: flex; align-items: baseline; flex-wrap: wrap; justify-content: space-between; gap: 4px 8px; font-size: 13px; overflow-wrap: anywhere; }
 #vastList small { flex-basis: 100%; font-size: 12px; }
+#vastList em { font-size:12px; font-weight:600; font-style:normal; color:#b7f575; }
+.vast-task dd, #noraViewerMeta dd { white-space:pre-line; }
 #vastList b { font-variant-numeric: tabular-nums; }
 #vastGpuName { margin: 0 0 10px; font-size: 16px; overflow-wrap: anywhere; }
 #vastOptions { margin: 10px 0 16px; }
