@@ -217,6 +217,14 @@ try{
   await page.locator('#vastGenerateStatus').getByText(/Tidak ada sewa baru/).waitFor();
   assert.ok(await page.locator('#vastHistoryLink').isVisible());
   assert.equal(uploads.length,2);assert.deepEqual(rentals,['offer-2']);
+  jobs[0].startup={code:'loading',at:Date.now(),label:'Mengunduh atau menyiapkan Docker'};
+  await page.evaluate(()=>window.vantaVast.refresh());
+  await page.locator('#vastJob').getByText(/menyiapkan Docker/).waitFor({timeout:4000});
+  jobs[0].state='setup';
+  jobs[0].startup={code:'packages',at:Date.now(),label:'Memasang dependensi',preparation:{done:2,total:8,cached:1,bytes:1e9}};
+  await page.evaluate(()=>window.vantaVast.refresh());
+  await page.locator('#vastJob').getByText(/2\/8 berkas · 1 GB/).waitFor({timeout:4000});
+  jobs[0].state='boot';jobs[0].startup=null;
   jobs[0].alert={kind:'startup',at:Date.now(),title:'Program render belum terhubung',message:'Periksa status mesin.'};
   await page.setViewportSize({width:360,height:800});
   await page.evaluate(()=>window.vantaVast.refresh());

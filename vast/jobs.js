@@ -1,3 +1,4 @@
+import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
 import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY } from './provider.js';
 import path from 'node:path';
@@ -59,13 +60,18 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       j.progress=null;
       j.phaseStarted=timedPhases.has(patch.state)?now:null;
     }
+    if(patch.startup && patch.startup!==j.startup){
+      patch.startupAt=clock();
+      patch.startupLog=[...(j.startupLog || []),{code:patch.startup,at:patch.startupAt}].slice(-24);
+      if(j.started)console.info('Vanta E v3 startup',JSON.stringify({job:j.id.slice(0,8),code:patch.startup}));
+    }
     Object.assign(j,patch);
     const root = path.join(dir,j.id);
     fs.mkdirSync(root,{recursive:true,mode:0o700});
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
-    if(j.started && (patch.state || patch.progress || patch.instance || patch.chargesAt || patch.deadline || 'alertKind' in patch || patch.releaseAttempts)) onChange();
+    if(j.started && (patch.state || patch.progress || patch.instance || patch.chargesAt || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.lastProbe)) onChange();
     return j;
   }
   function saveGraph(record, graph) {
@@ -180,7 +186,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       budgetDeadline:false,monitorWorker:true});
     try {
       const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token);
-      save(j,{instance,...(j.state==='renting'?{state:'boot'}:{})});
+      save(j,{instance,...(j.state==='renting'?{state:'boot',startup:j.startup || 'checking'}:{})});
     } catch(e) {
       if ([404,410].includes(e.providerStatus) && j.state==='renting') {
         save(j,{state:'expired',started:null,deadline:null,tokenHash:null,budgetDeadline:null,expires:0});
@@ -192,10 +198,33 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     }
     return j;
   }
-  function heartbeat(j){
+  function startup(j,code) {
+    if(!j.started || j.verified || j.releasedAt || clock()>=j.deadline ||
+      !['renting','reconcile','boot','setup'].includes(j.state))return;
+    if(code==='fetch' && !j.lastWorker){
+      save(j,{startup:code,fetchAt:j.fetchAt || clock(),runningSince:j.runningSince ?? clock()});
+    }else if(bootFailures.has(code)){
+      save(j,{startup:code,state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
+    }else if(workerStages.has(code)){
+      save(j,{state:'setup',startup:code,lastWorker:clock(),progressAt:clock()});
+    }
+    syncAlert(j);
+  }
+  function heartbeat(j,report){
     if(!j.started || j.releasedAt || j.verified || j.state==='releasing' || clock()>=j.deadline)return;
-    const now=clock();
-    save(j,{heartbeatAt:now,lastWorker:now,...(j.state==='boot'?{state:'setup'}:{})});
+    const now=clock(),patch={heartbeatAt:now,lastWorker:now};
+    if(['boot','renting','reconcile'].includes(j.state))Object.assign(patch,{state:'setup',startup:'setup'});
+    if(report && (j.state==='setup' || patch.state==='setup')){
+      const {bytes,cached,done,total}=report;
+      if([bytes,cached,done,total].every(n=>Number.isSafeInteger(n) && n>=0) &&
+         total>0 && total<=32 && done<=total && cached<=done && bytes<1e12){
+        const prev=j.preparation;
+        if(!prev || bytes>prev.bytes || done>prev.done){
+          patch.preparation={bytes,cached,done,total};patch.progressAt=now;
+        }
+      }
+    }
+    save(j,patch);
     syncAlert(j);
   }
   function event(j, stage, detail, report) {
@@ -215,7 +244,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         progress={...progress,segment:report.segment,segments:report.segments,at:clock()};
       const advanced=stage!==j.state || progress?.segment!==j.progress?.segment ||
         progress?.value!==j.progress?.value || progress?.max!==j.progress?.max;
-      save(j,{state:stage,lastWorker:clock(),progress,...(advanced?{progressAt:clock()}:{})});
+      save(j,{state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
       syncAlert(j);
     }
   }
@@ -228,10 +257,16 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(j.releaseIssueAt)return {kind:'release',at:j.releaseIssueAt,title:'Pelepasan GPU belum dikonfirmasi',
       message:'Biaya mungkin masih berjalan. Vanta terus mencoba melepas GPU. Periksa status mesin di Vast.ai.'};
     if(j.verified || j.state==='releasing' || j.state==='returning' || clock()>=j.deadline)return null;
-    if(!j.lastWorker && clock()-j.started>=SILENT_WARNING)
-      return {kind:'startup',at:j.started,title:'Program render belum terhubung',
-        message:j.runningSince?'Vanta akan meminta pelepasan GPU jika program belum terhubung setelah 5 menit mesin aktif.':
-          'Vanta sedang memeriksa apakah mesin sudah aktif. Jangan memesan GPU lagi.'};
+    if(!j.lastWorker){
+      if(j.runningSince!=null && clock()-j.runningSince>=SILENT_WARNING)
+        return {kind:'startup',at:j.runningSince,title:j.fetchAt?'Program belum selesai dimuat':'Program render belum terhubung',
+          message:'Mesin sudah aktif. Vanta meminta pelepasan jika program belum siap setelah 5 menit sejak mesin aktif.'};
+      if(['image','disk','driver','throttled','blocked','network'].includes(j.startup))
+        return {kind:'machine',at:j.startupAt,title:startupText(j.startup),message:'Periksa status mesin. Batas sewa tetap berlaku.'};
+      if(clock()-j.started>=PROGRESS_WARNING)
+        return {kind:'machine',at:j.started,title:'Mesin belum siap setelah 10 menit',message:startupText(j.startup)+'. Batas sewa tetap berlaku.'};
+      return null;
+    }
     if(!j.monitorWorker || !j.lastWorker)return null;
     if(clock()-j.lastWorker>=SILENT_WARNING)
       return {kind:'offline',at:j.lastWorker,title:'Koneksi program render terputus',
@@ -274,7 +309,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const phaseMs={...j.phaseMs};
     if (j.phaseStarted!=null && timedPhases.has(j.state))
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
-    return {id:j.id,state:j.state,alert:alertFor(j),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
+    const startup=j.startup?{code:j.startup,label:startupText(j.startup),at:j.startupAt,
+      checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
+      log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
+    return {id:j.id,state:j.state,startup,alert:alertFor(j),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,availability:j.availability,
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
@@ -291,9 +329,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
       if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
         save(j,{state:'releasing',error:j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total)?'Batas sewa tercapai sebelum MP4 terkirim lengkap.':j.budgetDeadline?'Render dihentikan saat mencapai batas waktu anggaran US$0,40.':'Batas waktu sewa tercapai.'});
-      }
-      if (clock()>=resumeChecksAt && j.state==='boot' && !j.lastWorker && j.runningSince!=null && clock()-j.runningSince>=FIRST_CONTACT_LIMIT) {
-        save(j,{state:'releasing',error:'Program render tidak terhubung setelah 5 menit mesin aktif. Vanta meminta pelepasan GPU.'});
       }
       if(clock()>=resumeChecksAt && j.monitorWorker && j.state==='setup' && j.lastWorker && clock()-j.lastWorker>=FIRST_CONTACT_LIMIT){
         save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});
@@ -312,17 +347,28 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
           ...(['renting','reconcile'].includes(j.state)?{state:'boot'}:{})});
       }
       if(j.state!=='releasing' && j.state!=='unconfirmed' && !j.verified &&
-          (!j.lastProbe && j.state==='boot' || clock()-(j.lastProbe || j.started)>=60000)){
-        const rows=await provider.listLabel(j.label);
-        const instance=rows.find(row=>row.id===j.instance);
-        const now=clock();
-        save(j,{lastProbe:now,...(j.state==='boot' && instance?.actual_status?
-          {runningSince:instance.actual_status==='running'?(j.runningSince ?? now):null}:{})});
-        // A fresh rental can briefly be missing from the provider inventory.
-        if(!j.verified && j.state!=='releasing' && now-j.started>60000 &&
-            ((!instance && now-(j.lastWorker || j.started)>60000) ||
-            ['exited','offline','stopped','error'].includes(instance?.actual_status)))
-          save(j,{state:'releasing',error:'Worker Vast.ai terputus sebelum Vanta menerima MP4.'});
+          (j.state==='boot' ? !j.lastProbe || clock()-j.lastProbe>=20000 : clock()-(j.lastProbe || j.started)>=60000)){
+        let rows,probeError;
+        try{rows=await provider.listLabel(j.label);}
+        catch(e){probeError=[401,403].includes(e.providerStatus)?'blocked':'unavailable';}
+        const instance=rows?.find(row=>row.id===j.instance);
+        const now=clock(),code=probeError || machineState(instance);
+        const patch={lastProbe:now};
+        // A live callback takes precedence over a stale marketplace snapshot.
+        if(j.state==='boot' && !j.lastWorker && !j.fetchAt){
+          patch.startup=code;
+          if(code==='running')patch.runningSince=j.runningSince ?? now;
+          else if(instance && ['creating','scheduling','loading'].includes(instance.actual_status))patch.runningSince=null;
+        }
+        save(j,patch);
+        if(!j.verified && j.state!=='releasing' && !probeError &&
+            (['disk','image','driver'].includes(code) && j.state==='boot' && !j.fetchAt ||
+            now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
+            ['exited','offline','stopped','error'].includes(instance.actual_status))))
+          save(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
+      }
+      if (clock()>=resumeChecksAt && j.state==='boot' && !j.lastWorker && j.runningSince!=null && clock()-j.runningSince>=FIRST_CONTACT_LIMIT) {
+        save(j,{state:'releasing',error:'Program render tidak terhubung setelah 5 menit mesin aktif. Vanta meminta pelepasan GPU.'});
       }
       if (j.state==='releasing' || j.state==='unconfirmed' || j.verified) {
         await provider.destroy(j.instance);
@@ -359,6 +405,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
+  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,decide,decisionOffer,save,publicJob,reconcile,tick,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

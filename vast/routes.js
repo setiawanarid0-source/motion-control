@@ -185,7 +185,17 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if (!header.startsWith('Bearer ') || !jobs.authorize(j,header.slice(7))) return res.sendStatus(403);
     req.vastJob=j;next();
   });
-  worker.get('/:id/worker.py',(_req,res)=>res.type('text/plain').sendFile(workerFile));
+  worker.get('/:id/worker.py',(req,res)=>{
+    jobs.startup(req.vastJob,'fetch');
+    res.type('text/plain').sendFile(workerFile);
+  });
+  worker.post('/:id/startup/:code',(req,res)=>{
+    const j=req.vastJob;
+    if(req.params.code==='fetch')return res.sendStatus(400);
+    jobs.startup(j,req.params.code);
+    res.sendStatus(204);
+    if(j.state==='releasing')updateLease(j);
+  });
   worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
@@ -198,7 +208,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     await streamMedia(await media.open(req.vastJob[role].key,req.headers.range),req,res);
   });
   worker.post('/:id/heartbeat',(req,res)=>{
-    jobs.heartbeat(req.vastJob);
+    jobs.heartbeat(req.vastJob,req.body);
     res.sendStatus(204);
   });
   worker.post('/:id/event',(req,res)=>{

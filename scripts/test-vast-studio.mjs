@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { promisify } from 'node:util';
+import { execFile, execFileSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
@@ -34,6 +35,7 @@ test('E v3 native weights, five-frame continuity and a single true RIFE output f
     assert.equal(small[490].inputs.batch_size,1);assert.equal(regular[490].inputs.batch_size,2);
     assert.equal(small[490].class_type,'VantaRifeEncode');assert.equal(small[490].inputs.audio,audio);
     const parts=Object.keys(small).filter(id=>small[id].class_type==='VantaStoreSegment').sort((a,b)=>Number(a.slice(10))-Number(b.slice(10)));
+    assert.equal(estimateOffer(offer,{...spec,frames}).estimate.segments,parts.length);
     for(let i=1;i<parts.length;i++){
       const id=small[parts[i]].inputs.images[0]-15;
       assert.deepEqual(small[id].inputs.skip_first_frames,[parts[i-1],1]);
@@ -106,7 +108,8 @@ test('hourly limit covers all GPUs plus disk, with lower and higher user limits 
   assert.deepEqual(keys(b),['24:1','25:1']);
   const c=await page(.4,[...keys(a),...keys(b)]);
   assert.equal(c.repeated,true);assert.deepEqual(keys(c),keys(a));
-  assert.equal((await page(.55)).offer.id,17);
+  assert.equal((await page(.55)).offer.id,10);
+  assert.ok((await page(.55,keys(a))).choices.some(o=>o.id===17));
   const history=[{offer:a.offer,spec,verified:true,state:'done',phaseMs:{render:240000,rife:60000}}];
   assert.equal(estimateOffer(dual,spec,history).estimate.samples,0);
 });
@@ -241,7 +244,7 @@ test('low or unreported RAM and a long forecast do not block selection, recheck 
     queries.push(body);
     return Response.json({offers:[
       {...listing,id:11,dlperf:100,cpu_ram:body.machine_id?undefined:8192,gpu_ram:24564,inet_down:speed,dph_total:.39},
-      {...listing,id:12,dlperf:80,cpu_ram:undefined,gpu_ram:16376,inet_down:3000,dph_total:.35}
+      {...listing,id:12,machine_id:65,dlperf:80,cpu_ram:undefined,gpu_ram:16376,inet_down:3000,dph_total:.35}
     ]});
   },()=>{historyReads++;return [];});
   const candidates=await api.search(example,.4);
@@ -249,15 +252,17 @@ test('low or unreported RAM and a long forecast do not block selection, recheck 
   assert.deepEqual(candidates.map(o=>o.ram),[8,null]);
   const selected=await findGpuOptions(api,example,.4,60);
   assert.equal(historyReads,1);
-  assert.equal(selected.offer.id,11);assert.ok(selected.offer.minutes>60);
-  assert.equal(selected.offer.estimatedCost,Math.ceil(selected.offer.minutes/60*.39*10000)/10000);
+  assert.equal(selected.offer.id,12);
+  const slower=selected.choices.find(o=>o.id===11);
+  assert.ok(slower.minutes>60);
+  assert.equal(slower.estimatedCost,Math.ceil(slower.minutes/60*.39*10000)/10000);
   assert.equal(rentals,0);
   speed=90;
   const jobs=createVastJobs({dir:root(t),provider:api,origin:'https://example.org'});
-  const job=jobs.createQuote({...quote(),offer:selected.offer,spec:example,maxHour:.4,maxMinutes:60});
+  const job=jobs.createQuote({...quote(),offer:slower,spec:example,maxHour:.4,maxMinutes:60});
   await jobs.generate(job);
   assert.equal(rentals,1);assert.equal(job.offer.ram,null);
-  assert.ok(job.offer.minutes>selected.offer.minutes);
+  assert.ok(job.offer.minutes>slower.minutes);
   assert.equal(job.deadline-job.started,3600000);
   assert.ok(queries.every(q=>!('cpu_ram' in q) && q.gpu_ram.gte===15800 && q.dph_total.lte===.4));
 });
@@ -493,6 +498,10 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(dup.id,q.id);assert.equal(dup.existingRental,true);assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
+  assert.equal((await call(remote+'/startup/packages',{method:'POST'})).status,403);
+  assert.equal((await call(remote+'/worker.py',{headers:auth})).status,200);
+  assert.equal((await call(remote+'/startup/fetch',{method:'POST',headers:auth})).status,400);
+  assert.equal((await call(remote+'/startup/packages',{method:'POST',headers:auth})).status,204);
   assert.equal((await call(remote+'/heartbeat',{method:'POST'})).status,403);
   assert.equal((await call(remote+'/heartbeat',{method:'POST',headers:auth})).status,204);
   const controller=new AbortController();t.after(()=>controller.abort());
@@ -693,11 +702,13 @@ test('silent boot warns after two minutes and releases after five minutes of obs
       destroy:async id=>{assert.equal(id,55);stops++;},charges:async()=>null}};
   let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));const start=j.started;
   await jobs.tick();now+=119999;await jobs.tick();assert.equal(jobs.publicJob(j).alert,null);
-  now++;await jobs.tick();assert.equal(alerts[0],'startup');
+  now++;await jobs.tick();assert.equal(alerts.length,0);assert.equal(jobs.publicJob(j).startup.code,'loading');
   now=start+360000;status='running';await jobs.tick();assert.equal(stops,0);
   assert.equal(j.runningSince,now);
   jobs=createVastJobs(opts);j=jobs.get(j.id);
-  now+=299999;await jobs.tick();assert.equal(stops,0);
+  now+=119999;await jobs.tick();assert.equal(alerts.length,0);
+  now++;await jobs.tick();assert.equal(alerts[0],'startup');
+  now+=179999;await jobs.tick();assert.equal(stops,0);
   now++;await jobs.tick();await jobs.tick();
   assert.equal(stops,1);assert.equal(j.state,'failed');assert.match(j.error,/5 menit/);
   assert.equal(jobs.publicJob(j).alert,null);
@@ -785,4 +796,104 @@ test('release push remains actionable after rental end and deduplicates across r
   runInNewContext(fs.readFileSync('public/vast-notifications-sw.js','utf8'),{self,Date});
   let pending;handlers.push({data:{json:()=>sent[0]},waitUntil:p=>{pending=p;}});await pending;
   assert.match(notices[0][0],/Pelepasan GPU/);assert.match(notices[0][1].body,/#77/);assert.ok(!notices[0][1].actions);
+});
+
+test('rank by planned cost and speed, overlap only multi-segment RIFE, use measured wall time once',async()=>{
+  const source={...spec,width:1080,height:1922,frames:480,outputFrames:1200,duration:20};
+  const card=(n,hour)=>offerInfo({...listing,id:100+n,machine_id:100+n,num_gpus:n,gpu_name:'RTX 5070 Ti',
+    gpu_ram:16376,inet_down:299,gpu_mem_bw:734.6,dph_total:hour,dlperf:n*78},source);
+  const single=card(1,.2035),dual=card(2,.3884);
+  const a=estimateOffer(single,source),b=estimateOffer(dual,source);
+  assert.equal(a.setupMinutes,b.setupMinutes);
+  assert.equal(b.estimate.segments,4);
+  assert.ok(b.renderMinutes<a.renderMinutes && b.renderMinutes>a.renderMinutes/2);
+  assert.equal(b.estimate.overlap,b.estimate.rife*.75);
+  assert.equal(estimateOffer(dual,spec).minutes,estimateOffer(single,spec).minutes);
+  const fast={...single,id:103,machineId:103,name:'RTX 5080',memoryBandwidth:900,down:800,hour:.2772};
+  const r=await findGpuOptions({search:async()=>[dual,single,fast]},source,.4,60);
+  assert.equal(r.offer.id,103);assert.equal(r.choices.length,3);
+  assert.ok(r.choices.some(o=>o.gpuCount===2 && o.minutes>60));
+  const record={state:'done',verified:true,spec:source,offer:dual,phaseMs:{boot:60000,setup:120000,render:960000,rife:60000}};
+  const c=estimateOffer(dual,source,[record,{...record,verified:false},{...record,offer:single},
+    {...record,phaseMs:{...record.phaseMs,setup:240000,render:1080000}}]);
+  assert.deepEqual([c.setupMinutes,c.renderMinutes,c.minutes],[4,18,22]);
+  assert.equal(c.estimate.samples,2);assert.equal(c.estimate.overlap,undefined);
+});
+
+test('startup records only known causes, handles status API errors and releases a missing Docker image',async t=>{
+  let now=1e12,stops=0,probe=0;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[offer],rent:async()=>123,listLabel:async()=>{
+      if(!probe++)throw Object.assign(Error('not public'),{providerStatus:403});
+      return [{id:123,actual_status:'loading',status_msg:(probe===2?'dial tcp: i/o timeout':'manifest unknown')+' PRIVATE_URL'}];
+    },destroy:async()=>{stops++;},charges:async()=>null}};
+  const jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  await jobs.tick();assert.equal(j.startup,'blocked');
+  now+=151000;await jobs.tick();assert.equal(j.startup,'network');
+  assert.equal(jobs.publicJob(j).alert.kind,'machine');assert.equal(stops,0);
+  now+=30000;await jobs.tick();assert.equal(stops,1);assert.equal(j.state,'failed');assert.match(j.error,/Docker/);
+  const saved=createVastJobs(opts).get(j.id);
+  assert.doesNotMatch(JSON.stringify(saved),/PRIVATE_URL|not public/);
+  assert.deepEqual(saved.startupLog.slice(-3).map(x=>x.code),['blocked','network','image']);
+});
+
+test('authenticated worker keeps preparation measurements on restart, ignores late startup reports',async t=>{
+  let now=1e12;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[offer],rent:async()=>123}};
+  const jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  const deadline=j.deadline;
+  jobs.startup(j,'fetch');now+=500; jobs.startup(j,'packages');
+  const progress={bytes:30000,cached:1,done:2,total:9};
+  jobs.heartbeat(j,{...progress,url:'SECRET'});jobs.heartbeat(j,{...progress,cached:5});
+  const saved=createVastJobs(opts).get(j.id);
+  assert.deepEqual(saved.preparation,progress);
+  assert.doesNotMatch(JSON.stringify(saved),/SECRET/);
+  jobs.startup(j,'ready');jobs.event(j,'render');jobs.startup(j,'runtime');
+  assert.equal(j.state,'render');assert.equal(j.deadline,deadline);
+});
+
+test('older instance listings can omit status_msg without breaking lease checks',async()=>{
+  const columns=[];
+  const provider=createVastProvider(()=>'test',async url=>{
+    columns.push(JSON.parse(new URL(url).searchParams.get('select_cols')));
+    return columns.length===1?Response.json({},{status:422}):Response.json({instances:[{id:2,label:'a',actual_status:'loading'}]});
+  });
+  assert.equal((await provider.listLabel('a'))[0].id,2);
+  assert.ok(columns[0].includes('status_msg') && !columns[1].includes('status_msg'));
+});
+
+test('the exact rental bootstrap retries temporary failures, reports a broken worker and respects revocation',async t=>{
+  const dir=root(t),app=express();let payload,requests=0,failure,mode='retry';
+  const provider=createVastProvider(()=>'test',async (_url,opts)=>{
+    payload=JSON.parse(opts.body);return Response.json({new_contract:123});
+  });
+  app.get('/worker.py',(req,res)=>{
+    requests++;
+    if(req.headers.authorization!=='Bearer test' || mode==='revoke')return res.sendStatus(403);
+    if(requests===1)return res.sendStatus(503);
+    res.type('text/plain').send(mode==='retry'?'print("worker ok")':'raise RuntimeError("failure")');
+  });
+  app.post('/startup/:code',(req,res)=>{failure=req.params.code;res.sendStatus(204);});
+  const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
+  t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port;
+  await provider.rent(offer,'test',url,'test');
+  fs.writeFileSync(path.join(dir,'requests.py'),'');
+  const src=payload.args[2].replace('/tmp/vanta-worker.py',path.join(dir,'boot.py')).replace('time.sleep(4)','time.sleep(0)');
+  const boot=()=>promisify(execFile)('python3',['-c',src],{cwd:dir,timeout:8000,
+    env:{...process.env,NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1',PYTHONPATH:dir,VANTA_JOB_URL:url,VANTA_JOB_TOKEN:'test'}});
+  assert.match((await boot()).stdout,/worker ok/);assert.equal(requests,2);
+  mode='broken';await assert.rejects(boot());assert.equal(failure,'runtime');
+  mode='revoke';failure=null;await assert.rejects(boot());assert.equal(requests,4);assert.equal(failure,null);
+});
+
+test('stale machine status cannot supersede a recent authenticated heartbeat or extend the lease',async t=>{
+  let now=1e12,stops=0;
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[offer],rent:async()=>86,listLabel:async()=>[{id:86,actual_status:'offline'}],
+    destroy:async()=>{stops++;},charges:async()=>null}});
+  const j=await jobs.generate(jobs.createQuote(quote()));
+  now+=120000;jobs.heartbeat(j);await jobs.tick();assert.equal(stops,0);
+  assert.equal(j.state,'setup');assert.equal(jobs.publicJob(j).alert,null);
+  now=j.deadline;await jobs.tick();assert.equal(stops,1);
 });

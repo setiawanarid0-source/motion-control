@@ -48,11 +48,28 @@ def event(stage, detail='', strict=False, progress=None):
             raise
 
 
+# One process owns a single job. Report only aggregate public model traffic.
+_stats_lock = threading.Lock()
+_stats = {}
+
+
+def stats():
+    with _stats_lock:
+        return dict(_stats)
+
+
+def start_stage(code):
+    try:
+        requests.post(REMOTE + '/startup/' + code, headers=HEADERS, timeout=(3, 5), allow_redirects=False)
+    except requests.RequestException:
+        pass
+
+
 def report_connection(stop):
     # Keep slow model downloads and long GPU kernels distinct from a dead worker.
     while not stop.is_set():
         try:
-            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, timeout=(5, 8), allow_redirects=False)
+            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=stats(), timeout=(5, 8), allow_redirects=False)
             if r.status_code in (401, 403, 410):
                 return
         except requests.RequestException:
@@ -81,17 +98,28 @@ def cached_weight(url):
     return hub / ('models--' + owner + '--' + repo) / 'snapshots' / revision / name
 
 
-def download(url, dest, digest=None, private=False):
+def cached_files(url, digest):
+    snapshot = cached_weight(url)
+    if snapshot:
+        yield snapshot
+        # A different revision can have exactly the same verified LFS object.
+        repo = next((p for p in snapshot.parents if p.name.startswith('models--')), None)
+        if repo and re.fullmatch('[0-9a-f]{64}', digest):
+            yield repo / 'blobs' / digest
+
+
+def download(url, dest, digest=None, private=False, track=False):
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file() and digest and hash_file(dest).hexdigest() == digest:
-        return
+        return True
     if dest.is_symlink():
         dest.unlink()
-    cached = cached_weight(url) if digest and not private else None
-    if cached and cached.is_file() and hash_file(cached).hexdigest() == digest:
-        dest.unlink(missing_ok=True)
-        dest.symlink_to(cached.resolve())
-        return
+    if digest and not private:
+        for cached in cached_files(url, digest):
+            if cached.is_file() and hash_file(cached).hexdigest() == digest:
+                dest.unlink(missing_ok=True)
+                dest.symlink_to(cached.resolve())
+                return True
     partial = dest.with_name(dest.name + '.partial')
     for attempt in range(3):
         try:
@@ -119,6 +147,9 @@ def download(url, dest, digest=None, private=False):
                     for chunk in r.iter_content(2**20):
                         out.write(chunk)
                         checksum.update(chunk)
+                        if track:
+                            with _stats_lock:
+                                _stats['bytes'] += len(chunk)
             if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
                 raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
             partial.replace(dest)
@@ -144,8 +175,8 @@ def clone(name):
     run(['git', '-C', path, 'checkout', '--quiet', '--detach', ref])
 
 
-def setup(manifest):
-    event('setup')
+def prepare_tools(manifest):
+    # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
         run(['apt-get', 'update', '-qq'])
         run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
@@ -174,9 +205,16 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
 
+def setup(manifest):
+    event('setup')
+    start_stage('packages')
+    with _stats_lock:
+        _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
+
     def install():
-        for name in list(REPOS)[1:]:
-            clone(name)
+        prepare_tools(manifest)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as clones:
+            list(clones.map(clone, list(REPOS)[1:]))
         pin = WORK / 'torch-constraints.txt'
         pin.write_text('torch==2.9.1\ntorchvision==0.24.1\ntorchaudio==2.9.1\n')
         expected = {'torch': '2.9.1', 'torchvision': '0.24.1', 'torchaudio': '2.9.1'}
@@ -194,13 +232,25 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
             if f.exists():
                 requirements += ['-r', str(f)]
         run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
+        start_stage('cuda')
         count = manifest.get('gpuCount', 1)
-        run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
-             'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
+        try:
+            run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
+                 'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
+        except subprocess.CalledProcessError:
+            start_stage('hardware')
+            raise
+        start_stage('models')
+
+    def weight(url, path, checksum):
+        reused = download(url, path, checksum, track=True)
+        with _stats_lock:
+            _stats['done'] += 1
+            _stats['cached'] += int(bool(reused))
 
     def rife_weights():
         archive = WORK / 'rife.zip'
-        download(RIFE_ARCHIVE['url'], archive, RIFE_ARCHIVE['sha256'])
+        weight(RIFE_ARCHIVE['url'], archive, RIFE_ARCHIVE['sha256'])
         with zipfile.ZipFile(archive) as z:
             entry = next(k for k in z.namelist() if k.split('/')[-1] == 'flownet.pkl')
             target = COMFY / 'models/rife/flownet.pkl'
@@ -211,7 +261,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
-            jobs.append(pool.submit(download, m['url'], COMFY / 'models' / m['path'], m.get('sha256')))
+            jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
             jobs.append(pool.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
         for j in concurrent.futures.as_completed(jobs):
@@ -317,6 +367,7 @@ def render_env(manifest):
 
 
 def render(manifest):
+    start_stage('comfy')
     graph = manifest['graph']
     log = (WORK / 'comfy.log').open('ab')
     memory_flags = []
@@ -338,6 +389,7 @@ def render(manifest):
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
         if missing:
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
+        start_stage('ready')
         event('render')
         client = str(uuid.uuid4())
         # Subscribe before enqueueing so even a fast transition to RIFE is observed.
@@ -452,6 +504,12 @@ def run_job():
         resp.raise_for_status()
         manifest = resp.json()
         setup(manifest)
+        requests_stats = stats()
+        if requests_stats:
+            try:
+                requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=requests_stats, timeout=(3, 5), allow_redirects=False)
+            except requests.RequestException:
+                pass
         marker.touch()
         render(manifest).replace(final)
     deliver(final)

@@ -1,0 +1,93 @@
+// Provider messages can include credentials, URLs or shell strings. Only persist
+// our own bounded categories. Never forward raw output to the owner or logs.
+const messages = {
+  checking:'Memeriksa status mesin di Vast.ai',
+  creating:'Vast.ai sedang menyiapkan mesin',
+  scheduling:'Menunggu jadwal mesin di Vast.ai',
+  loading:'Mengunduh atau menyiapkan Docker',
+  running:'Mesin aktif, menunggu program render',
+  fetch:'Mesin terhubung, mengambil program render',
+  setup:'Program terhubung, menyiapkan lingkungan',
+  packages:'Memasang dependensi dan menyiapkan model',
+  cuda:'Memeriksa GPU dan CUDA',
+  models:'Menyiapkan model dan referensi',
+  comfy:'Menjalankan ComfyUI',
+  ready:'ComfyUI siap, memulai render',
+  unavailable:'Status mesin belum tersedia dari Vast.ai',
+  blocked:'Vast.ai menolak pemeriksaan status mesin',
+  missing:'Mesin belum ditemukan di daftar Vast.ai',
+  offline:'Mesin Vast.ai tidak tersambung',
+  stopped:'Mesin berhenti sebelum video diterima',
+  exited:'Program pada mesin Vast.ai berhenti',
+  error:'Vast.ai melaporkan masalah saat menyalakan mesin',
+  disk:'Ruang disk mesin tidak cukup',
+  image:'Vast.ai tidak dapat menemukan atau mengakses image Docker',
+  driver:'Driver mesin tidak mendukung CUDA yang diperlukan',
+  network:'Unduhan Docker terkendala jaringan',
+  throttled:'Unduhan Docker dibatasi penyedia',
+  bootstrap:'Mesin tidak dapat mengambil program Vanta',
+  runtime:'Program tidak bisa dijalankan di lingkungan Python mesin',
+  dependency:'Instalasi dependensi gagal',
+  weights:'Unduhan atau verifikasi model gagal',
+  hardware:'Pemeriksaan jumlah GPU atau CUDA gagal'
+};
+export const workerStages = new Set(['packages','cuda','models','comfy','ready']);
+export const bootFailures = new Set(['bootstrap','runtime','dependency','weights','hardware']);
+export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
+export function machineState(instance) {
+  if(!instance)return 'missing';
+  const state=String(instance.actual_status || '').trim().toLowerCase();
+  if(state==='running')return 'running';
+  const msg=typeof instance.status_msg==='string'?instance.status_msg.slice(0,2000):'';
+  if(/no space left|insufficient disk|disk quota exceeded/i.test(msg))return 'disk';
+  if(/manifest unknown|pull access denied|manifest .*not found|no matching manifest|repository does not exist/i.test(msg))return 'image';
+  if(/unsatisfied condition.*cuda|driver version is insufficient|driver.*too old/i.test(msg))return 'driver';
+  if(/too many requests|toomanyrequests|rate limit/i.test(msg))return 'throttled';
+  if(/i\/o timeout|connection timed out|dial tcp|network is unreachable|tls handshake timeout/i.test(msg))return 'network';
+  if(['creating','scheduling','loading','exited','offline','stopped','error'].includes(state))return state;
+  if(/pulling|downloading|extracting/i.test(msg))return 'loading';
+  return 'unavailable';
+}
+
+// Executed before third-party Python modules are available. Fetching worker.py
+// provides the first authenticated signal from the machine. Keep retries bounded.
+export const bootstrap=String.raw`import os,urllib.request as u,urllib.error as e,runpy,pathlib,time,sys,subprocess
+base=os.environ["VANTA_JOB_URL"]
+headers={"Authorization":"Bearer "+os.environ["VANTA_JOB_TOKEN"]}
+class NoRedirect(u.HTTPRedirectHandler):
+    def redirect_request(self,*args):
+        return None
+opener=u.build_opener(NoRedirect)
+def fail(code):
+    try:
+        req=u.Request(base+"/startup/"+code,data=b"",headers=headers)
+        opener.open(req,timeout=8).close()
+    except OSError:
+        pass
+    sys.exit(1)
+p=pathlib.Path("/tmp/vanta-worker.py")
+for attempt in range(8):
+    try:
+        req=u.Request(base+"/worker.py",headers=headers)
+        with opener.open(req,timeout=20) as res:
+            data=res.read()
+        compile(data,str(p),"exec")
+        p.write_bytes(data)
+        break
+    except e.HTTPError as err:
+        if err.code in (401,403,410):
+            sys.exit(1)
+    except (OSError,SyntaxError):
+        pass
+    time.sleep(4)
+else:
+    fail("bootstrap")
+try:
+    try:
+        import requests
+    except ModuleNotFoundError:
+        subprocess.run([sys.executable,"-m","pip","install","--disable-pip-version-check","requests>=2.32,<3"],check=True,timeout=70)
+    runpy.run_path(str(p),run_name="__main__")
+except Exception:
+    fail("runtime")
+`;
