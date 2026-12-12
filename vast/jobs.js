@@ -475,7 +475,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         status=amount==null?'pending':'reported';
       } catch(error) {
         status=[401,403].includes(error?.providerStatus)?'denied':'unavailable';
-        console.warn('Vanta E v3 billing',JSON.stringify({job:j.id.slice(0,8),status,http:error?.providerStatus}));
+        console.warn('Vanta E v3 billing',JSON.stringify({job:j.id.slice(0,8),status,http:error?.providerStatus ?? error?.status,reason:error?.providerIssue}));
       }
       if(jobs.get(j.id)!==j) return j; // History retention can expire during the query.
       const checked=clock();

@@ -119,7 +119,11 @@ test('billing follows pages, never counts other machines or malformed values and
   let mode='ok',calls=0;
   const api=createVastProvider(()=>'key',async(url,init)=>{
     calls++;assert.equal(init.method,'GET');
-    const page=new URL(url).searchParams.get('after_token');
+    const request=new URL(url);
+    assert.equal(request.origin+request.pathname,'https://console.vast.ai/api/v0/charges/');
+    assert.equal(request.searchParams.get('format'),'table');
+    assert.equal(init.redirect,'manual');
+    const page=request.searchParams.get('after_token');
     if(!page)return Response.json({results:[{source:'instance-1230',amount:99}],next_token:'next'});
     assert.equal(page,'next');
     return Response.json({results:[{type:'instance',source:'instance-123',amount:mode==='blank'?' ':'0.15'}],
@@ -129,6 +133,16 @@ test('billing follows pages, never counts other machines or malformed values and
   mode='blank';await assert.rejects(api.charges(123,Date.now()),/valid/);
   mode='loop';await assert.rejects(api.charges(123,Date.now()),/berulang/);
   assert.equal(calls,6);
+});
+
+test('charge requests refuse redirects without passing owner credentials to another address',async()=>{
+  let calls=0;
+  const api=createVastProvider(()=>'key',async(url,init)=>{
+    calls++;assert.equal(init.redirect,'manual');
+    return Response.redirect('https://example.com/',302);
+  });
+  await assert.rejects(api.charges(123,Date.now()),{providerIssue:'redirect'});
+  assert.equal(calls,1);
 });
 
 test('Vast billing retries promptly after release, coalesces refreshes and retains the last good bill',async t=>{
