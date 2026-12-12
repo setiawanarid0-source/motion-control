@@ -99,15 +99,16 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
     return Response.json(data);
   });
   assert.equal((await api.search(spec,1))[0].hour,.55);assert.equal(calls[0].body.allocated_storage,100);
-  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,3);
-  assert.deepEqual(calls.map(c=>c.body.num_gpus),[{in:[1,2]},{eq:1},{eq:2}]);
+  assert.equal(calls[0].body.type,'on-demand');assert.equal(calls[0].method,'POST');assert.equal(calls.length,4);
+  assert.deepEqual(calls.map(c=>c.body.num_gpus),[{in:[1,2]},{eq:1},{eq:2},{in:[1,2]}]);
+  assert.deepEqual(calls[3].body.order[0],['inet_down','desc']);
   assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
-  assert.match(calls[3].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[3].body).includes('owner-key'));
+  assert.match(calls[4].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[4].body).includes('owner-key'));
   await api.search(spec,.65,{...offer,gpuCount:2});
-  assert.equal('id' in calls[4].body,false);
-  assert.deepEqual(calls[4].body.machine_id,{eq:listing.machine_id});
-  assert.deepEqual(calls[4].body.num_gpus,{eq:2});
-  assert.deepEqual(calls[4].body.dph_total,{lte:.65});
+  assert.equal('id' in calls[5].body,false);
+  assert.deepEqual(calls[5].body.machine_id,{eq:listing.machine_id});
+  assert.deepEqual(calls[5].body.num_gpus,{eq:2});
+  assert.deepEqual(calls[5].body.dph_total,{lte:.65});
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
   await api.start(123);
   assert.equal(calls.at(-1).method,'PUT');assert.match(calls.at(-1).url,/v0\/instances\/123$/);
@@ -225,7 +226,7 @@ test('Generate checks the quoted host, resolves rotating ask IDs and books at mo
     assert.equal(j.state,'boot');assert.equal(j.instance,770);
     assert.equal(j.offer.machineId,original.machine_id);
     assert.deepEqual(leases,[String(latest.id)]);
-    assert.equal(requests.length,mode==='market'?4:1);
+    assert.equal(requests.length,mode==='market'?5:1);
   }
 });
 
@@ -316,6 +317,24 @@ test('search, recheck and rental only accept explicit free network traffic both 
   const reads=requests.length;
   await assert.rejects(api.rent({...offer,egress:.01},'test','unused','unused'),/transfer/);
   assert.equal(requests.length,reads);
+});
+
+test('network search adds eligible fast hosts, never changes the chosen machine or permits paid data',async()=>{
+  const requests=[];
+  let unavailable=false;
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    const body=JSON.parse(init.body);requests.push(body);
+    const highSpeed=body.order[0][0]==='inet_down';
+    if(highSpeed && unavailable)return Response.json({}, {status:429});
+    const host={...listing,dph_total:.31,inet_down:110};
+    return Response.json({offers:highSpeed?[host,{...host,id:88,machine_id:88,inet_down:2400},
+      {...host,id:99,machine_id:99,inet_down:5000,inet_down_cost:.001}]:[host]});
+  });
+  const result=await findGpuOptions(api,spec,.4,60);
+  assert.equal(result.offer.id,88);assert.equal(result.choices.length,2);
+  assert.ok(requests.every(q=>q.dph_total.lte===.4 && q.inet_down_cost.eq===0 && q.inet_up_cost.eq===0));
+  unavailable=true;
+  assert.equal((await findGpuOptions(api,spec,.4,60)).offer.id,listing.id);
 });
 
 test('low or unreported RAM and a long forecast do not block selection, recheck or the lease',async t=>{
@@ -692,6 +711,10 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal(manifest.hostRamGiB,pair.ram);
+  assert.ok(manifest.packages.wheels.length>0);
+  for(const [url,sha] of manifest.packages.wheels){
+    assert.equal(new URL(url).hostname,'files.pythonhosted.org');assert.match(sha,/^[a-f0-9]{64}$/);
+  }
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
   const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});
@@ -1199,6 +1222,14 @@ test('authenticated worker keeps preparation measurements on restart, ignores la
   jobs.heartbeat(j,{...progress,url:'SECRET'});jobs.heartbeat(j,{...progress,cached:5});
   const saved=createVastJobs(opts).get(j.id);
   assert.deepEqual(saved.preparation,progress);
+  jobs.heartbeat(j,{...progress,modelMs:5000,runtimeKind:'SECRET',parallel:3,installMs:-1});
+  assert.deepEqual(j.preparation,progress);
+  const final={...progress,done:9,modelMs:12000,parallel:2};
+  jobs.heartbeat(j,final);
+  now+=800;
+  jobs.heartbeat(j,{...final,runtimeKind:'prepared',installMs:12800});
+  jobs.heartbeat(j,progress);
+  assert.deepEqual(createVastJobs(opts).get(j.id).preparation,{...final,runtimeKind:'prepared',installMs:12800});
   assert.doesNotMatch(JSON.stringify(saved),/SECRET/);
   jobs.startup(j,'ready');jobs.event(j,'render');jobs.startup(j,'runtime');
   assert.equal(j.state,'render');assert.equal(j.deadline,deadline);

@@ -13,6 +13,7 @@ import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { models, prepareMedia, compactGraph, revision, verifyOutput } from './workflow.js';
 
+const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
 const upload = multer({dest:os.tmpdir(),limits:{fileSize:100*1024**2,files:2,fields:3}}).fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
 const errorHandler = (err,req,res,next) => {
@@ -244,7 +245,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j);
-    res.json({revision,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,
+    res.json({revision,packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,
       memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
       graph:compact?compactGraph(graph,j.spec,j.offer.compact16):graph,models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
