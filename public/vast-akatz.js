@@ -17,8 +17,12 @@
   const rate=value=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4}).format(value);
   let noMatch=false;
   const hourKey='vanta.vast.maxHour';
+  function hourlyInput(value) {
+    const normalized=value.trim().replace(',','.');
+    return /^\d*\.?\d+$/.test(normalized) && Number.isFinite(Number(normalized)) && Number(normalized)>0 ? normalized : '';
+  }
   const savedHour=sessionStorage.getItem(hourKey);
-  if(Number.isFinite(Number(savedHour)) && Number(savedHour)>0 && Number(savedHour)<=.40)el('Hour').value=savedHour;
+  if(savedHour && hourlyInput(savedHour))el('Hour').value=savedHour;
   let savedSource=null;
   try{
     const stored=JSON.parse(sessionStorage.getItem(sourceKey));
@@ -118,16 +122,28 @@
     noMatch=true;
     const area=el('Options');
     area.replaceChildren();
-    const alternatives=(result.alternatives || []).filter(a=>a.ingress===0 && a.egress===0 && a.maxHour<=.40 && a.maxMinutes<=60);
-    message('Feedback','Belum ada GPU dengan transfer gratis untuk '+rate(result.maxHour)+'/jam dan '+result.maxMinutes+' menit.');
-    if(!alternatives.length){
-      area.append(elem('p','Vast.ai belum menampilkan GPU yang sesuai untuk video ini. Anda bisa mencari lagi nanti.'));
+    const alternatives=(result.alternatives || []).filter(a=>a.ingress===0 && a.egress===0 && a.maxMinutes<=60);
+    const {fastestMinutes,transfer,incomplete}=result.availability || {};
+    const limit=rate(result.maxHour)+'/jam';
+    let summary='Belum ada GPU dengan transfer gratis untuk '+limit+' dan '+result.maxMinutes+' menit.';
+    if(fastestMinutes>result.maxMinutes){
+      summary='Pada tarif hingga '+limit+', estimasi tercepat dengan transfer gratis adalah '+fastestMinutes+' menit. Batas Anda '+result.maxMinutes+' menit.';
+    }else if(transfer?.checked===0){
+      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi E v3 hingga '+limit+'.';
+    }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
+      const reasons=[];
+      if(transfer.paid)reasons.push(transfer.paid+' mengenakan biaya transfer');
+      if(transfer.missing)reasons.push(transfer.missing+' belum mencantumkan tarif transfer lengkap');
+      summary='Dari '+transfer.checked+' penawaran hingga '+limit+' yang diperiksa, '+reasons.join(' dan ')+'.';
     }
+    message('Feedback',summary);
+    if(incomplete)area.append(elem('p','Sebagian data pembanding belum tersedia. Coba cari lagi.'));
+    else if(!alternatives.length)area.append(elem('p','Anda bisa mencari lagi dengan referensi yang tersimpan.'));
     for(const a of alternatives){
       const moreTime=a.maxMinutes>result.maxMinutes, moreMoney=a.maxHour>result.maxHour;
       const limits=[...(moreMoney?[rate(a.maxHour)+'/jam']:[]),...(moreTime?[a.maxMinutes+' menit']:[])].join(' dan ');
       const card=elem('article');
-      card.append(elem('strong',moreMoney && moreTime?'Pilihan dengan tarif dan waktu lebih tinggi':moreTime?'Tetap di tarif Anda':'Tetap dalam batas waktu Anda'));
+      card.append(elem('strong',moreMoney && moreTime?'Alternatif di luar tarif dan waktu Anda':moreTime?'Tetap di tarif Anda':'Tarif terendah yang ditemukan dalam batas waktu Anda'));
       card.append(elem('p',a.name+' · '+rate(a.hour)+'/jam · sekitar '+a.minutes+' menit · estimasi total '+usd(a.estimatedCost)+' · transfer gratis'));
       const apply=elem('button','Cari dengan batas '+limits);
       apply.type='button';apply.className='secondary-btn';
@@ -191,16 +207,21 @@
   });
   el('Hour').addEventListener('input',()=>{
     const input=el('Hour');
-    if(input.value && input.validity.valid)sessionStorage.setItem(hourKey,input.value);
-    else if(!input.value)sessionStorage.removeItem(hourKey);
+    if(hourlyInput(input.value))sessionStorage.setItem(hourKey,input.value);
+    else sessionStorage.removeItem(hourKey);
     clearQuote();
   });
   el('Search').onclick=async()=>{
     const {photo,video}=sources();
     if(!selected || busy || !ready || (!savedSource && (!photo || !video)))return;
     if(photo?.size>20*1024**2 || video?.size>100*1024**2)return message('Feedback','Foto maksimum 20 MB dan video maksimum 100 MB.',true);
-    if(!el('Hour').value && !el('Hour').validity.badInput)el('Hour').value='0.40';
-    if(!el('Minutes').reportValidity() || !el('Hour').reportValidity())return;
+    if(!el('Hour').value.trim())el('Hour').value=el('Hour').defaultValue;
+    const maxHour=hourlyInput(el('Hour').value);
+    if(!maxHour){
+      el('Hour').focus();
+      return message('Feedback','Masukkan tarif per jam lebih dari nol, misalnya 0,50.',true);
+    }
+    if(!el('Minutes').reportValidity())return;
     clearQuote();const version=inputVersion;busy=true;controls();
     try{
       if(!savedSource){
@@ -213,7 +234,7 @@
       }
       if(version!==inputVersion || !selected)return;
       message('Feedback','Mencari GPU dengan referensi tersimpan…');
-      const job=await api('quotes','POST',{includeAlternatives:true,sourceId:savedSource.id,maxHour:el('Hour').value,maxMinutes:el('Minutes').value});
+      const job=await api('quotes','POST',{includeAlternatives:true,sourceId:savedSource.id,maxHour,maxMinutes:el('Minutes').value});
       if(version!==inputVersion || !selected)return;
       if(job.state==='no_match'){showNoMatch(job);return;}
       showQuote(job,'GPU tersedia. Sewa dimulai saat Anda menekan Generate.');
@@ -391,7 +412,10 @@
       if(!quote && !sources().photo && !sources().video){
         if(!savedSource && found.sourceId && found.mediaExpires>Date.now())
           rememberSource({id:found.sourceId,expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
-        if(found.maxHour>.40 || found.maxMinutes>60){showQuote(null);return;}
+        if(found.maxMinutes>60 || !hasFreeTransfer(found)){
+          showQuote(null,'Cari GPU lagi untuk mendapatkan tarif dengan transfer gratis. Referensi Anda masih tersimpan.');
+          return;
+        }
         el('Hour').value=String(found.maxHour ?? 0.40);
         el('Minutes').value=String(found.maxMinutes);
         showQuote(found,found.notice || 'Penawaran sebelumnya memakai foto dan video yang tertera di atas.');

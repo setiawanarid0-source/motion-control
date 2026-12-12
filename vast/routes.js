@@ -119,14 +119,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.post('/quotes',requireReady,upload,async(req,res)=>{
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
-    const hourly=String(req.body?.maxHour ?? '').trim();
+    const hourly=String(req.body?.maxHour ?? '').trim().replace(',','.');
     const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? MAX_MINUTES);
-    if(!Number.isFinite(maxHour) || maxHour<=0 || maxHour>DEFAULT_MAX_HOUR || !Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>MAX_MINUTES)
-      throw bad('Pilih tarif hingga US$0,40/jam dan lama sewa 1–60 menit.');
-    const {offer,alternatives}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes);
+    if((hourly && !/^\d*\.?\d+$/.test(hourly)) || !Number.isFinite(maxHour) || maxHour<=0)
+      throw bad('Masukkan tarif per jam lebih dari nol.');
+    if(!Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>MAX_MINUTES)
+      throw bad('Pilih lama sewa 1–60 menit.');
+    const {offer,alternatives,availability}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes);
     jobs.source(src.id);
     if(!offer){
-      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives});
+      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives,availability});
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif dan waktu ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
@@ -134,7 +136,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.status(201).json(jobs.publicJob(j));
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
-    if(!selected.started && (selected.maxHour>DEFAULT_MAX_HOUR || selected.maxMinutes>MAX_MINUTES))
+    if(!selected.started && selected.maxMinutes>MAX_MINUTES)
       throw bad('Batas penawaran lama berubah. Tekan Cari GPU dengan referensi tersimpan.',410);
     const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true);res.status(202).json(jobs.publicJob(j));});
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});

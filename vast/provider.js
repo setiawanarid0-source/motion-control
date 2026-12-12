@@ -20,23 +20,37 @@ export function fitsLimits(offer, maxHour, maxMinutes) {
 function compareOffers(a,b) {
   return a.minutes - b.minutes || a.estimatedCost - b.estimatedCost || a.id - b.id;
 }
-// Broaden only a read-only search. Renting still checks the owner's confirmed limits.
+// Broader results only inform a new search. The owner's limits still govern the quote.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId) {
-  const search = async cap => (await provider.search(spec,cap,undefined,MAX_MINUTES))
-    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,MAX_MINUTES));
+  const search = async cap => (await provider.search(spec,cap))
+    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,Infinity)).sort(compareOffers);
   const affordable=await search(maxHour);
-  let offer=affordable.find(o=>o.minutes<=maxMinutes);
-  if(offer)return {offer};
+  if(affordable[0]?.minutes<=maxMinutes) return {offer:affordable[0]};
 
-  const candidates=maxHour<DEFAULT_MAX_HOUR ? [...affordable,...await search(DEFAULT_MAX_HOUR)] : affordable;
-  offer=candidates.filter(o=>fitsLimits(o,maxHour,maxMinutes)).sort(compareOffers)[0];
+  const [wider,comparison]=await Promise.allSettled([
+    search(Infinity),
+    affordable.length ? null : provider.transferSummary?.(spec,maxHour,excludedId)
+  ]);
+  const candidates=[...affordable,...(wider.status==='fulfilled'?wider.value:[])];
+  const offer=candidates.filter(o=>fitsLimits(o,maxHour,maxMinutes)).sort(compareOffers)[0];
   if(offer)return {offer};
   const cheapestFirst=(a,b)=>a.hour-b.hour || compareOffers(a,b);
   const sameRate=candidates.filter(o=>o.hour<=maxHour).sort(compareOffers)[0];
   const sameTime=candidates.filter(o=>o.minutes<=maxMinutes).sort(cheapestFirst)[0];
-  const alternatives=[sameRate,sameTime].filter(Boolean);
-  if(!alternatives.length && candidates.length)alternatives.push(candidates.sort(cheapestFirst)[0]);
-  return {alternatives:alternatives.map(o=>({
+  const alternatives=[sameRate,sameTime].filter(o=>o && o.minutes<=MAX_MINUTES);
+  if(!alternatives.length){
+    const closest=candidates.filter(o=>o.minutes<=MAX_MINUTES).sort(cheapestFirst)[0];
+    if(closest)alternatives.push(closest);
+  }
+  const availability={
+    fastestMinutes:sameRate?.minutes,
+    transfer:comparison.status==='fulfilled'?comparison.value:null,
+    incomplete:wider.status==='rejected' || comparison.status==='rejected'
+  };
+  // Keep a diagnostic for empty searches without storing account, media or host identifiers.
+  console.info('Vanta E v3 GPU no match', JSON.stringify({maxHour,maxMinutes,...availability,
+    lowestHourInTime:sameTime?.hour}));
+  return {availability,alternatives:alternatives.map(o=>({
     name:o.name, hour:o.hour, minutes:o.minutes, estimatedCost:o.estimatedCost, ingress:o.ingress, egress:o.egress,
     maxHour:o.hour>maxHour?Math.ceil(o.hour*10000)/10000:maxHour, maxMinutes:Math.max(maxMinutes,o.minutes)
   }))};
@@ -53,10 +67,14 @@ export function needs(spec) {
     diskGB:Math.max(DISK_GB, 70+Math.ceil(frameBytes*spec.frames/1e9))};
 }
 
+// A missing rate cannot be quoted as free.
+const isZero = value => value === 0 || (typeof value === 'string' && /^0+(?:\.0+)?$/.test(value.trim()));
+function hasZeroRates(row) {
+  return isZero(row.inet_down_cost) && isZero(row.inet_up_cost);
+}
+
 export function offerInfo(o, spec, history=[]) {
-  // Vast reports per-GB rates in both directions. A missing rate cannot be quoted as free.
-  const isZero = value => value === 0 || (typeof value === 'string' && /^0+(?:\.0+)?$/.test(value.trim()));
-  if (!isZero(o.inet_down_cost) || !isZero(o.inet_up_cost)) return null;
+  if (!hasZeroRates(o)) return null;
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
@@ -116,22 +134,38 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return data;
   }
+  function listingFilters(spec,maxHour) {
+    const n = needs(spec);
+    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
+      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
+      cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
+      limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
+  }
+  async function listings(body) {
+    const data = await api('POST','v0/bundles',body);
+    if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
+    return data.offers;
+  }
+  // Only counts leave this comparison. Paid or unpriced listings cannot enter the rental path.
+  async function transferSummary(spec,maxHour,excludedId) {
+    const rows=await listings(listingFilters(spec,maxHour));
+    let checked=0, paid=0, missing=0;
+    for(const row of rows){
+      const hour=Number(row.search?.totalHour ?? row.dph_total);
+      if(row.id===excludedId || !(hour>0 && hour<=maxHour))continue;
+      checked++;
+      if(Number(row.inet_down_cost)>0 || Number(row.inet_up_cost)>0)paid++;
+      else if(!hasZeroRates(row))missing++;
+    }
+    return {checked,paid,missing};
+  }
   async function search(spec, maxHour, id, maxMinutes=Infinity) {
     maxHour ??= DEFAULT_MAX_HOUR;
-    const n = needs(spec);
-    const body = {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
-      inet_down_cost:{eq:0},inet_up_cost:{eq:0},cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
-      cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
-      limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{}),...(id?{id:{eq:id}}:{})};
+    const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0},...(id?{id:{eq:id}}:{})};
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
-    async function listings(order) {
-      const data = await api('POST','v0/bundles',{...body,order});
-      if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
-      return data.offers;
-    }
     const orders = [body.order];
     if (!id) orders.push([['gpu_mem_bw','desc'],['inet_down','desc']]);
-    const batches = await Promise.allSettled(orders.map(listings));
+    const batches = await Promise.allSettled(orders.map(order=>listings({...body,order})));
     const offers = new Map();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     const history=jobHistory();
@@ -185,5 +219,5 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     } while(true);
     return matched ? total : null;
   }
-  return {search,rent,listLabel,destroy,charges};
+  return {search,transferSummary,rent,listLabel,destroy,charges};
 }
