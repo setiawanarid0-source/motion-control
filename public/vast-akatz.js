@@ -493,9 +493,24 @@
   if(pushSupported)navigator.serviceWorker.addEventListener('message',event=>{
     if(event.data?.type==='vast-decision')refresh().catch(report);
   });
+  function segmentTime(job) {
+    const p=job.progress;
+    if(job.state!=='render' || !(p?.stepMs>0) || !(p.max>p.value) || !p.segment ||
+        job.alert?.kind==='offline' || job.alert?.kind==='progress' || !job.deadline)return '';
+    const end=p.at+(p.max-p.value)*p.stepMs;
+    const left=(end-Date.now())/60000;
+    if(!(left>0))return 'Menunggu laporan langkah berikutnya.';
+    const margin=(job.deadline-end)/60000;
+    const after=p.segment<p.segments?'segmen berikutnya, RIFE dan pengiriman':'RIFE dan pengiriman';
+    return 'Sekitar '+number(left)+' menit lagi untuk langkah di segmen '+p.segment+' ('+number(p.stepMs/1000)+' detik per langkah). '+
+      (margin>0?'Sisa sewa setelah itu sekitar '+number(margin)+' menit untuk '+after+'.':
+       'Perkiraan sudah melewati batas sewa sebelum '+after+'.');
+  }
   function jobRows(job) {
+    const timing=segmentTime(job);
     return [['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
+      ...(timing?[['Berdasarkan langkah yang selesai',timing]]:[]),
       ...(job.deadline && !job.releasedAt?[['Batas pelepasan GPU',when(job.deadline)],
         ['Sisa waktu hingga batas',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']]:[]),
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
@@ -528,6 +543,8 @@
     if(!job.releasedAt && !job.output && job.billedMs>job.offer.minutes*60000 && canCancel(job))
       host.append(elem('p','Proses melewati estimasi awal. Batas pelepasan GPU '+when(job.deadline)+'.'));
     if(job.progress)host.append(elem('p',progressText(job)));
+    const timing=segmentTime(job);
+    if(timing)host.append(elem('p',timing));
     if(job.extensions)host.append(elem('p','Perpanjangan disetujui hingga '+when(job.deadline)+'.'));
     if(job.alert)host.append(elem('strong',job.alert.title));
     if(job.error)host.append(elem('p',job.error));

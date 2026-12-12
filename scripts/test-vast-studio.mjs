@@ -792,6 +792,24 @@ test('silent boot warns after two minutes and releases after five minutes of obs
   assert.equal(jobs.publicJob(j).alert,null);
 });
 
+test('live step timing excludes setup, ignores duplicate reports and resets between segments',async t=>{
+  let now=1e12;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[offer],rent:async()=>55}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote({...quote(),maxMinutes:60}));
+  const deadline=j.deadline;
+  const sample=(segment,value)=>jobs.event(j,'render','',{segment,segments:2,...(value?{value,max:8}:{reset:true})});
+  now+=1500000;jobs.event(j,'render');now+=128000;
+  sample(1);now+=193000;sample(1,1);assert.equal(j.progress.stepMs,undefined);
+  jobs=createVastJobs(opts);j=jobs.get(j.id);
+  now+=195000;sample(1,2);const progress=jobs.publicJob(j).progress;
+  assert.equal(progress.stepMs,194000);now+=10000;sample(1,2);assert.deepEqual(j.progress,progress);
+  now+=184000;sample(1,3);assert.equal(j.progress.stepMs,194000);
+  now+=800000;sample(2);now+=110000;sample(2,1);assert.equal(j.progress.stepMs,undefined);
+  now+=110000;sample(2,2);assert.equal(j.progress.stepMs,110000);
+  jobs.event(j,'rife','',{value:100,max:515});assert.equal(j.progress.stepMs,undefined);
+  assert.equal(j.deadline,deadline);
+});
+
 test('heartbeat protects slow setup, clears a disconnect and never rewrites render progress or extends billing',async t=>{
   let now=1e12,stops=0;
   const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,

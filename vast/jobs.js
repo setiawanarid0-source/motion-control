@@ -244,6 +244,18 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         progress={...progress,segment:report.segment,segments:report.segments,at:clock()};
       const advanced=stage!==j.state || progress?.segment!==j.progress?.segment ||
         progress?.value!==j.progress?.value || progress?.max!==j.progress?.max;
+      // Time only the current sampler. Setup, decoding and RIFE have different speeds.
+      if(stage==='render' && progress?.segment && (valid || report?.reset)){
+        const prev=j.state===stage && j.progress?.segment===progress.segment?j.progress:null;
+        if(prev && !report?.reset && !advanced)progress=prev;
+        else {
+          const same=prev && !report?.reset && (!prev.max || prev.max===total) && step>(prev.value ?? 0);
+          progress.baseline=same && prev.baseline ? prev.baseline : {at:progress.at,value:progress.value ?? 0};
+          const count=progress.value-progress.baseline.value;
+          if(count>=2 && progress.at>progress.baseline.at)
+            progress.stepMs=(progress.at-progress.baseline.at)/count;
+        }
+      }
       save(j,{state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
       syncAlert(j);
     }

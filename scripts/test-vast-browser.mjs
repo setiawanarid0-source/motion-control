@@ -258,10 +258,11 @@ try{
   jobs[0].alert=null;
   await page.setViewportSize({width:1280,height:900});
   const deadline=Date.now()+240000;
-  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8},
+  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8,at:Date.now(),stepMs:194000},
     decision:{deadline,minutes:10,extraRental:.1,projectedTotal:.455}});
   await page.evaluate(()=>window.vantaVast.refresh());
   const notice=page.locator('#vastDecisions');
+  assert.match(await page.locator('#vastJob').innerText(),/194 detik per langkah.*melewati batas sewa/);
   assert.match(await notice.innerText(),/segmen 3\/4.*langkah 5\/8/);
   assert.match(await notice.innerText(),/0,455/);
   await notice.getByRole('button',{name:'Lanjutkan +10 menit',exact:true}).click();
@@ -274,10 +275,12 @@ try{
   await tile.getByText('Segmen 3/4 · Langkah 5/8').waitFor();
   await tile.click();
   await page.locator('#noraViewerStatus').getByText('Segmen 3/4 · Langkah 5/8').waitFor();
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah.*Sisa sewa setelah itu/);
   assert.equal(historyFeeds.size,1);
   // No refresh or navigation between worker progress, stage change and the finished MP4.
   jobs[0].progress={segment:4,segments:4,value:2,max:8,at:Date.now()};announceHistory();
   await page.locator('#noraViewerStatus').getByText('Segmen 4/4 · Langkah 2/8').waitFor({timeout:3500});
+  assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah/);
   assert.match(await tile.textContent(),/Segmen 4\/4 · Langkah 2\/8/);
   for(const feed of historyFeeds)feed.end();
   Object.assign(jobs[0],{state:'rife',progress:null});
