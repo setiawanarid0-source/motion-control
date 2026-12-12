@@ -916,6 +916,19 @@ test('rank by planned cost and speed, overlap only multi-segment RIFE, use measu
   assert.equal(c.estimate.samples,2);assert.equal(c.estimate.overlap,undefined);
 });
 
+test('a missed deadline warns on similar jobs without filtering the GPU or counting it as a successful measurement',async()=>{
+  const gpu={...offer,hour:.23,name:'RTX 5060 Ti',compact16:true,vram:15.9};
+  const source={...spec,frames:206,width:1080,height:1926,duration:206/24};
+  const row={offer:gpu,state:'failed',error:'Batas waktu sewa tercapai.',spec:source,started:1000,deadline:3601000,phaseMs:{render:1800000}};
+  const result=await findGpuOptions({search:async()=>[gpu],jobHistory:()=>[row]},source,.4,60);
+  assert.equal(result.offer.estimate.missedMinutes,60);assert.equal(result.offer.estimate.samples,0);
+  assert.equal(result.offer.minutes,estimateOffer(gpu,source,[]).minutes);
+  for(const change of [{spec:{...source,frames:105}},{offer:{...gpu,gpuCount:2}},{offer:{...gpu,name:'GPU lain'}},
+    {error:'Render dihentikan oleh pemilik.'},{phaseMs:{setup:3600000}},{verified:true}]){
+    assert.equal(estimateOffer(gpu,source,[{...row,...change}]).estimate.missedMinutes,0);
+  }
+});
+
 test('startup records only known causes, handles status API errors and releases a missing Docker image',async t=>{
   let now=1e12,stops=0,probe=0;
   const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{

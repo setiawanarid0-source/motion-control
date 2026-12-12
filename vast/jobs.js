@@ -373,7 +373,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       if (!j.upload && j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
       if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
-        save(j,{state:'releasing',error:j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total)?'Batas sewa tercapai sebelum MP4 terkirim lengkap.':j.budgetDeadline?'Render dihentikan saat mencapai batas waktu anggaran US$0,40.':'Batas waktu sewa tercapai.'});
+        save(j,{state:'releasing',leaseExpired:true,error:j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total)?'Batas sewa tercapai sebelum MP4 terkirim lengkap.':j.budgetDeadline?'Render dihentikan saat mencapai batas waktu anggaran US$0,40.':'Batas waktu sewa tercapai.'});
       }
       if(clock()>=resumeChecksAt && j.monitorWorker && j.state==='setup' && j.lastWorker && clock()-j.lastWorker>=FIRST_CONTACT_LIMIT){
         save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});

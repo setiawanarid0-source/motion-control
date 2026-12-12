@@ -128,7 +128,9 @@
         elem('small','±'+o.minutes+' menit · ±'+usd(o.estimatedCost)+' total'+(o.minutes>job.maxMinutes?' · Melebihi '+job.maxMinutes+' menit':'')),
         elem('small',number(o.vram)+' GB per GPU · '+(o.region || 'Mesin #'+o.machineId)));
       const badges=[o.minutes===quickest?'Tercepat':'',o.estimatedCost===cheapest?'Total terendah':''].filter(Boolean);
-      if(badges.length && choices.some(x=>x.minutes!==o.minutes || x.estimatedCost!==o.estimatedCost))
+      if(o.estimate?.missedMinutes)
+        info.append(elem('em','Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit'));
+      else if(badges.length && choices.some(x=>x.minutes!==o.minutes || x.estimatedCost!==o.estimatedCost))
         info.append(elem('em',badges.join(' · ')+' menurut estimasi'));
       row.append(radio,info);list.append(row);
     }
@@ -158,8 +160,11 @@
         ['Transfer masuk dan keluar','Gratis'],
         ...(extraMinutes>0?[['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)]]:[]),
         ['Estimasi biaya sewa hingga selesai',usd(o.estimatedCost)]]);
-      el('LeaseNote').textContent=extraMinutes>0?
-        'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit. Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':'';
+      el('LeaseNote').textContent=[
+        o.estimate?.missedMinutes?'Pada GPU sejenis, tugas serupa pernah kehabisan waktu setelah '+o.estimate.missedMinutes+' menit.':'',
+        extraMinutes>0?'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit.':'',
+        extraMinutes>0 || o.estimate?.missedMinutes?'Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':''
+      ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),

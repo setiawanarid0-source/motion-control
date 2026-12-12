@@ -137,14 +137,19 @@ export function estimateOffer(offer, spec, history=[]) {
   // H3 requires the previous segment. Only the completed segment can overlap
   // with RIFE. Never divide startup, H3 or the final RIFE tail by card count.
   const overlap=offer.gpuCount===2 ? Math.min(h3,rife)*(segments-1)/segments : 0;
-  const samples=prior.filter(j=>(j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
-    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
-    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
-    j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
+  const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
+    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
+    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
+  // An interrupted render is evidence of a missed limit, never a sample of completion time.
+  const timedOut=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j) &&
+    (j.leaseExpired || j.error==='Batas waktu sewa tercapai.') && j.started && j.deadline>j.started);
+  const missedMinutes=timedOut.reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/60000)),0);
+  const samples=prior.filter(j=>comparable(j) && j.phaseMs?.render>0 && j.phaseMs?.rife>0)
+    .map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
     .filter(v=>Number.isFinite(v) && v>0);
   // Observed dual-card wall time already includes any overlap.
   const renderMinutes=samples.length?median(samples):h3+rife-overlap;
-  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,
+  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,missedMinutes,
     ...(samples.length?{}:{h3,rife,overlap})};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
   return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};
