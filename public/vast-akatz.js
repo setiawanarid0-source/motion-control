@@ -237,8 +237,69 @@
     showQuote(null);
     message('Feedback','');
   }
+  const poolVisible=()=>document.getElementById('view-vast-accounts').classList.contains('active');
+  const creditMoney=new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:2});
+  const creditTime=new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const chargeDay=new Intl.DateTimeFormat('id-ID',{timeZone:'UTC',day:'numeric',month:'short'});
+  const money=value=>!Number.isFinite(value)?'—':value!==0 && Math.abs(value)<.01?
+    (value<0?'−':'')+'< US$0,01':creditMoney.format(value);
+  let creditVersion=0;
+  function clearCredit() {
+    creditVersion++;
+    el('CreditPanel').hidden=true;
+    el('RefreshCredit').disabled=false;
+    el('CreditTitle').textContent='Saldo kredit';
+    el('CreditValue').textContent=el('UsageValue').textContent='—';
+    el('CreditValue').toggleAttribute('data-empty',true);
+    el('CreditValue').removeAttribute('data-low');
+    el('UsageLabel').textContent='Biaya mesin hari ini';
+    message('CreditTime','');message('CreditNote','');
+  }
+  function issueText({creditIssue,usageIssue}) {
+    if(!creditIssue && !usageIssue)return 'Biaya semua mesin di akun ini. Tagihan terbaru bisa terlambat masuk.';
+    const issues=[creditIssue,usageIssue];
+    const what=creditIssue && usageIssue?'Saldo dan biaya mesin':creditIssue?'Saldo':'Biaya mesin';
+    if(issues.includes('invalid'))return 'Vast.ai menolak API key. Periksa kunci yang terpasang.';
+    if(issues.includes('denied'))return what+' tidak bisa dibaca dengan izin API key ini.';
+    if(issues.includes('busy'))return 'Vast.ai sedang membatasi permintaan. Coba lagi sebentar.';
+    return what+' belum bisa dibaca. Coba perbarui lagi.';
+  }
+  async function refreshCredit() {
+    if(!connected || !poolVisible() || el('RefreshCredit').disabled)return;
+    const version=++creditVersion;
+    el('CreditPanel').hidden=false;
+    el('RefreshCredit').disabled=true;
+    el('CreditReport').setAttribute('aria-busy','true');
+    message('CreditTime','Memeriksa saldo…');message('CreditNote','');
+    try {
+      const data=await api('credit');
+      if(version!==creditVersion)return;
+      el('CreditTitle').textContent=data.creditField==='balance'?'Saldo akun':'Saldo kredit';
+      el('CreditValue').textContent=money(data.credit);
+      el('CreditValue').toggleAttribute('data-empty',!Number.isFinite(data.credit));
+      el('CreditValue').toggleAttribute('data-low',Number.isFinite(data.credit) && data.credit<=0);
+      el('UsageLabel').textContent='Biaya mesin · '+chargeDay.format(data.checkedAt)+' (UTC)';
+      el('UsageValue').textContent=money(data.instanceCost);
+      message('CreditTime','Dicek '+creditTime.format(data.checkedAt)+' WIB');
+      message('CreditNote',issueText(data),Boolean(data.creditIssue || data.usageIssue));
+    } catch {
+      if(version!==creditVersion)return;
+      el('CreditValue').textContent=el('UsageValue').textContent='—';
+      el('CreditValue').removeAttribute('data-low');
+      el('CreditValue').setAttribute('data-empty','');
+      message('CreditTime','');
+      message('CreditNote','Saldo dan biaya mesin belum bisa dibaca. Coba perbarui lagi.',true);
+    } finally {
+      if(version===creditVersion){
+        el('RefreshCredit').disabled=false;
+        el('CreditReport').setAttribute('aria-busy','false');
+      }
+    }
+  }
+  el('RefreshCredit').onclick=refreshCredit;
   async function status() {
     const version=++statusVersion;
+    if(poolVisible())clearCredit();
     try{
       const s=await api('status');
       if(version!==statusVersion)return;
@@ -258,7 +319,10 @@
       message('PoolState',error.message,true);message('SetupState',error.message,true);
       el('KeyForm').hidden=true;el('OpenPool').hidden=false;el('KeyHelp').textContent='';
     }
-    if(document.getElementById('view-vast-accounts').classList.contains('active'))window.vantaKiePoolSummary?.();
+    if(poolVisible()){
+      window.vantaKiePoolSummary?.();
+      if(connected)void refreshCredit();
+    }
     controls();
   }
   el('KeyForm').onsubmit=async event=>{

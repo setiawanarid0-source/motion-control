@@ -470,6 +470,95 @@ test('long render can pass the former total budget and keeps its chosen time lim
   destroyOffline=false;await jobs.tick();assert.equal(releases,2);assert.equal(j.state,'failed');assert.match(j.error,/waktu sewa/);
 });
 
+test('Vast pool reads only prepaid credit and current UTC instance charges, with independent failures',async t=>{
+  const calls=[],env={APP_MASTER_KEY:'test'};
+  const key='test-only-credit-key';
+  let mode='normal';
+  const request=async(raw,init)=>{
+    const url=new URL(raw);calls.push(url.pathname);
+    assert.equal(url.origin,'https://console.vast.ai');
+    assert.equal(init.headers.Authorization,'Bearer '+key);
+    assert.equal(init.method,'GET');
+    assert.equal(init.redirect,'manual');
+    if(url.pathname==='/api/v0/users/current'){
+      if(mode==='denied')return Response.json({error:'private'}, {status:403});
+      if(mode==='offline')throw Error('private');
+      if(mode==='balance')return Response.json({balance:2.1});
+      return Response.json({credit:mode==='zero'?0:mode==='missing'?null:'3.15',balance:0,
+        email:'private',ssh_key:'private',api_key:key,id:10});
+    }
+    assert.equal(url.pathname,'/api/v0/charges/');
+    if(mode==='limited')return Response.json({error:'private'}, {status:429});
+    const filters=JSON.parse(url.searchParams.get('select_filters'));
+    assert.deepEqual(filters.type,{in:['instance']});
+    assert.equal(filters.day.gte,Math.floor(filters.day.lte/86400)*86400);
+    if(mode==='zero')return Response.json({results:[]});
+    if(url.searchParams.get('after_token')==='two')return Response.json({results:[{source:'instance-11',amount:'0.19'}]});
+    return Response.json({results:[{type:'instance',source:'instance-10',amount:.16,items:[{amount:.16}]},
+      {type:'volume',amount:10}],next_token:'two'});
+  };
+  const studio=createVastStudio({dataDir:root(t),env,media:{ready:false},results:{ready:false},
+    encrypt:String,decrypt:String,watch:false,request});
+  const app=express();app.use('/api/vast',studio.owner);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port+'/api/vast/';
+  assert.equal((await fetch(url+'credit')).status,409);
+  env.VAST_API_KEY=key;
+  assert.equal((await (await fetch(url+'status')).json()).configured,true);
+  assert.equal(calls.length,0);
+  const read=async value=>{
+    mode=value;
+    const res=await fetch(url+'credit');
+    assert.equal(res.status,200);assert.match(res.headers.get('cache-control'),/no-store/);
+    const data=await res.json();
+    assert.deepEqual(Object.keys(data).sort(),['checkedAt','credit','creditField','creditIssue','instanceCost','usageIssue']);
+    assert.doesNotMatch(JSON.stringify(data),/private|test-only|ssh_key|email/);
+    assert.ok(Number.isFinite(data.checkedAt));
+    return data;
+  };
+  const good=await read('normal');
+  assert.equal(good.credit,3.15);assert.equal(good.creditField,'credit');assert.equal(good.instanceCost,.35);
+  const empty=await read('zero');assert.equal(empty.credit,0);assert.equal(empty.instanceCost,0);
+  const denied=await read('denied');assert.equal(denied.credit,null);assert.equal(denied.creditIssue,'denied');assert.equal(denied.instanceCost,.35);
+  const partial=await read('limited');assert.equal(partial.credit,3.15);assert.equal(partial.usageIssue,'busy');assert.equal(partial.instanceCost,null);
+  assert.equal((await read('offline')).creditIssue,'unavailable');
+  assert.equal((await read('missing')).credit,null);
+  const alt=await read('balance');assert.equal(alt.credit,2.1);assert.equal(alt.creditField,'balance');
+  assert.deepEqual([...new Set(calls)].sort(),['/api/v0/charges/','/api/v0/users/current']);
+  assert.equal(studio.jobs.list().length,0);
+});
+
+test('Vast credit reads share an in-flight request and discard the old response after a key change',async t=>{
+  let release,reads=0,ready;
+  const waiting=new Promise(resolve=>{release=resolve;});
+  const started=new Promise(resolve=>{ready=resolve;});
+  const studio=createVastStudio({dataDir:root(t),env:{APP_MASTER_KEY:'fixture'},media:{},results:{},
+    encrypt:String,decrypt:String,watch:false,request:async(raw,init)=>{
+      if(raw.includes('/instances/'))return Response.json({instances:[]});
+      if(raw.includes('/charges/'))return Response.json({results:[]});
+      reads++;
+      if(init.headers.Authorization.endsWith('original-key')){ready();await waiting;return Response.json({credit:12});}
+      return Response.json({credit:0});
+    }});
+  let creditRequests=0,joined;
+  const pair=new Promise(resolve=>{joined=resolve;});
+  const app=express();app.use(express.json());
+  app.get('/credit',(_req,_res,next)=>{if(++creditRequests===2)joined();next();});
+  app.use(studio.owner);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const url='http://127.0.0.1:'+server.address().port;
+  const set=async key=>assert.equal((await fetch(url+'/credential',{method:'POST',
+    headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},body:JSON.stringify({key})})).status,200);
+  await set('fixture-original-key');
+  const first=fetch(url+'/credit');await started;
+  const second=fetch(url+'/credit');await pair;
+  await set('fixture-replacement-key');
+  release();
+  assert.equal((await first).status,409);assert.equal((await second).status,409);
+  assert.equal((await (await fetch(url+'/credit')).json()).credit,0);
+  assert.equal(reads,2);
+});
+
 test('saving a Vast credential verifies only the canonical instance URL and preserves the previous key on failure',async t=>{
   const dir=root(t), storage={ready:true}, calls=[];
   const app=express();app.use(express.json());
