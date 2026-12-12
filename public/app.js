@@ -1207,7 +1207,7 @@ window.vantaMotionGallery={
     if(preview)openHistoryPreview(preview,item.taskId,download);
   },
   async refresh(item){
-    if(item?.provider==='vast')return window.vantaVast.refresh();
+    if(item?.provider==='vast')return window.vantaVast.refresh(item.taskId);
     await Promise.all([syncServerHistory(),item?null:window.vantaVast?.refresh()]);
     const selected=history().find(entry=>String(entry.taskId)===String(item?.taskId));
     if(selected&&isActiveHistoryStatus(selected.status)){

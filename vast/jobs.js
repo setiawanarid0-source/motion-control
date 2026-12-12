@@ -39,7 +39,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
   // Give a worker two heartbeat intervals to reconnect after a Vanta restart.
   // A restart never changes the user-approved deadline.
   const resumeChecksAt=clock()+40000;
-  const jobs = new Map(), busy = new Map(), polling = new Set();
+  const jobs = new Map(), busy = new Map(), polling = new Set(), billing = new Map();
   for (const name of fs.readdirSync(dir)) {
     if (!uuid.test(name)) continue;
     const file = path.join(dir,name,'job.json');
@@ -75,7 +75,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
-    if(j.started && (patch.state || patch.progress || patch.instance || patch.chargesAt || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.lastProbe)) onChange();
+    if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.lastProbe)) onChange();
     return j;
   }
   function saveGraph(record, graph) {
@@ -380,6 +380,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
+      chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
   }
   async function reconcile(j) {
@@ -459,6 +460,32 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       syncAlert(j);
     }
   }
+  // Reading a bill must never start a worker, reclaim a lease, or change the render outcome.
+  async function refreshCharges(j,manual=false) {
+    if (!j.started || !j.instance || !j.releasedAt || !provider.charges) return j;
+    if (billing.has(j.id)) return billing.get(j.id);
+    const now=clock(),age=now-j.releasedAt;
+    const interval=manual ? 5000 : j.charges!=null || j.chargeStatus==='denied' || age>=3600000 ?
+      3600000 : age<600000 ? 60000 : 300000;
+    if (j.lastChargeQuery && now-j.lastChargeQuery<interval) return j;
+    const read=async()=>{
+      let amount,status;
+      try {
+        amount=await provider.charges(j.instance,j.started);
+        status=amount==null?'pending':'reported';
+      } catch(error) {
+        status=[401,403].includes(error?.providerStatus)?'denied':'unavailable';
+        console.warn('Vanta E v3 billing',JSON.stringify({job:j.id.slice(0,8),status,http:error?.providerStatus}));
+      }
+      if(jobs.get(j.id)!==j) return j; // History retention can expire during the query.
+      const checked=clock();
+      return save(j,{lastChargeQuery:checked,chargeStatus:status,
+        ...(amount!=null?{charges:amount,chargesAt:checked}:{})});
+    };
+    billing.set(j.id,read());
+    try { return await billing.get(j.id); }
+    finally { billing.delete(j.id); }
+  }
   async function tick() {
     const now=clock();
     await Promise.all([...jobs.values()].map(async j=>{
@@ -474,13 +501,9 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
             save(j,{verified:proof,pendingProof:null,state:'done',error:null});
         } catch { /* Storage recovery does not extend the lease. */ }
       }
-      if (j.instance && j.releasedAt && now-(j.lastChargeQuery || 0)>3600000 && !polling.has(j.id)) {
-        save(j,{lastChargeQuery:now});
-        try { const amount=await provider.charges(j.instance,j.started);
-          if (amount != null) save(j,{charges:amount,chargesAt:now}); } catch { /* Billing can settle later. */ }
-      }
+      if (!polling.has(j.id)) await refreshCharges(j);
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,
+  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,refreshCharges,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

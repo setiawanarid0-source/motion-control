@@ -280,11 +280,20 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     const day = Math.floor(start/86400000)*86400;
     const query = new URLSearchParams({select_filters:JSON.stringify({day:{gte:day,lte:Math.floor(Date.now()/1000)},type:{in:['instance']}}),limit:'100'});
     let total = 0, matched = false;
+    const seen=new Set();
     do {
       const data = await api('GET','v0/charges?'+query);
-      if (!Array.isArray(data.results)) return null;
-      for (const v of data.results) if (v.source === 'instance-'+id && nonnegative(v.amount)) {matched=true;total+=Number(v.amount);}
+      if (!Array.isArray(data.results)) throw Error('Laporan tagihan tidak lengkap.');
+      for (const v of data.results) {
+        if (v?.source !== 'instance-'+id || (v.type && v.type!=='instance')) continue;
+        if (!['number','string'].includes(typeof v.amount) || !String(v.amount).trim() || !nonnegative(v.amount))
+          throw Error('Nilai tagihan tidak valid.');
+        matched=true;
+        total+=Number(v.amount);
+      }
       if (!data.next_token) break;
+      if (seen.has(data.next_token)) throw Error('Halaman tagihan berulang.');
+      seen.add(data.next_token);
       query.set('after_token',data.next_token);
     } while(true);
     return matched ? total : null;

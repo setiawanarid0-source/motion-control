@@ -26,6 +26,12 @@ app.get('/api/vast/history/events',(_req,res)=>{
 });
 function announceHistory(){for(const feed of historyFeeds)feed.write('data: changed\n\n');}
 app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
+app.post('/api/vast/jobs/:id/charges',(req,res)=>{
+  assert.equal(req.get('x-vanta-action'),'vast');
+  assert.equal(req.params.id,'offer-2');
+  assert.ok(jobs[0].releasedAt);
+  res.json(Object.assign(jobs[0],{charges:.15,chargesAt:Date.now(),chargeStatus:'reported'}));
+});
 const uploads=[];
 let miss=false,generateMode='check',generationRequests=0;
 let releaseCheck;
@@ -304,7 +310,7 @@ try{
   assert.match(await tile.innerText(),/Pelepasan GPU belum dikonfirmasi/);
   jobs[0].alert=null;
   const result='/api/vast/jobs/offer-2/video';
-  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),charges:.62,chargesAt:Date.now(),
+  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
   announceHistory();
   await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
@@ -313,6 +319,13 @@ try{
   assert.equal(await issue.count(),0);
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/Menunggu laporan Vast\.ai/);
+  const beforeRefresh=rentals.length;
+  const player=await page.locator('#noraViewerMedia video').elementHandle();
+  await page.getByRole('button',{name:'Perbarui status dan biaya'}).click();
+  await page.locator('#noraViewerMeta').getByText(/0,150 ·/).waitFor({timeout:3500});
+  assert.equal(rentals.length,beforeRefresh);
+  assert.ok(await player.evaluate(el=>el.isConnected));
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
   assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
   jobs.push({...jobs[0],id:'crash-test',state:'failed',output:null,error:'Proses ComfyUI berhenti (kode -9, node 1011).',

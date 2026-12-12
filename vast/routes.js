@@ -159,6 +159,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.json(jobs.publicJob(j));
   });
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
+  owner.post('/jobs/:id/charges',async(req,res)=>{
+    const j=owned(req);
+    if(!j.started)throw bad('Sewa belum dimulai.',409);
+    res.json(jobs.publicJob(await jobs.refreshCharges(j,true)));
+  });
   // Only signal changes. Job data is fetched through the usual authenticated history request.
   owner.get('/history/events',(req,res)=>{
     res.set({'Content-Type':'text/event-stream','Cache-Control':'private, no-store, no-transform','X-Accel-Buffering':'no'});

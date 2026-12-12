@@ -115,6 +115,48 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
   await assert.rejects(api.start('123'),/valid/);
 });
 
+test('billing follows pages, never counts other machines or malformed values and detects loops',async()=>{
+  let mode='ok',calls=0;
+  const api=createVastProvider(()=>'key',async(url,init)=>{
+    calls++;assert.equal(init.method,'GET');
+    const page=new URL(url).searchParams.get('after_token');
+    if(!page)return Response.json({results:[{source:'instance-1230',amount:99}],next_token:'next'});
+    assert.equal(page,'next');
+    return Response.json({results:[{type:'instance',source:'instance-123',amount:mode==='blank'?' ':'0.15'}],
+      next_token:mode==='loop'?'next':null});
+  });
+  assert.equal(await api.charges(123,Date.now()),.15);assert.equal(calls,2);
+  mode='blank';await assert.rejects(api.charges(123,Date.now()),/valid/);
+  mode='loop';await assert.rejects(api.charges(123,Date.now()),/berulang/);
+  assert.equal(calls,6);
+});
+
+test('Vast billing retries promptly after release, coalesces refreshes and retains the last good bill',async t=>{
+  let now=1e12,calls=0;
+  const provider={charges:async id=>{
+    assert.equal(id,123);calls++;
+    if(calls<3)return null;
+    if(calls===3)return .15;
+    throw Object.assign(Error('private provider error'),{providerStatus:403});
+  }};
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>now});
+  const j=jobs.createQuote(quote());
+  jobs.save(j,{started:now-2000,instance:123,state:'done',verified:{fps:60},finishedAt:new Date(now).toISOString()});
+  await jobs.refreshCharges(j,true);assert.equal(calls,0);
+  jobs.save(j,{releasedAt:now});
+  await jobs.tick();assert.equal(j.chargeStatus,'pending');
+  now+=20000;await jobs.tick();assert.equal(calls,1);
+  now+=40000;await jobs.tick();assert.equal(calls,2);
+  now+=6000;await Promise.all([jobs.refreshCharges(j,true),jobs.refreshCharges(j,true)]);
+  assert.equal(calls,3);assert.equal(j.charges,.15);
+  const at=j.chargesAt;
+  now+=10000;await jobs.refreshCharges(j,true);
+  const result=jobs.publicJob(j);
+  assert.equal(result.chargeStatus,'denied');assert.equal(result.charges,.15);assert.equal(result.chargesAt,at);
+  assert.equal(result.state,'done');assert.equal(result.output.fps,60);assert.equal(result.error,undefined);
+  assert.doesNotMatch(JSON.stringify(result),/private provider error/);
+});
+
 test('hourly limit covers all GPUs plus disk, with lower and higher user limits and new hosts on repeat',async()=>{
   const rows=Array.from({length:7},(_,i)=>({...listing,id:10+i,machine_id:20+i,num_gpus:i===6?2:1,
     dlperf:80-i,search:{totalHour:i===0?.28:.40,diskHour:.03},gpu_ram:16376,cpu_ram:null}));
@@ -555,6 +597,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(stages,['stored','released']);assert.deepEqual(Buffer.from(await (await call(baseJob+'/video')).arrayBuffer()),output);
   assert.equal((await call(remote+'/manifest',{headers:auth})).status,403);
   const jobs=await (await call('/o/jobs')).json();const finished=jobs.jobs.find(j=>j.id===q.id);assert.equal(finished.output.frames,15);assert.equal(finished.state,'done');
+  provider.charges=async id=>{assert.equal(id,123);return .15;};
+  assert.equal((await call(baseJob+'/charges',{method:'POST'})).status,403);
+  const billed=await (await call(baseJob+'/charges',{method:'POST',headers:heads})).json();
+  assert.equal(billed.charges,.15);assert.equal(billed.chargeStatus,'reported');
+  assert.deepEqual(billed.output,finished.output);assert.equal(creates,1);assert.equal(deletes,1);
 });
 
 test('cost decisions preserve the running job, require an explicit current approval and survive restart',async t=>{
