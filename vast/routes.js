@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { confirmed, createDelivery } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, MAX_MINUTES } from './provider.js';
+import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { models, prepareMedia, compactGraph, revision, verifyOutput } from './workflow.js';
@@ -157,11 +157,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
     const hourly=String(req.body?.maxHour ?? '').trim().replace(',','.');
-    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR, maxMinutes=Number(req.body?.maxMinutes ?? MAX_MINUTES);
+    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR;
+    const requested=req.body?.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
+    const maxMinutes=typeof requested==='string' && /^\d+$/.test(requested.trim())?Number(requested):requested;
     if((hourly && !/^\d*\.?\d+$/.test(hourly)) || !Number.isFinite(maxHour) || maxHour<=0)
       throw bad('Masukkan tarif per jam lebih dari nol.');
-    if(!Number.isSafeInteger(maxMinutes) || maxMinutes<1 || maxMinutes>MAX_MINUTES)
-      throw bad('Pilih lama sewa 1–60 menit.');
+    if(!validLeaseMinutes(maxMinutes))
+      throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
     const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes,null,recent);
     jobs.source(src.id);
@@ -174,8 +176,6 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
-    if(!selected.started && selected.maxMinutes>MAX_MINUTES)
-      throw bad('Batas penawaran lama berubah. Tekan Cari GPU dengan referensi tersimpan.',410);
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);

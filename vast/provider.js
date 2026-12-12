@@ -2,7 +2,10 @@ import {bootstrap} from './startup.js';
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
 export const DEFAULT_MAX_HOUR = 0.40;
-export const MAX_MINUTES = 60;
+export const DEFAULT_MINUTES = 60;
+export function validLeaseMinutes(minutes, now=Date.now()) {
+  return Number.isSafeInteger(minutes) && minutes>0 && Number.isFinite(new Date(now+minutes*60000).getTime());
+}
 export const PRICING_POLICY = 'hourly-free-transfer';
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
@@ -48,13 +51,13 @@ function shortlist(rows, recent, spec, history) {
 // Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows) {
   const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
-  const search = async cap => eligible(await provider.search(spec,cap),cap);
+  const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.());
 
   const [wider,comparison]=await Promise.allSettled([
     search(Infinity),
-    provider.transferSummary?.(spec,maxHour,excludedId)
+    provider.transferSummary?.(spec,maxHour,excludedId,maxMinutes)
   ]);
   const candidates=wider.status==='fulfilled'?wider.value:[];
   const available=candidates.filter(o=>o.hour<=maxHour);
@@ -90,8 +93,17 @@ function hasZeroRates(row) {
   return isZero(row.inet_down_cost) && isZero(row.inet_up_cost);
 }
 
-export function offerInfo(o, spec) {
-  if (!hasZeroRates(o)) return null;
+// Vast reports remaining availability in seconds. This is independent of the render ETA.
+// Some responses omit both fields. In that case the marketplace duration filter still applies.
+function availableUntil(row, now) {
+  const relative=row.duration==null?Infinity:now+Math.floor(Number(row.duration)*1000);
+  const absolute=row.end_date==null?Infinity:Math.floor(Number(row.end_date)*1000);
+  return Math.min(relative,absolute);
+}
+
+export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
+  const until=availableUntil(o,now);
+  if (!hasZeroRates(o) || !(until>=now+minutes*60000)) return null;
   // totalHour already covers every card and the requested disk for this offer.
   const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
@@ -102,6 +114,7 @@ export function offerInfo(o, spec) {
       !(hour > 0) || !Number.isFinite(hour)) return null;
   const memory = Number(o.cpu_ram);
   return {
+    ...(Number.isFinite(until)?{availableUntil:until}:{}),
     id:o.id, gpuCount, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
     machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
     ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
@@ -186,12 +199,12 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return data;
   }
-  function listingFilters(spec,maxHour) {
+  function listingFilters(spec,maxHour,minutes) {
     const n = needs(spec);
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
-      limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
+      duration:{gte:minutes*60},limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
   }
   async function listings(body) {
     const data = await api('POST','v0/bundles',body);
@@ -199,21 +212,22 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     return data.offers;
   }
   // Only counts leave this comparison. Paid or unpriced listings cannot enter the rental path.
-  async function transferSummary(spec,maxHour,excludedId) {
-    const rows=await listings(listingFilters(spec,maxHour));
+  async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
+    const rows=await listings(listingFilters(spec,maxHour,minutes));
+    const now=Date.now();
     let checked=0, paid=0, missing=0;
     for(const row of rows){
       const hour=Number(row.search?.totalHour ?? row.dph_total);
-      if(row.id===excludedId || !(hour>0 && hour<=maxHour))continue;
+      if(row.id===excludedId || !(hour>0 && hour<=maxHour) || !(availableUntil(row,now)>=now+minutes*60000))continue;
       checked++;
       if(Number(row.inet_down_cost)>0 || Number(row.inet_up_cost)>0)paid++;
       else if(!hasZeroRates(row))missing++;
     }
     return {checked,paid,missing};
   }
-  async function search(spec, maxHour, target) {
+  async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES) {
     maxHour ??= DEFAULT_MAX_HOUR;
-    const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
+    const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
     if(target){
       body.machine_id={eq:target.machineId};
@@ -227,12 +241,12 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     // Network-heavy cold starts can favor hosts absent from the price and compute pages.
     if(!target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
     const batches = await Promise.allSettled(queries.map(listings));
-    const offers = new Map();
+    const offers = new Map(), now=Date.now();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     for (const batch of batches) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
-        const offer = offerInfo(row,spec);
+        const offer = offerInfo(row,spec,minutes,now);
         if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
       }

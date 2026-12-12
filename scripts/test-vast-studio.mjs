@@ -337,6 +337,67 @@ test('network search adds eligible fast hosts, never changes the chosen machine 
   assert.equal((await findGpuOptions(api,spec,.4,60)).offer.id,listing.id);
 });
 
+test('90 minutes checks remaining host availability in seconds, never the render forecast',async t=>{
+  const queries=[];let creates=0,shortened=false;
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    if(init.method==='PUT'){creates++;return Response.json({new_contract:123});}
+    queries.push(JSON.parse(init.body));
+    const row=(id,seconds,attrs={})=>({...listing,id,machine_id:id,duration:seconds,dph_total:.4,...attrs});
+    return Response.json({offers:[
+      row(91,5399),row(92,5400,{inet_down:10,cpu_ram:2048}),row(93,shortened?5200:8000,{num_gpus:2,dph_total:.39}),
+      row(94,9000,{end_date:Math.floor(Date.now()/1000)+5200}),row(95,7000,{dph_total:.41}),
+      row(96,9000,{inet_up_cost:.01}),row(97,0)
+    ]});
+  });
+  const result=await findGpuOptions(api,spec,.4,90);
+  assert.deepEqual(result.choices.map(o=>o.id).sort(),[92,93]);
+  assert.ok(result.choices.find(o=>o.id===92).minutes>90);
+  const jobs=createVastJobs({dir:root(t),provider:api,origin:'https://example.org'});
+  const j=jobs.createQuote({...quote(),...result,maxMinutes:90,maxHour:.4});
+  shortened=true;
+  await jobs.generate(j,1,false,93);
+  assert.equal(j.state,'quoted');assert.equal(j.offer.id,92);assert.equal(j.maxMinutes,90);
+  assert.equal(j.started,undefined);assert.equal(creates,0);assert.equal(j.quoteVersion,2);
+  assert.ok(queries.some(q=>q.machine_id?.eq===93));
+  assert.ok(queries.every(q=>q.duration.gte===5400 && q.dph_total.lte===.4 && !q.cpu_ram));
+  shortened=false;
+  const second=jobs.createQuote({...quote(),...result,maxMinutes:90,maxHour:.4});
+  await jobs.generate(second,1,false,93);
+  assert.equal(second.deadline-second.started,5400000);assert.equal(creates,1);
+  assert.equal(second.offer.gpuCount,2);assert.ok(queries.every(q=>q.duration.gte===5400));
+});
+
+test('wider prices and transfer comparisons keep the same 120-minute window',async()=>{
+  const queries=[];
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    queries.push(JSON.parse(init.body));
+    return Response.json({offers:[
+      {...listing,id:1,duration:7199,dph_total:.3},
+      {...listing,id:2,duration:7500,dph_total:.41},
+      {...listing,id:3,duration:8000,dph_total:.35,inet_up_cost:.1}
+    ]});
+  });
+  const result=await findGpuOptions(api,spec,.4,120);
+  assert.equal(result.offer,undefined);
+  assert.deepEqual(result.availability.transfer,{checked:1,paid:1,missing:0});
+  assert.equal(result.alternatives[0].maxHour,.41);assert.equal(result.alternatives[0].maxMinutes,120);
+  assert.ok(queries.some(q=>!q.dph_total));assert.ok(queries.some(q=>!q.inet_up_cost));
+  assert.ok(queries.every(q=>q.duration.gte===7200));
+});
+
+test('when a host cannot cover another ten minutes, warn without offering an impossible extension',async t=>{
+  let now=Date.now();
+  const fresh={...offer,availableUntil:now+95*60000};
+  const jobs=createVastJobs({dir:root(t),clock:()=>now,origin:'https://example.org',
+    provider:{search:async()=>[fresh],rent:async()=>123}});
+  const j=jobs.createQuote({...quote(),maxMinutes:90});await jobs.generate(j);
+  now=j.deadline-300000;jobs.event(j,'render');
+  assert.equal(jobs.publicJob(j).alert.kind,'leaseLimit');
+  assert.equal(jobs.decisionOffer(j),null);
+  assert.throws(()=>jobs.decide(j,'extend',j.deadline));
+  assert.equal(j.deadline-j.started,90*60000);
+});
+
 test('low or unreported RAM and a long forecast do not block selection, recheck or the lease',async t=>{
   let historyReads=0, rentals=0, speed=120;
   const queries=[];
@@ -667,8 +728,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   form.set('video',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'v.mp4');
   const receipt=await (await call('/o/sources',{method:'POST',body:form,headers:heads})).json();
   assert.equal(receipt.photoName,'p.png');assert.equal(blobs.size,2);assert.equal(creates,0);
-  const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({sourceId,maxHour,maxMinutes:60,includeAlternatives})});
+  const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false,maxMinutes)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({sourceId,maxHour,maxMinutes,includeAlternatives})});
+  for(const value of [0,-1,'',null,true,[],1.5,'1e2','abc',Number.MAX_SAFE_INTEGER])
+    assert.equal((await again(.4,receipt.id,false,value)).status,400);
+  assert.equal((await (await again(.4,receipt.id,false,120)).json()).maxMinutes,120);
   const empty=await again(.35,receipt.id,true);
   assert.equal(empty.status,200);const options=await empty.json();
   assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.40);
@@ -676,7 +740,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal((await (await again('')).json()).maxHour,.40);
   for(const invalid of [0,-1,'0,5.0','Infinity','1e2'])assert.equal((await again(invalid)).status,400);
   assert.equal((await again(.5)).status,201);assert.equal((await again(1,randomUUID())).status,410);
-  const r=await again('0,50');const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  const r=await again('0,50',receipt.id,false,'90');const q=await r.json();assert.equal(q.maxMinutes,90);assert.equal(r.status,201,JSON.stringify(q));
   assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
@@ -687,6 +751,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const other=await (await again(.5)).json();
   const dup=await (await call('/o/jobs/'+other.id+'/generate',{method:'POST',
     headers:{...heads,'Content-Type':'application/json'},body:JSON.stringify({offerId:45})})).json();
+  assert.equal(dup.rentalWindowMs,90*60000);assert.equal(dup.maxMinutes,90);
   assert.equal(dup.id,q.id);assert.equal(dup.existingRental,true);assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
@@ -734,8 +799,9 @@ test('cost decisions preserve the running job, require an explicit current appro
   let now=Date.now(), rents=0, releases=0;
   const options={dir:root(t),clock:()=>now,origin:'https://example.org',
     provider:{search:async()=>[offer],rent:async()=>++rents,destroy:async()=>{releases++;},charges:async()=>null}};
-  let jobs=createVastJobs(options),j=jobs.createQuote(quote());await jobs.generate(j);
-  const first=j.deadline;assert.equal(jobs.decisionOffer(j),null);
+  let jobs=createVastJobs(options),j=jobs.createQuote({...quote(),maxMinutes:90});await jobs.generate(j);
+  const first=j.deadline;assert.equal(first-j.started,90*60000);
+  now=first-300001;assert.equal(jobs.decisionOffer(j),null);
   now=first-295000;jobs.event(j,'render','',{segment:3,segments:4,value:6,max:8});
   const q=jobs.publicJob(j);
   assert.equal(q.decision.minutes,10);assert.ok(Math.abs(q.decision.extraRental-offer.hour/6)<.00011);
