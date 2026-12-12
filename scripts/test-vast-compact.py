@@ -13,10 +13,32 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from vast.compact_nodes import frame_blocks, encode_mp4, DualRife
+from vast.compact_nodes import frame_blocks, encode_mp4, DualRife, VantaStoreSegment
 
 
 class StreamingTest(unittest.TestCase):
+    def test_writer_slices_decoded_frames_without_full_copy(self):
+        class Frames(np.ndarray):
+            def detach(self): return self
+            def to(self, **kwargs): return self
+            def contiguous(self): return np.ascontiguousarray(self).view(Frames)
+            def numpy(self): return np.asarray(self)
+        with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {
+                'folder_paths': SimpleNamespace(get_temp_directory=lambda:temp),
+                'torch': SimpleNamespace(float32=np.float32)}):
+            writer = VantaStoreSegment()
+            data = np.arange(124*5*8*3, dtype=np.float32).reshape(124,5,8,3).view(Frames)
+            first, pos = writer.store(data[:,1:4,2:6],119,start_frame=0,frame_count=124)
+            second, _ = writer.store(data[:90,1:4,2:6],0,first,start_frame=5,frame_count=82)
+            self.assertEqual(pos,119)
+            self.assertEqual([x[1] for x in second], [124,82])
+            expected = np.concatenate([data, data[5:87]])[:,1:4,2:6]
+            actual = np.concatenate([np.fromfile(path,dtype=np.float32).reshape(count,h,w,3)
+                                     for path,count,h,w in second])
+            np.testing.assert_array_equal(actual,expected)
+            with self.assertRaises(ValueError):
+                writer.store(data[:80],0,start_frame=5,frame_count=82)
+
     def test_global_timebase(self):
         with tempfile.TemporaryDirectory() as temp:
             for count in (1,6,8,9,98,125,167,480,504,1440):

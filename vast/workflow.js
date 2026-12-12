@@ -96,9 +96,21 @@ export function compactGraph(staged, spec, smallGpu=false) {
     const id='vast_part_'+index;
     const loader=graph[String(Number(crop)-15)];
     if(loader?.class_type!=='VHS_LoadVideo')throw Error('Sumber segmen E v3 tidak dikenali.');
+    // Crop and time slicing are independent. Crop is a view, ImageFromBatch
+    // clones up to 124 full float32 frames. Slice only as the writer consumes them.
+    const input=graph[crop].inputs.image;
+    const slice=graph[input?.[0]],range={};
+    if(slice?.class_type==='ImageFromBatch' && input[1]===0 &&
+        graph[slice.inputs.image?.[0]]?.class_type==='VAEDecode' && slice.inputs.image[1]===0 &&
+        Number.isSafeInteger(slice.inputs.batch_index) && slice.inputs.batch_index>=0 &&
+        Number.isSafeInteger(slice.inputs.length) && slice.inputs.length>0){
+      graph[crop].inputs.image=slice.inputs.image;
+      range.start_frame=slice.inputs.batch_index;
+      range.frame_count=slice.inputs.length;
+    }
     if(previous)loader.inputs.skip_first_frames=[previous,1];
     const next=segments[index+1];
-    graph[id]={class_type:'VantaStoreSegment',inputs:{images:[crop,0],
+    graph[id]={class_type:'VantaStoreSegment',inputs:{images:[crop,0],...range,
       next_start:next?graph[String(Number(next)-15)].inputs.skip_first_frames:0,
       ...(previous?{previous:[previous,0]}:{})}};
     previous=id;
