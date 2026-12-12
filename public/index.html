@@ -155,10 +155,10 @@
               <p id="vastSetupState" role="status">Memeriksa akun Vast.ai…</p>
               <button type="button" id="vastOpenPool" class="ghost-btn" hidden>Buka Account Pool</button>
               <div class="vast-limits">
-                <label for="vastHour">Tarif maksimum GPU + disk <small>USD/jam</small><input id="vastHour" type="number" min=".001" max="0.40" step="any" value="0.40" placeholder="0.40"></label>
+                <label for="vastHour">Tarif maksimum GPU + disk <small>USD/jam</small><input id="vastHour" type="text" inputmode="decimal" value="0.40" placeholder="0.40"></label>
                 <label for="vastMinutes">Lama sewa maksimum <small>Menit</small><input id="vastMinutes" type="number" value="60" min="1" max="60" required></label>
               </div>
-              <p>Transfer masuk dan keluar gratis untuk semua pilihan GPU di sini.</p>
+              <p>Anda bisa mengubah tarif per jam. Vanta hanya memilih GPU dengan transfer masuk dan keluar gratis.</p>
               <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari GPU</button>
               <p id="vastFeedback" role="status"></p>
@@ -426,7 +426,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261212-e3-free-transfer" defer></script>
+  <script src="/vast-akatz.js?v=20261212-e3-adjustable-rate" defer></script>
   <script src="/app.js?v=20261211-live-motion-history" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261211-live-motion-history" defer></script>

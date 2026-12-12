@@ -34,12 +34,13 @@ app.post('/api/vast/sources',upload,(req,res)=>{
 });
 app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.is('application/json'),'application/json');
-  assert.ok(Number(req.body.maxHour)>=.35 && Number(req.body.maxHour)<=.4);
+  assert.ok(Number(req.body.maxHour)>=.35 && Number(req.body.maxHour)<=.55);
   const src=uploads.find(u=>u.id===req.body.sourceId);assert.ok(src);
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss)return res.json({state:'no_match',maxHour:Number(req.body.maxHour),maxMinutes:Number(req.body.maxMinutes),
-    alternatives:miss==='empty'?[]:[{name:'GPU alternatif',ingress:0,egress:0,hour:.4,minutes:45,estimatedCost:.375,maxHour:.4,maxMinutes:60}]});
+    availability:miss==='slow'?{fastestMinutes:68}:{transfer:{checked:7,paid:6,missing:1}},
+    alternatives:miss===true?[{name:'GPU alternatif',ingress:0,egress:0,hour:.5,minutes:45,estimatedCost:.375,maxHour:.5,maxMinutes:60}]:[]});
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly-free-transfer',sourceId:src.id,mediaExpires:src.expires,
     maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
@@ -122,14 +123,16 @@ try{
   await page.getByText('Vast.ai sedang tidak bisa dihubungi.',{exact:true}).waitFor();
   assert.notEqual(await page.locator('#vastFeedback').getAttribute('data-error'),null);
   miss='empty';await page.locator('#vastSearch').click();
-  await page.getByText(/Vast.ai belum menampilkan GPU/).waitFor();
-  await page.locator('#vastHour').fill('0.35');miss=true;await page.locator('#vastSearch').click();
-  await page.getByText('Tetap dalam batas waktu Anda').waitFor();
+  await page.getByText(/6 mengenakan biaya transfer dan 1 belum mencantumkan/).waitFor();
+  miss='slow';await page.locator('#vastSearch').click();
+  await page.getByText(/68 menit. Batas Anda 60 menit/).waitFor();
+  miss=true;await page.locator('#vastSearch').click();
+  await page.getByText('Tarif terendah yang ditemukan dalam batas waktu Anda').waitFor();
   assert.equal(await page.locator('#vastFeedback').getAttribute('data-error'),null);
-  assert.equal(await page.locator('#vastHour').inputValue(),'0.35');
+  assert.equal(await page.locator('#vastHour').inputValue(),'0.40');
   assert.ok(await page.locator('#vastGenerate').isHidden());assert.equal(uploads.length,2);
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
-  miss=false;await page.getByRole('button',{name:/Cari dengan batas.*0,40/}).click();
+  miss=false;await page.getByRole('button',{name:/Cari dengan batas.*0,50/}).click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
   assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi biaya sewa/);
@@ -139,7 +142,7 @@ try{
   const details=await page.locator('#vastHardware').innerText();
   for(const label of ['AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Transfer masuk / keluar'])
     assert.ok(details.includes(label),label);
-  assert.equal(uploads.length,2);assert.equal(quotes[1].maxHour,.4);
+  assert.equal(uploads.length,2);assert.equal(quotes[1].maxHour,.5);
   assert.equal(rentals.length,0);
   // Switching to a video-only workflow and back retains both sources and the selected offer.
   await rife.click();assert.ok(await page.locator('#imageDrop').isHidden());
@@ -202,10 +205,15 @@ try{
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
+  assert.equal(Number(await page.locator('#vastHour').inputValue()),.5);
+  await page.locator('#vastHour').fill('0,55');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
-  assert.equal(quotes.at(-1).maxHour,.4);assert.equal(quotes.at(-1).maxMinutes,60);
+  assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,60);
+  await page.reload();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(Number(await page.locator('#vastHour').inputValue()),.55);
   const previous=quotes.at(-1);
   previous.pricing='hourly';
   previous.offer.ingress=.025;

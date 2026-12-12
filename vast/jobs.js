@@ -80,10 +80,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
   async function replaceOffer(j, reason, excludedId) {
     const version=(j.quoteVersion || 1)+1;
     // Invalidate old approvals before a network call, including across a restart.
-    save(j,{state:'expired',quoteVersion:version,expires:0,alternatives:null,notice:reason});
-    const {offer,alternatives}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId);
+    save(j,{state:'expired',quoteVersion:version,expires:0,alternatives:null,availability:null,notice:reason});
+    const {offer,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId);
     source(j.id);
-    if (!offer) return save(j,{alternatives,notice:reason+' Belum ada GPU pengganti dalam batas yang dipilih.'});
+    if (!offer) return save(j,{alternatives,availability,notice:reason+' Belum ada GPU pengganti dalam batas yang dipilih.'});
     return save(j,{state:'quoted',offer,expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
       notice:reason+' Penawaran baru tersedia. Periksa biaya dan waktu, lalu tekan Generate untuk menyetujui.'});
   }
@@ -180,7 +180,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.phaseStarted!=null && timedPhases.has(j.state))
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
     return {id:j.id,state:j.state,reportedAt:Math.max(j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
-      sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,
+      sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,availability:j.availability,
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,

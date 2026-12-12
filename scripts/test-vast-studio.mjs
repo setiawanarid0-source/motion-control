@@ -106,18 +106,25 @@ test('search, recheck and rental only accept explicit free network traffic both 
     }
     assert.equal(offerInfo({...listing,[field]:'0.0000'},spec).transferEstimate,0);
   }
-  let requests=0;
+  const requests=[];
   const api=createVastProvider(()=>'fixture',async(_,init)=>{
-    requests++;
     const body=JSON.parse(init.body);
-    assert.deepEqual(body.inet_down_cost,{eq:0});assert.deepEqual(body.inet_up_cost,{eq:0});
-    return Response.json({offers:[{...listing,inet_up_cost:.001}]});
+    requests.push(body);
+    return Response.json({offers:[{...listing,dph_total:.25,inet_up_cost:.001}]});
   });
   assert.deepEqual(await api.search(spec,1,listing.id),[]);
-  assert.deepEqual((await findGpuOptions(api,spec,.3,60)).alternatives,[]);
-  const reads=requests;
+  const miss=await findGpuOptions(api,spec,.3,60);
+  assert.deepEqual(miss.alternatives,[]);
+  assert.deepEqual(miss.availability.transfer,{checked:1,paid:1,missing:0});
+  const comparisons=requests.filter(body=>!body.inet_down_cost);
+  assert.equal(comparisons.length,1);
+  assert.deepEqual(comparisons[0].dph_total,{lte:.3});
+  for(const body of requests.filter(body=>body!==comparisons[0])){
+    assert.deepEqual(body.inet_down_cost,{eq:0});assert.deepEqual(body.inet_up_cost,{eq:0});
+  }
+  const reads=requests.length;
   await assert.rejects(api.rent({...offer,egress:.01},'test','unused','unused'),/transfer/);
-  assert.equal(requests,reads);
+  assert.equal(requests.length,reads);
 });
 
 test('a search with no exact match offers only compatible, observed alternatives with explicit new limits',async()=>{
@@ -128,10 +135,12 @@ test('a search with no exact match offers only compatible, observed alternatives
   const provider={search:async(_spec,cap)=>{caps.push(cap);return rows;}};
   const lookup=()=>findGpuOptions(provider,spec,.35,45);
   let result=await lookup();
-  assert.deepEqual(caps,[.35,.40]);
+  assert.deepEqual(caps,[.35,Infinity]);
   assert.deepEqual(result.alternatives.map(o=>[o.hour,o.maxHour,o.maxMinutes]),[[.30,.35,55],[.39,.39,45]]);
   rows.splice(0,2);
-  assert.deepEqual((await lookup()).alternatives,[]);
+  result=await lookup();
+  assert.equal(result.availability.fastestMinutes,61);
+  assert.deepEqual(result.alternatives.map(o=>o.maxHour),[.41]);
   rows.push({...offer,id:7,hour:.35,minutes:45});caps.length=0;
   assert.equal((await lookup()).offer.id,7);assert.deepEqual(caps,[.35]);
   const offline=createVastProvider(()=>'test',async(_url,init)=>{
@@ -139,6 +148,29 @@ test('a search with no exact match offers only compatible, observed alternatives
     return Response.json({offers:[]});
   });
   await assert.rejects(offline.search(spec,.4),/terhubung/);
+});
+
+test('a higher hourly rate requires a new search and never overrides an existing quote',async t=>{
+  let rows=[{...listing,dph_total:.48},{...listing,id:88,dph_total:.39,inet_down_cost:null}];
+  let rentals=0;
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    if(init.method==='PUT'){rentals++;return Response.json({new_contract:123});}
+    return Response.json({offers:rows});
+  });
+  const miss=await findGpuOptions(api,spec,.4,60);
+  assert.equal(miss.offer,undefined);
+  assert.deepEqual(miss.availability.transfer,{checked:1,paid:0,missing:1});
+  assert.deepEqual(miss.alternatives.map(o=>o.maxHour),[.48]);
+  const accepted=await findGpuOptions(api,spec,.5,60);
+  assert.equal(accepted.offer.hour,.48);
+  const jobs=createVastJobs({dir:root(t),provider:api,origin:'https://example.org'});
+  const job=jobs.createQuote({...quote(),maxHour:.5,offer:accepted.offer});
+  rows=[{...listing,dph_total:.51}];
+  await jobs.generate(job);
+  assert.equal(job.state,'expired');assert.equal(job.maxHour,.5);
+  assert.equal(job.alternatives[0].maxHour,.51);
+  assert.equal(jobs.publicJob(job).availability.transfer.checked,0);
+  assert.equal(rentals,0);
 });
 
 test('old or repriced offers cannot rent; stage measurements survive restart',async t=>{
@@ -311,10 +343,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(empty.status,200);const options=await empty.json();
   assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.40);
   assert.equal(options.alternatives[0].maxMinutes,60);assert.equal(creates,0);
-  assert.equal((await again('')).status,201);
-  assert.equal((await again(.5)).status,400);assert.equal((await again(1,randomUUID())).status,410);
-  const r=await again(.40);const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
-  assert.equal(q.maxHour,.40);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
+  assert.equal((await (await again('')).json()).maxHour,.40);
+  for(const invalid of [0,-1,'0,5.0','Infinity','1e2'])assert.equal((await again(invalid)).status,400);
+  assert.equal((await again(.5)).status,201);assert.equal((await again(1,randomUUID())).status,410);
+  const r=await again('0,50');const q=await r.json();assert.equal(r.status,201,JSON.stringify(q));
+  assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
