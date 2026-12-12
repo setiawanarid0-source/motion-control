@@ -38,6 +38,17 @@ class Reply:
 
 
 class DispatchTest(unittest.TestCase):
+    def test_connection_retries_network_errors_then_stops_on_revocation(self):
+        stop = Mock()
+        stop.is_set.return_value = stop.wait.return_value = False
+        with patch.object(http, 'post', side_effect=[ConnectionError(), Reply(204, []), Reply(403, [])]) as post:
+            worker.report_connection(stop)
+        self.assertEqual(post.call_count, 3)
+        self.assertEqual(stop.wait.call_count, 2)
+        stop.wait.assert_called_with(20)
+        self.assertEqual(post.call_args.args[0], worker.REMOTE + '/heartbeat')
+        self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
     def test_visible_devices(self):
         node = {'class_type': 'VantaRifeEncode', 'inputs': {'segments': ['p', 0], 'frames': 144}}
         manifest = {'graph': {'490': node}, 'gpuCount': 2}

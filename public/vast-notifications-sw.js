@@ -4,6 +4,13 @@ self.addEventListener('push',event=>{
   if(!event.data)return;
   const d=event.data.json();
   if(!d.jobId || Date.now()>=d.deadline)return;
+  if(d.warning){
+    event.waitUntil(self.registration.showNotification('Vanta · '+d.title,{
+      body:(d.instance?'GPU #'+d.instance+'. ':'')+d.message,tag:'vast-warning-'+d.jobId,
+      requireInteraction:true,renotify:true,data:d
+    }));
+    return;
+  }
   const progress=(d.progress?.segment?' · segmen '+d.progress.segment+'/'+d.progress.segments:'')+
     (d.progress?.unit==='bytes'?' · '+Math.floor(100*d.progress.value/d.progress.max)+'% terkirim':d.progress?.max?' · langkah '+d.progress.value+'/'+d.progress.max:'');
   event.waitUntil(self.registration.showNotification(d.transfer?'Vanta · MP4 belum selesai dikirim':'Vanta · Lanjutkan render?',{
@@ -17,7 +24,7 @@ self.addEventListener('notificationclick',event=>{
   const d=event.notification.data;
   event.notification.close();
   event.waitUntil((async()=>{
-    if(['extend','stop'].includes(event.action) && Date.now()<d.deadline){
+    if(!d.warning && ['extend','stop'].includes(event.action) && Date.now()<d.deadline){
       try {
         const result=await fetch('/api/vast/jobs/'+encodeURIComponent(d.jobId)+'/decision',{
           method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Vanta-Action':'vast'},

@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import time
 import uuid
 import zipfile
@@ -45,6 +46,19 @@ def event(stage, detail='', strict=False, progress=None):
     except requests.RequestException:
         if strict:
             raise
+
+
+def report_connection(stop):
+    # Keep slow model downloads and long GPU kernels distinct from a dead worker.
+    while not stop.is_set():
+        try:
+            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, timeout=(5, 8), allow_redirects=False)
+            if r.status_code in (401, 403, 410):
+                return
+        except requests.RequestException:
+            pass
+        if stop.wait(20):
+            return
 
 
 def hash_file(path):
@@ -200,8 +214,18 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
             jobs.append(pool.submit(download, m['url'], COMFY / 'models' / m['path'], m.get('sha256')))
         for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
             jobs.append(pool.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
-        for j in jobs:
-            j.result()
+        for j in concurrent.futures.as_completed(jobs):
+            try:
+                j.result()
+            except Exception as exc:
+                # Inform the owner before other downloads finish draining.
+                for pending in jobs:
+                    pending.cancel()
+                stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
+                         'persiapan RIFE' if j is jobs[1] else
+                         'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
+                event('failed', f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.')
+                raise
 
 
 def local(path):
@@ -408,6 +432,16 @@ def deliver(path):
 
 
 def main():
+    stop = threading.Event()
+    thread = threading.Thread(target=report_connection, args=(stop,), daemon=True)
+    thread.start()
+    try:
+        run_job()
+    finally:
+        stop.set()
+
+
+def run_job():
     WORK.mkdir(parents=True, exist_ok=True)
     marker = WORK / 'render-started'
     final = WORK / 'final.mp4'

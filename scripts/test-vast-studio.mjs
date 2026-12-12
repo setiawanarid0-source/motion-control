@@ -487,8 +487,14 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(q.choices.map(o=>o.id),[42,45]);
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
     body:JSON.stringify({offerId:45})})));assert.equal(creates,1);
+  const other=await (await again(.5)).json();
+  const dup=await (await call('/o/jobs/'+other.id+'/generate',{method:'POST',
+    headers:{...heads,'Content-Type':'application/json'},body:JSON.stringify({offerId:45})})).json();
+  assert.equal(dup.id,q.id);assert.equal(dup.existingRental,true);assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
+  assert.equal((await call(remote+'/heartbeat',{method:'POST'})).status,403);
+  assert.equal((await call(remote+'/heartbeat',{method:'POST',headers:auth})).status,204);
   const controller=new AbortController();t.after(()=>controller.abort());
   const feed=await call('/o/history/events',{signal:controller.signal});
   assert.match(feed.headers.get('content-type'),/text\/event-stream/);
@@ -643,4 +649,140 @@ test('a partial MP4 cannot extend the rental or appear as a completed video',asy
   now=j.deadline;await jobs.tick();
   assert.equal(stopped,1);assert.equal(j.state,'failed');assert.equal(jobs.publicJob(j).output,null);
   assert.match(j.error,/sebelum MP4 terkirim lengkap/);
+});
+
+test('two fresh quotes, a re-upload and restart share one rental until release is confirmed',async t=>{
+  let rents=0,offline=true;
+  const opts={dir:root(t),origin:'https://example.org',provider:{
+    search:async()=>{await new Promise(r=>setImmediate(r));return [offer];},
+    rent:async()=>++rents,destroy:async()=>{if(offline)throw Error('lost acknowledgement');},charges:async()=>null
+  }};
+  let jobs=createVastJobs(opts);
+  const src=randomUUID();
+  const make=(sourceId=src,image='a')=>jobs.createQuote({...quote(),sourceId,photo:{sha256:hash(image)},video:{sha256:hash('b')}});
+  const quotes=[make(),make(),make(randomUUID())];
+  const results=await Promise.all(Array.from({length:30},(_,i)=>jobs.generate(quotes[i%3])));
+  assert.equal(rents,1);assert.equal(new Set(results.map(j=>j.id)).size,1);
+  jobs=createVastJobs(opts);
+  const active=jobs.get(results[0].id);
+  assert.equal((await jobs.generate(make())).id,active.id);
+  jobs.cancel(active);await jobs.tick();
+  assert.equal(jobs.publicJob(active).alert.kind,'release');
+  assert.equal((await jobs.generate(make())).id,active.id);assert.equal(rents,1);
+  offline=false;await jobs.tick();assert.ok(active.releasedAt);
+  await jobs.generate(make());assert.equal(rents,2);
+  await jobs.generate(make(randomUUID(),'different'));assert.equal(rents,3);
+});
+
+test('a lost rental response blocks a second quote while Vanta reconciles the first',async t=>{
+  let calls=0;
+  const opts={dir:root(t),origin:'https://example.org',provider:{search:async()=>[offer],
+    rent:async()=>{calls++;throw Error('timeout');},listLabel:async()=>[]}};
+  let jobs=createVastJobs(opts);
+  const make=()=>jobs.createQuote({...quote(),sourceId:'saved-source'});
+  const original=await jobs.generate(make());
+  assert.equal(original.state,'reconcile');
+  jobs=createVastJobs(opts);await jobs.tick();
+  assert.equal((await jobs.generate(make())).id,original.id);assert.equal(calls,1);
+});
+
+test('silent boot warns after two minutes and releases after five minutes of observed running, including restart',async t=>{
+  let now=1e12,stops=0,status='loading';const alerts=[];
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,onAlert:(_j,a)=>alerts.push(a.kind),
+    provider:{search:async()=>[offer],rent:async()=>55,listLabel:async()=>[{id:55,actual_status:status}],
+      destroy:async id=>{assert.equal(id,55);stops++;},charges:async()=>null}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));const start=j.started;
+  await jobs.tick();now+=119999;await jobs.tick();assert.equal(jobs.publicJob(j).alert,null);
+  now++;await jobs.tick();assert.equal(alerts[0],'startup');
+  now=start+360000;status='running';await jobs.tick();assert.equal(stops,0);
+  assert.equal(j.runningSince,now);
+  jobs=createVastJobs(opts);j=jobs.get(j.id);
+  now+=299999;await jobs.tick();assert.equal(stops,0);
+  now++;await jobs.tick();await jobs.tick();
+  assert.equal(stops,1);assert.equal(j.state,'failed');assert.match(j.error,/5 menit/);
+  assert.equal(jobs.publicJob(j).alert,null);
+});
+
+test('heartbeat protects slow setup, clears a disconnect and never rewrites render progress or extends billing',async t=>{
+  let now=1e12,stops=0;
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,
+    provider:{search:async()=>[offer],rent:async()=>77,listLabel:async()=>[{id:77,actual_status:'running'}],
+      destroy:async()=>{stops++;},charges:async()=>null}});
+  const j=await jobs.generate(jobs.createQuote(quote())),deadline=j.deadline;
+  await jobs.tick();
+  for(let i=0;i<33;i++){now+=20000;jobs.heartbeat(j);await jobs.tick();}
+  assert.equal(stops,0);assert.equal(j.state,'setup');assert.equal(jobs.publicJob(j).alert.kind,'progress');
+  jobs.event(j,'render','',{value:3,max:8,segment:1,segments:3});
+  const progress=j.progress;now+=121000;await jobs.tick();assert.equal(jobs.publicJob(j).alert.kind,'offline');
+  jobs.heartbeat(j);assert.equal(jobs.publicJob(j).alert,null);
+  assert.equal(j.state,'render');assert.deepEqual(j.progress,progress);assert.equal(j.deadline,deadline);
+  now+=301000;await jobs.tick();assert.equal(stops,0);
+  now+=180000;jobs.event(j,'render','',{value:3,max:8,segment:1,segments:3});
+  assert.equal(jobs.publicJob(j).alert.kind,'progress');
+  jobs.event(j,'render','',{value:4,max:8,segment:1,segments:3});
+  assert.equal(jobs.publicJob(j).alert,null);
+  jobs.event(j,'transfer');now+=301000;await jobs.tick();assert.equal(stops,0);
+  now=deadline;await jobs.tick();jobs.heartbeat(j);assert.equal(stops,1);assert.equal(j.state,'failed');
+  const k=await jobs.generate(jobs.createQuote(quote()));jobs.heartbeat(k);
+  now+=120000;await jobs.tick();assert.equal(jobs.publicJob(k).alert.kind,'offline');
+  now+=180000;await jobs.tick();assert.equal(stops,2);assert.equal(k.state,'failed');
+});
+
+test('a host returning to loading and a Vanta restart give the worker time to reconnect',async t=>{
+  let now=1e12,status='running',stops=0;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,
+    provider:{search:async()=>[offer],rent:async()=>31,listLabel:async()=>[{id:31,actual_status:status}],
+      destroy:async()=>{stops++;},charges:async()=>null}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  await jobs.tick();now+=240000;status='loading';await jobs.tick();
+  now+=120000;status='running';await jobs.tick();assert.equal(stops,0);assert.equal(j.runningSince,now);
+  jobs.heartbeat(j);const deadline=j.deadline;
+  now+=360000;jobs=createVastJobs(opts);j=jobs.get(j.id);await jobs.tick();
+  assert.equal(stops,0);now+=20000;jobs.heartbeat(j);now+=40000;await jobs.tick();
+  assert.equal(j.state,'setup');assert.equal(j.deadline,deadline);assert.equal(stops,0);
+  now=deadline;jobs=createVastJobs(opts);await jobs.tick();assert.equal(stops,1);
+});
+
+test('release warning survives a restart, retries and late confirmation, preserving the MP4',async t=>{
+  let now=1e12,tries=0;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,
+    provider:{search:async()=>[offer],rent:async()=>456,
+      destroy:async()=>{if(++tries<=5)throw Error('offline');},charges:async()=>null}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  now=j.deadline;
+  jobs.save(j,{verified:{bytes:1234},finishedAt:new Date(now).toISOString(),state:'releasing'});
+  await jobs.tick();assert.equal(jobs.publicJob(j).alert.kind,'release');
+  assert.equal(j.releasedAt,undefined);
+  jobs=createVastJobs(opts);j=jobs.get(j.id);
+  for(let i=0;i<4;i++){now+=20000;await jobs.tick();assert.equal(jobs.publicJob(j).alert.kind,'release');}
+  assert.equal(j.releaseAttempts,5);
+  now+=20000;await jobs.tick();assert.equal(j.state,'done');
+  assert.equal(jobs.publicJob(j).alert,null);assert.equal(jobs.publicJob(j).output.bytes,1234);
+  assert.equal(j.releasedAt,j.deadline+100000);assert.equal(tries,6);
+});
+
+test('release accepts explicit provider confirmation and rejects generic proxy 404/410',async()=>{
+  for(const status of [404,410]){
+    const api=createVastProvider(()=>'test',async()=>new Response('proxy error',{status}));
+    await assert.rejects(api.destroy(123));
+  }
+  const gone=createVastProvider(()=>'test',async()=>Response.json({success:false,error:'not_found'},{status:404}));
+  await gone.destroy(123);
+});
+
+test('release push remains actionable after rental end and deduplicates across retries and restarts',async t=>{
+  const {createRentalNotifications}=await import('../vast/notifications.js');
+  const dir=root(t),sent=[],notify=()=>createRentalNotifications(dir,'https://example.org',async(_s,p)=>sent.push(JSON.parse(p)));
+  let service=notify();const key=service.publicKey();
+  service.subscribe({endpoint:'https://fcm.googleapis.com/fcm/send/test',keys:{auth:'A'.repeat(22),p256dh:key}});
+  const j={id:randomUUID(),instance:77,deadline:Date.now()-60000};
+  const a={kind:'release',title:'Pelepasan GPU belum dikonfirmasi',message:'Periksa status mesin.',at:Date.now()};
+  await service.warn(j,a);service=notify();await service.warn(j,a);
+  assert.equal(sent.length,1);assert.ok(sent[0].deadline>Date.now());assert.equal(sent[0].instance,77);
+  const {runInNewContext}=await import('node:vm');
+  const handlers={},notices=[];
+  const self={addEventListener:(k,v)=>{handlers[k]=v;},registration:{showNotification:async(title,opts)=>notices.push([title,opts])}};
+  runInNewContext(fs.readFileSync('public/vast-notifications-sw.js','utf8'),{self,Date});
+  let pending;handlers.push({data:{json:()=>sent[0]},waitUntil:p=>{pending=p;}});await pending;
+  assert.match(notices[0][0],/Pelepasan GPU/);assert.match(notices[0][1].body,/#77/);assert.ok(!notices[0][1].actions);
 });

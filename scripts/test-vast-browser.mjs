@@ -66,6 +66,10 @@ app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
   if(generateMode==='error')return res.status(502).json({error:'Pemeriksaan Vast.ai gagal.'});
   const q=quotes.find(q=>q.id===req.params.id);
   assert.equal(req.body.refreshOnly,false);
+  if(generateMode==='existing'){
+    assert.notEqual(q.id,jobs[0].id);
+    return res.status(202).json({...jobs[0],existingRental:true});
+  }
   if(req.body.quoteVersion===1){
     assert.equal(req.body.offerId,43);
     delete q.choices;
@@ -207,6 +211,25 @@ try{
   assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();
   assert.match(await page.locator('#vastJob dl').innerText(),/Instance\s+#123/);
+  generateMode='existing';
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').click();
+  await page.locator('#vastGenerateStatus').getByText(/Tidak ada sewa baru/).waitFor();
+  assert.ok(await page.locator('#vastHistoryLink').isVisible());
+  assert.equal(uploads.length,2);assert.deepEqual(rentals,['offer-2']);
+  jobs[0].alert={kind:'startup',at:Date.now(),title:'Program render belum terhubung',message:'Periksa status mesin.'};
+  await page.setViewportSize({width:360,height:800});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  const warning=page.locator('#vastDecisions [data-warning="startup"]');
+  await warning.getByText('Program render belum terhubung').waitFor();
+  assert.match(await warning.innerText(),/GPU #123/);
+  assert.ok(await warning.getByText('Hentikan sewa').isVisible());
+  assert.ok(await warning.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await warning.getByText('Tutup').click();
+  await page.evaluate(()=>window.vantaVast.refresh());
+  assert.equal(await warning.count(),0);
+  jobs[0].alert=null;
+  await page.setViewportSize({width:1280,height:900});
   const deadline=Date.now()+240000;
   Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8},
     decision:{deadline,minutes:10,extraRental:.1,projectedTotal:.455}});
@@ -233,12 +256,22 @@ try{
   Object.assign(jobs[0],{state:'rife',progress:null});
   await page.locator('#noraViewerStatus').getByText('Interpolasi RIFE').waitFor({timeout:3500});
   assert.equal(await page.locator('#noraViewerStatus progress').count(),0);
+  Object.assign(jobs[0],{state:'releasing',releaseAttempts:1,alert:{kind:'release',at:Date.now(),
+    title:'Pelepasan GPU belum dikonfirmasi',message:'Biaya mungkin masih berjalan.'}});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  const issue=page.locator('#vastDecisions [data-warning="release"]');
+  await issue.getByRole('link',{name:/Periksa Vast.ai/}).waitFor();
+  assert.match(await issue.innerText(),/Biaya mungkin masih berjalan/);
+  assert.ok(await issue.getByText('Hentikan sewa').isHidden());
+  assert.match(await tile.innerText(),/Pelepasan GPU belum dikonfirmasi/);
+  jobs[0].alert=null;
   const result='/api/vast/jobs/offer-2/video';
   Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),charges:.62,chargesAt:Date.now(),
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
   announceHistory();
   await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
   assert.equal(await tile.count(),0);
+  assert.equal(await issue.count(),0);
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);

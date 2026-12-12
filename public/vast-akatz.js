@@ -309,6 +309,13 @@
     generateStatus(refreshOnly?'Mencari penawaran terbaru…':'Memeriksa '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1,refreshOnly,offerId:quote.offer.id});
+      if(job.existingRental && job.started && job.id && job.offer){
+        showQuote(null);
+        acceptJob(job);
+        const note=job.state==='releasing'?'Vanta sedang melepas GPU sebelumnya.':'Tugas untuk foto dan video ini masih aktif.';
+        generateStatus(note+' Tidak ada sewa baru. Pantau di Motion History.','review',true);
+        return;
+      }
       if(job.id!==id || !job.state || !job.offer)throw Error('Respons server tidak lengkap.');
       if(!job.started){
         if(version===inputVersion && selected){
@@ -335,14 +342,49 @@
 
   const progressText=j=>phase[j.state]+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+
     (j.progress?.unit==='bytes'?' · '+Math.floor(100*j.progress.value/j.progress.max)+'% terkirim':j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
-  const cards=new Map();
+  const cards=new Map(),warningCards=new Map(),dismissed=new Set();
+  function showWarnings(host){
+    const visible=new Set();
+    for(const j of jobs){
+      const a=j.alert;
+      if(!a || j.releasedAt)continue;
+      const id=j.id+'|'+a.kind+'|'+a.at;
+      if(dismissed.has(id))continue;
+      visible.add(id);
+      let card=warningCards.get(id);
+      if(!card){
+        card=elem('section');card.dataset.warning=a.kind;card.setAttribute('role','alert');
+        const actions=elem('div'),close=elem('button','Tutup'),stop=elem('button','Hentikan sewa');
+        close.type=stop.type='button';close.className=stop.className='ghost-btn';
+        const link=elem('a','Periksa Vast.ai ↗');
+        link.href='https://cloud.vast.ai/instances/';link.target='_blank';link.rel='noreferrer';
+        close.onclick=()=>{dismissed.add(id);showDecisions();};
+        stop.onclick=async()=>{
+          stop.disabled=true;
+          try{await cancel(j.id);}catch(e){card.lastChild.textContent=e.message;}
+          finally{stop.disabled=false;}
+        };
+        actions.append(stop,link,close);
+        card.append(elem('h3',a.title),elem('p'),elem('p'),actions,elem('p'));
+        warningCards.set(id,card);host.prepend(card);
+      }
+      const [,detail,info,actions]=card.children;
+      if(detail.textContent!==a.message)detail.textContent=a.message;
+      const label=(j.instance?'GPU #'+j.instance+' · ':'')+j.spec.videoName+' · Estimasi sewa '+usd(j.estimatedRental);
+      if(info.textContent!==label)info.textContent=label;
+      actions.firstChild.hidden=!canCancel(j) || Boolean(j.decision);
+      actions.children[1].hidden=a.kind!=='release';
+    }
+    for(const [id,card] of warningCards)if(!visible.has(id)){card.remove();warningCards.delete(id);}
+  }
   function showDecisions() {
     const host=el('Decisions');
     const active=jobs.filter(j=>j.decision && j.decision.deadline>Date.now());
     for(const [id,card] of cards){
       if(!active.some(j=>j.id===id)){card.remove();cards.delete(id);}
     }
-    host.hidden=!active.length;
+    showWarnings(host);
+    host.hidden=!active.length && !warningCards.size;
     for(const job of active){
       const d=job.decision;
       let card=cards.get(job.id);
@@ -371,7 +413,7 @@
       title.textContent=job.state==='transfer'?'MP4 belum selesai dikirim':'Lanjutkan render?';
       info.textContent=job.spec.videoName+' · '+progressText(job);
       costs.textContent='Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total jika dipakai penuh '+usd(d.projectedTotal)+'.';
-      expiry.textContent='Tanpa pilihan, GPU dilepas pukul '+when(d.deadline)+'.'+
+      expiry.textContent='Tanpa pilihan, Vanta meminta pelepasan GPU pukul '+when(d.deadline)+'.'+
         (job.state==='transfer'?' Jika pengiriman belum selesai saat itu, video bisa hilang.':'');
       actions.firstChild.textContent='Lanjutkan +'+d.minutes+' menit';
     }
@@ -420,6 +462,9 @@
       ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',number(ms/60000)+' menit']),
       ['Perkiraan sewa terpakai',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')],
       ['Tagihan tercatat Vast.ai',job.charges!=null?usd(job.charges)+' · '+when(job.chargesAt):'Menunggu laporan Vast.ai'],
+      ...(job.lastContact?[['Kontak terakhir',when(job.lastContact)]]:[]),
+      ...(job.alert?[['Peringatan sewa',job.alert.message]]:[]),
+      ...(job.alert?.kind==='release' && job.releaseAttempts?[['Upaya pelepasan gagal',String(job.releaseAttempts)]]:[]),
       ['Pelepasan GPU',job.releasedAt && job.instance?when(job.releasedAt):job.releasedAt?'Pemesanan ditolak':'Belum dikonfirmasi']];
   }
   const canCancel=job=>Boolean(job.started && !job.releasedAt && !job.output && job.state!=='releasing');
@@ -432,7 +477,7 @@
     const focus=new URLSearchParams(location.search).get('decision');
     const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.instance,job.releasedAt,job.chargesAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;
@@ -441,6 +486,7 @@
       host.append(elem('p','Proses melewati estimasi awal. Batas pelepasan GPU '+when(job.deadline)+'.'));
     if(job.progress)host.append(elem('p',progressText(job)));
     if(job.extensions)host.append(elem('p','Perpanjangan disetujui hingga '+when(job.deadline)+'.'));
+    if(job.alert)host.append(elem('strong',job.alert.title));
     if(job.error)host.append(elem('p',job.error));
     const details=elem('details');details.open=Boolean(open);details.append(elem('summary','Komputasi dan biaya'));
     const dl=elem('dl');pairs(dl,jobRows(job));details.append(dl);host.append(details);
@@ -524,9 +570,9 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
-      status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:phase[j.state],
+      status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || phase[j.state],
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{
-        stage:phase[j.state] || j.state,progress:j.progress,reportedAt:j.reportedAt || j.progress?.at || j.started
+        stage:j.alert?.title || phase[j.state] || j.state,progress:j.progress,reportedAt:j.reportedAt || j.progress?.at || j.started
       }:null,error:j.error,video:j.spec.videoName,resultUrl:j.output?.url,canCancel:canCancel(j),
       details:[['Tahap',phase[j.state] || j.state],['Foto',j.spec.photoName],['Video',j.spec.videoName],
         ['Keluaran',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],...jobRows(j)]}));

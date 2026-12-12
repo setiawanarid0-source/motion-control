@@ -61,8 +61,12 @@
   max-height: 75dvh; overflow-y: auto; color: var(--studio-text); background: #141b23;
   border: 1px solid var(--studio-focus); border-radius: 14px; box-shadow: 0 5px 35px #0009;
 }
-#vastDecisions[hidden] { display: none; }
-#vastDecisions section { padding: 16px; }
+#vastDecisions[hidden], #vastDecisions [hidden] { display: none !important; }
+#vastDecisions section { padding: 16px; overflow-wrap:anywhere; }
+#vastDecisions section + section { border-top:1px solid #354252; }
+#vastDecisions [data-warning] h3 { color:#ffce79; }
+#vastDecisions [data-warning="release"] h3 { color:#ffaaa1; }
+#vastDecisions [data-warning] a { color:var(--studio-focus,#bbff52); align-self:center; padding:10px 0; }
 #vastDecisions h3, #vastDecisions p { margin: 0 0 8px; }
 #vastDecisions p { font-size: 14px; }
 #vastDecisions p:empty { display: none; }
