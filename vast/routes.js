@@ -139,7 +139,18 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
     if(!selected.started && selected.maxMinutes>MAX_MINUTES)
       throw bad('Batas penawaran lama berubah. Tekan Cari GPU dengan referensi tersimpan.',410);
-    const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);res.status(202).json(jobs.publicJob(j));});
+    const previousId=req.body?.offerId ?? selected.offer?.id;
+    try {
+      const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
+      console.info('Vanta E v3 Generate',JSON.stringify({job:j.id.slice(0,8),state:j.state,version:j.quoteVersion,
+        started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
+      res.status(j.started?202:200).json(jobs.publicJob(j));
+    } catch(error) {
+      console.warn('Vanta E v3 Generate',JSON.stringify({job:selected.id.slice(0,8),state:selected.state,
+        status:error.status || 500,providerStatus:error.providerStatus}));
+      throw error;
+    }
+  });
   owner.post('/jobs/:id/cancel',(req,res)=>{const j=owned(req);jobs.cancel(j);updateLease(j);res.json(jobs.publicJob(j));});
   // Only signal changes. Job data is fetched through the usual authenticated history request.
   owner.get('/history/events',(req,res)=>{
