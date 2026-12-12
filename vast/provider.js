@@ -28,7 +28,7 @@ function shortlist(rows, recent, spec, history) {
   const keys=new Set(), seen=new Set(recent);
   const unique=rows.map(o=>estimateOffer(o,spec,history))
     .sort((a,b)=>a.minutes*a.estimatedCost-b.minutes*b.estimatedCost ||
-      a.estimatedCost-b.estimatedCost || a.minutes-b.minutes || compareOffers(a,b)).filter(o=>{
+      a.estimatedCost-b.estimatedCost || a.minutes-b.minutes || a.setupMinutes-b.setupMinutes || b.down-a.down || compareOffers(a,b)).filter(o=>{
     const key=o.machineId+':'+(o.gpuCount ?? 1);
     if(keys.has(key))return false;
     keys.add(key);
@@ -224,6 +224,8 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     if(!target)for(const count of [1,2]){
       queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
     }
+    // Network-heavy cold starts can favor hosts absent from the price and compute pages.
+    if(!target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
     const batches = await Promise.allSettled(queries.map(listings));
     const offers = new Map();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;

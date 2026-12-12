@@ -100,12 +100,104 @@ def cached_weight(url):
 
 def cached_files(url, digest):
     snapshot = cached_weight(url)
-    if snapshot:
-        yield snapshot
-        # A different revision can have exactly the same verified LFS object.
-        repo = next((p for p in snapshot.parents if p.name.startswith('models--')), None)
-        if repo and re.fullmatch('[0-9a-f]{64}', digest):
-            yield repo / 'blobs' / digest
+    if not snapshot or not re.fullmatch('[0-9a-f]{64}', digest):
+        return
+    repo = next((p for p in snapshot.parents if p.name.startswith('models--')), None)
+    if not repo:
+        return
+    # A mounted cache may be outside HF_HOME. Never scan user directories.
+    for hub in dict.fromkeys((repo.parent, Path('/workspace/.cache/huggingface/hub'),
+                              Path.home() / '.cache/huggingface/hub')):
+        yield hub / snapshot.relative_to(repo.parent)
+        yield hub / repo.name / 'blobs' / digest
+    relative = snapshot.relative_to(repo).parts[2:]
+    if len(relative) == 2 and relative[0] in {'diffusion_models', 'text_encoders', 'vae', 'loras'}:
+        yield Path('/workspace/ComfyUI/models').joinpath(*relative)
+
+
+def record_transfer(size):
+    with _stats_lock:
+        _stats['bytes'] = _stats.get('bytes', 0) + size
+
+
+# Limit ranges to two large public weights, with at most three streams per weight.
+# No signed Vanta request, API key or source media enters this path.
+PROBE = 4 * 1024**2
+MIN_PARALLEL = 512 * 1024**2
+
+
+def ranged_weight(url, partial, digest):
+    """Leave only a contiguous prefix on failure for the resumable downloader."""
+    def request(start, end):
+        return requests.get(url, headers={'Accept-Encoding': 'identity', 'Range': f'bytes={start}-{end}'},
+                            stream=True, timeout=(8, 30))
+
+    try:
+        with request(0, PROBE-1) as r:
+            match = re.fullmatch(rf'bytes 0-{PROBE-1}/([0-9]+)', r.headers.get('Content-Range', ''))
+            if r.status_code != 206 or not match:
+                return False
+            size = int(match.group(1))
+            if not MIN_PARALLEL <= size <= 64 * 1024**3:
+                return False
+            with partial.open('wb') as output:
+                for data in r.iter_content(2**20):
+                    if output.tell() + len(data) > PROBE:
+                        raise ValueError('Invalid prefix')
+                    output.write(data)
+                    record_transfer(len(data))
+                if output.tell() != PROBE:
+                    raise ValueError('Incomplete prefix')
+    except (OSError, ValueError, requests.RequestException):
+        partial.unlink(missing_ok=True)
+        return False
+
+    cancel = threading.Event()
+    bounds = [PROBE + (size - PROBE) * i // 3 for i in range(4)]
+    progress = bounds[:-1]
+
+    def part(i):
+        end = bounds[i+1] - 1
+        for attempt in range(2):
+            if cancel.is_set():
+                return
+            start = progress[i]
+            try:
+                with request(start, end) as r:
+                    if r.status_code != 206 or r.headers.get('Content-Range') != f'bytes {start}-{end}/{size}':
+                        cancel.set()
+                        return
+                    with partial.open('r+b') as out:
+                        out.seek(start)
+                        for data in r.iter_content(2**20):
+                            if cancel.is_set():
+                                return
+                            if out.tell() + len(data) > end+1:
+                                raise ValueError('Range overflow')
+                            out.write(data)
+                            progress[i] = out.tell()
+                            record_transfer(len(data))
+                    if progress[i] == end+1:
+                        return
+            except (OSError, ValueError, requests.RequestException):
+                if progress[i] == end+1:
+                    progress[i] = start
+            if attempt:
+                cancel.set()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+        list(pool.map(part, range(3)))
+    for i, offset in enumerate(progress):
+        if offset < bounds[i+1]:
+            with partial.open('r+b') as out:
+                out.truncate(offset)
+            return False
+    if hash_file(partial).hexdigest() != digest:
+        partial.unlink(missing_ok=True)
+        return False
+    with _stats_lock:
+        _stats['parallel'] = _stats.get('parallel', 0) + 1
+    return True
 
 
 def download(url, dest, digest=None, private=False, track=False):
@@ -116,11 +208,23 @@ def download(url, dest, digest=None, private=False, track=False):
         dest.unlink()
     if digest and not private:
         for cached in cached_files(url, digest):
-            if cached.is_file() and hash_file(cached).hexdigest() == digest:
-                dest.unlink(missing_ok=True)
-                dest.symlink_to(cached.resolve())
-                return True
+            try:
+                if cached.is_file() and cached.resolve() != dest and hash_file(cached).hexdigest() == digest:
+                    dest.unlink(missing_ok=True)
+                    try:
+                        os.link(cached.resolve(), dest)
+                    except OSError:
+                        dest.symlink_to(cached.resolve())
+                    return True
+            except OSError:
+                continue
     partial = dest.with_name(dest.name + '.partial')
+    if partial.is_symlink():
+        partial.unlink()
+    if (track and not private and digest and dest.parent.name in {'diffusion_models', 'text_encoders'}
+            and cached_weight(url) and not partial.exists() and ranged_weight(url, partial, digest)):
+        partial.replace(dest)
+        return False
     for attempt in range(3):
         try:
             headers = dict(HEADERS) if private else {}
@@ -148,8 +252,7 @@ def download(url, dest, digest=None, private=False, track=False):
                         out.write(chunk)
                         checksum.update(chunk)
                         if track:
-                            with _stats_lock:
-                                _stats['bytes'] += len(chunk)
+                            record_transfer(len(chunk))
             if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
                 raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
             partial.replace(dest)
@@ -205,33 +308,115 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
 
+def prepared_wheels(lock):
+    """Fetch pre-resolved wheels concurrently with OS tools and pinned source code."""
+    if not isinstance(lock, dict) or lock.get('python') != list(sys.version_info[:2]):
+        return None
+    if lock.get('repos') != {key: list(value) for key, value in REPOS.items()}:
+        return None
+    base = lock.get('base', {})
+    if set(base) != {'torch', 'torchvision', 'torchaudio'}:
+        return None
+    try:
+        if any(importlib.metadata.version(k) != v for k, v in base.items()):
+            return None
+    except importlib.metadata.PackageNotFoundError:
+        return None
+    wheels = lock.get('wheels')
+    if not isinstance(wheels, list) or not wheels or len(wheels) > 256:
+        return None
+    folder = WORK / 'wheels'
+    folder.mkdir(exist_ok=True)
+    stopped = threading.Event()
+
+    def fetch(item):
+        if stopped.is_set():
+            return None
+        try:
+            url, digest = item
+            if (not re.fullmatch(r'https://files\.pythonhosted\.org/packages/[a-f0-9/]+/[A-Za-z0-9_.+-]+\.whl', url)
+                    or not re.fullmatch(r'[0-9a-f]{64}', digest)):
+                raise ValueError('Unexpected package metadata')
+            path = folder / url.split('/')[-1]
+            if path.is_symlink():
+                path.unlink()
+            if path.is_file() and hash_file(path).hexdigest() == digest:
+                return path
+            with requests.get(url, stream=True, allow_redirects=False, timeout=(6, 18)) as r:
+                if r.status_code != 200:
+                    raise ValueError('Package unavailable')
+                sha = hashlib.sha256()
+                with path.open('wb') as f:
+                    for chunk in r.iter_content(2**20):
+                        if stopped.is_set():
+                            return None
+                        sha.update(chunk)
+                        f.write(chunk)
+            if sha.hexdigest() != digest:
+                path.unlink(missing_ok=True)
+                raise ValueError('Package checksum mismatch')
+            return path
+        except (OSError, ValueError, requests.RequestException):
+            stopped.set()
+            return None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+        paths = list(pool.map(fetch, wheels))
+    return paths if all(paths) else None
+
+
+def install_packages(lock, paths):
+    if paths:
+        try:
+            run([sys.executable, '-m', 'pip', 'install', '--no-compile', '--no-index', '--no-deps',
+                 '--disable-pip-version-check', *paths])
+            run([sys.executable, '-c', 'import torch, torchvision, torchaudio, cv2, websocket, safetensors, aiohttp'])
+            return 'prepared'
+        except (OSError, subprocess.CalledProcessError):
+            pass
+    pin = WORK / 'torch-constraints.txt'
+    pin.write_text('torch==2.9.1\ntorchvision==0.24.1\ntorchaudio==2.9.1\n')
+    expected = {'torch': '2.9.1', 'torchvision': '0.24.1', 'torchaudio': '2.9.1'}
+    try:
+        installed = all(importlib.metadata.version(pkg).split('+')[0] == version
+                        for pkg, version in expected.items())
+    except importlib.metadata.PackageNotFoundError:
+        installed = False
+    if not installed:
+        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
+             'https://download.pytorch.org/whl/cu130', *[f'{pkg}=={v}' for pkg, v in expected.items()]])
+    requirements = []
+    for directory in REPOS:
+        f = WORK / directory / 'requirements.txt'
+        if f.exists():
+            requirements += ['-r', str(f)]
+    run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
+    return 'fallback' if lock else 'standard'
+
+
 def setup(manifest):
     event('setup')
     start_stage('packages')
+    started = time.monotonic()
+
+    def elapsed():
+        return max(1, round((time.monotonic() - started) * 1000))
+
     with _stats_lock:
+        _stats.clear()
         _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
 
     def install():
-        prepare_tools(manifest)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as clones:
-            list(clones.map(clone, list(REPOS)[1:]))
-        pin = WORK / 'torch-constraints.txt'
-        pin.write_text('torch==2.9.1\ntorchvision==0.24.1\ntorchaudio==2.9.1\n')
-        expected = {'torch': '2.9.1', 'torchvision': '0.24.1', 'torchaudio': '2.9.1'}
-        try:
-            installed = all(importlib.metadata.version(pkg).split('+')[0] == version
-                            for pkg, version in expected.items())
-        except importlib.metadata.PackageNotFoundError:
-            installed = False
-        if not installed:
-            run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
-                 'https://download.pytorch.org/whl/cu130', *[f'{pkg}=={v}' for pkg, v in expected.items()]])
-        requirements = []
-        for directory in REPOS:
-            f = WORK / directory / 'requirements.txt'
-            if f.exists():
-                requirements += ['-r', str(f)]
-        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
+        lock = manifest.get('packages')
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            packages = pool.submit(prepared_wheels, lock)
+            prepare_tools(manifest)
+            list(pool.map(clone, list(REPOS)[1:]))
+            try:
+                paths = packages.result()
+            except (OSError, ValueError, TypeError, KeyError):
+                paths = None
+        kind = install_packages(lock, paths)
         start_stage('cuda')
         count = manifest.get('gpuCount', 1)
         try:
@@ -240,6 +425,8 @@ def setup(manifest):
         except subprocess.CalledProcessError:
             start_stage('hardware')
             raise
+        with _stats_lock:
+            _stats.update(runtimeKind=kind, installMs=elapsed())
         start_stage('models')
 
     def weight(url, path, checksum):
@@ -264,9 +451,15 @@ def setup(manifest):
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
             jobs.append(pool.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
+        models_pending = set(jobs[1:-2])
         for j in concurrent.futures.as_completed(jobs):
             try:
                 j.result()
+                if j in models_pending:
+                    models_pending.remove(j)
+                    if not models_pending:
+                        with _stats_lock:
+                            _stats['modelMs'] = elapsed()
             except Exception as exc:
                 # Inform the owner before other downloads finish draining.
                 for pending in jobs:

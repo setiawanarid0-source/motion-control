@@ -223,8 +223,28 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       if([bytes,cached,done,total].every(n=>Number.isSafeInteger(n) && n>=0) &&
          total>0 && total<=32 && done<=total && cached<=done && bytes<1e12){
         const prev=j.preparation;
-        if(!prev || bytes>prev.bytes || done>prev.done){
-          patch.preparation={bytes,cached,done,total};patch.progressAt=now;
+        if(!prev || (total===prev.total && bytes>=prev.bytes && done>=prev.done && cached>=prev.cached)){
+          // The model downloads and installer overlap. Either timer can arrive after the last byte.
+          const next={...prev,bytes,cached,done,total};
+          for(const key of ['installMs','modelMs']){
+            const ms=report[key];
+            if(!next[key] && Number.isSafeInteger(ms) && ms>0 && ms<=86400000 &&
+               (key!=='modelMs' || done===total))next[key]=ms;
+          }
+          if(!next.runtimeKind && ['prepared','fallback','standard'].includes(report.runtimeKind))
+            next.runtimeKind=report.runtimeKind;
+          if(Number.isSafeInteger(report.parallel) && report.parallel>0 && report.parallel<=Math.min(2,done-cached))
+            next.parallel=Math.max(next.parallel||0,report.parallel);
+          // Rate is measured on model traffic only. Ignore short intervals and late reports.
+          if(prev && prev.done<total && j.downloadAt && now-j.downloadAt>=5000 && bytes>=prev.bytes){
+            next.mbps=Math.round((bytes-prev.bytes)*8/(now-j.downloadAt)/1000);
+          }
+          if(!prev || bytes>prev.bytes || next.mbps===0)patch.downloadAt=now;
+          if(!prev || Object.keys(next).some(key=>next[key]!==prev[key])){
+            patch.preparation=next;
+            if(!prev || bytes>prev.bytes || done>prev.done || next.installMs!==prev.installMs || next.modelMs!==prev.modelMs)
+              patch.progressAt=now;
+          }
         }
       }
     }

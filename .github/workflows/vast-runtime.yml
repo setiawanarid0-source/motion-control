@@ -1,0 +1,22 @@
+name: E3 CPU runtime check
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'vast/runtime/**'
+      - 'vast/worker.py'
+      - 'vast/compact_nodes.py'
+      - '.github/workflows/vast-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify pinned packages and start ComfyUI on CPU
+        run: docker build --progress plain -f vast/runtime/Dockerfile -t e3-check vast

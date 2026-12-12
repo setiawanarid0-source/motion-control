@@ -58,7 +58,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly-free-transfer',sourceId:src.id,mediaExpires:src.expires,
     maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
-    offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
+    offer:{id:42,name:'GPU uji',cpuArch:'amd64',down:1100,setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
   if(job.maxHour>=.50){
     job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
@@ -114,7 +114,7 @@ app.use(express.static('public'));
 const server=app.listen(0,'127.0.0.1');
 await new Promise(resolve=>server.once('listening',resolve));
 const base='http://127.0.0.1:'+server.address().port;
-const executablePath=['/usr/bin/google-chrome',chromium.executablePath()].find(p=>fs.existsSync(p));
+const executablePath=[process.env.VANTA_TEST_CHROMIUM,'/usr/bin/google-chrome',chromium.executablePath()].find(p=>fs.existsSync(p));
 const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
 try{
   const page=await browser.newPage({viewport:{width:1280,height:900}});
@@ -274,9 +274,15 @@ try{
   assert.equal(await inactive.count(),0);
   await page.setViewportSize({width:1280,height:900});
   jobs[0].state='setup';
-  jobs[0].startup={code:'packages',at:Date.now(),label:'Memasang dependensi',preparation:{done:2,total:8,cached:1,bytes:1e9}};
+  jobs[0].startup={code:'packages',at:Date.now(),label:'Memasang dependensi',preparation:{done:2,total:8,cached:1,bytes:1e9,mbps:281}};
   await page.evaluate(()=>window.vantaVast.refresh());
   await page.locator('#vastJob').getByText(/2\/8 berkas · 1 GB/).waitFor({timeout:4000});
+  assert.match(await page.locator('#vastJob').textContent(),/281 Mbps/);
+  jobs[0].startup.preparation={done:8,total:8,cached:1,bytes:4e9,parallel:2,installMs:95000,modelMs:120000,runtimeKind:'prepared'};
+  await page.evaluate(()=>window.vantaVast.refresh());
+  await page.locator('#vastJob').getByText(/paket terverifikasi/).waitFor({state:'attached',timeout:5000});
+  assert.match(await page.locator('#vastJob').textContent(),/2 model besar/);
+  assert.match(await page.locator('#vastJob').textContent(),/Waktunya tidak dijumlahkan/);
   jobs[0].state='boot';jobs[0].startup=null;
   jobs[0].alert={kind:'startup',at:Date.now(),title:'Program render belum terhubung',message:'Periksa status mesin.'};
   await page.setViewportSize({width:360,height:800});

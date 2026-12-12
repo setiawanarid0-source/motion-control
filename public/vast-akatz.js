@@ -102,6 +102,7 @@
     const ram=o.ram>0?number(o.ram)+' GB RAM':'RAM tidak tercantum';
     return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+' GB VRAM per GPU · '+ram+' · '+number(o.cores)+' vCPU'],
       ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
+      ...(o.down>0?[['Kecepatan unduh mesin',number(o.down)+' Mbps menurut Vast.ai']]:[]),
       ['Transfer masuk / keluar',usd(o.ingress)+' / '+usd(o.egress)+' per GB'],...(o.dlperf?[['Skor DLPerf',number(o.dlperf)]]:[])];
   }
   function hasFreeTransfer(job) {
@@ -129,6 +130,7 @@
       info.append(elem('strong',gpuName(o)),elem('b',rate(o.hour)+'/jam'),
         elem('small','±'+o.minutes+' menit · ±'+usd(o.estimatedCost)+' total'+(o.minutes>job.maxMinutes?' · Melebihi '+job.maxMinutes+' menit':'')),
         elem('small',number(o.vram)+' GB per GPU · '+(o.region || 'Mesin #'+o.machineId)));
+      if(o.setupMinutes>0)info.append(elem('small','Termasuk ±'+number(o.setupMinutes)+' menit persiapan'));
       const badges=[o.minutes===quickest?'Tercepat':'',o.estimatedCost===cheapest?'Total terendah':''].filter(Boolean);
       if(o.estimate?.interrupted)
         info.append(elem('em','Render serupa pernah berhenti sebelum MP4 selesai'));
@@ -599,6 +601,18 @@
       job.chargeStatus==='unavailable'?'Tagihan belum bisa dibaca. Coba perbarui lagi.':'Menunggu laporan Vast.ai';
     return (previous?previous+' · ':'')+status+(job.chargeCheckedAt?' · Dicek '+stamp(job.chargeCheckedAt):'');
   }
+  function preparationRows(p) {
+    if(!p)return [];
+    const mode={prepared:'paket terverifikasi',fallback:'pemasangan cadangan',standard:'pemasangan standar'};
+    const elapsed=ms=>ms<60000?number(ms/1000)+' detik':number(ms/60000)+' menit';
+    const rows=[['Model dan RIFE',p.done+'/'+p.total+' berkas siap · '+p.cached+' dari cache · '+number(p.bytes/1e9)+' GB diunduh']];
+    if(p.done<p.total && p.mbps!=null)rows.push(['Unduhan model saat ini',p.mbps>0?number(p.mbps)+' Mbps':'Belum ada data baru']);
+    if(p.parallel)rows.push(['Unduhan paralel',p.parallel+' model besar']);
+    if(p.installMs)rows.push(['Program siap dalam',elapsed(p.installMs)+(mode[p.runtimeKind]?' · '+mode[p.runtimeKind]:'')]);
+    if(p.modelMs)rows.push(['Model siap dalam',elapsed(p.modelMs)]);
+    if(p.installMs && p.modelMs)rows.push(['Waktu persiapan','Program dan model disiapkan bersamaan. Waktunya tidak dijumlahkan.']);
+    return rows;
+  }
   function jobRows(job) {
     const timing=segmentTime(job);
     const last=job.lastRenderProgress;
@@ -614,7 +628,7 @@
       ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',number(ms/60000)+' menit']),
       ['Estimasi sejauh ini pada tarif penuh',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')],
       ...(job.startup?.log?.length?[['Riwayat persiapan',job.startup.log.map(e=>stamp(e.at)+' · '+e.label).join('\n')]]:[]),
-      ...(job.startup?.preparation?[['Model dan RIFE',job.startup.preparation.done+'/'+job.startup.preparation.total+' berkas siap · '+job.startup.preparation.cached+' dari cache · '+number(job.startup.preparation.bytes/1e9)+' GB diunduh']]:[]),
+      ...preparationRows(job.startup?.preparation),
       ['Tagihan tercatat Vast.ai',billText(job)],
       ...(job.lastContact?[['Kontak terakhir',when(job.lastContact)]]:[]),
       ...(job.alert?[['Peringatan sewa',job.alert.message]]:[]),
@@ -631,7 +645,7 @@
     const focus=new URLSearchParams(location.search).get('decision');
     const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;

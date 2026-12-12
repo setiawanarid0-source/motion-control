@@ -210,9 +210,110 @@ class DownloadTest(unittest.TestCase):
         self.enter_patch(patch.object(worker, 'prepare_tools', install))
         self.enter_patch(patch.object(worker, 'download', download))
         worker.setup(manifest)
-        self.assertEqual(worker.stats(), {'bytes': 0, 'done': 2, 'total': 2, 'cached': 1})
+        metrics = worker.stats()
+        self.assertGreater(metrics.pop('modelMs'), 0)
+        self.assertGreater(metrics.pop('installMs'), 0)
+        self.assertEqual(metrics, {'bytes': 0, 'done': 2, 'total': 2, 'cached': 1, 'runtimeKind': 'standard'})
         self.assertEqual((worker.COMFY / 'models/rife/flownet.pkl').read_bytes(), b'weights')
         self.assertEqual([c.args[0] for c in worker.start_stage.call_args_list], ['packages', 'cuda', 'models'])
+
+    def model(self):
+        self.enter_patch(patch.object(worker, 'PROBE', 2))
+        self.enter_patch(patch.object(worker, 'MIN_PARALLEL', 5))
+        self.enter_patch(patch.object(worker, '_stats', {'bytes': 0}))
+        self.dest = self.dest.parent / 'diffusion_models' / 'test.safetensors'
+        self.data = b'abcdefghijklmnopqrstuvwxyz'
+        self.digest = hashlib.sha256(self.data).hexdigest()
+
+    def response(self, url, headers, **kwargs):
+        self.assertNotIn('Authorization', headers)
+        self.assertEqual(self.url, url)
+        if 'Range' not in headers:
+            return Reply(200, [self.data])
+        left, right = headers['Range'][6:].split('-')
+        a, b = int(left), int(right) if right else len(self.data)-1
+        return Reply(206, [self.data[a:b+1]], f'bytes {a}-{b}/{len(self.data)}')
+
+    def test_ranges_overlap_and_reassemble_in_file_order(self):
+        self.model()
+        ready = threading.Barrier(3, timeout=5)
+
+        def fetch(url, **kwargs):
+            if not kwargs['headers']['Range'].startswith('bytes=0-'):
+                ready.wait()
+            return self.response(url, **kwargs)
+
+        http.get.side_effect = fetch
+        worker.download(self.url, self.dest, self.digest, track=True)
+        self.assertEqual(self.dest.read_bytes(), self.data)
+        self.assertEqual(worker.stats(), {'bytes': len(self.data), 'parallel': 1})
+        self.assertEqual(http.get.call_count, 4)
+
+    def test_resume_a_broken_range_only(self):
+        self.model()
+        calls = []
+
+        def fetch(url, headers, **kwargs):
+            calls.append(headers['Range'])
+            if headers['Range'] == 'bytes=10-17':
+                return Reply(206, [self.data[10:13], ConnectionError()], 'bytes 10-17/26')
+            return self.response(url, headers, **kwargs)
+
+        http.get.side_effect = fetch
+        worker.download(self.url, self.dest, self.digest, track=True)
+        self.assertIn('bytes=13-17', calls)
+        self.assertEqual(worker.stats(), {'bytes': len(self.data), 'parallel': 1})
+        self.assertEqual(self.dest.read_bytes(), self.data)
+
+    def test_bad_ranges_or_corrupt_content_resume_safely(self):
+        self.model()
+        for mode in ['ignore', 'invalid', 'wrong', 'oversize']:
+            self.dest.unlink(missing_ok=True)
+
+            def fetch(url, headers, **kwargs):
+                part = headers.get('Range', '')
+                if part == 'bytes=0-1' and mode == 'ignore':
+                    return Reply(200, [self.data])
+                if part == 'bytes=2-9':
+                    if mode == 'invalid':
+                        return Reply(206, [self.data[2:10]], 'bytes 3-10/26')
+                    return Reply(206, [b'x'*(8 if mode == 'wrong' else 12)], 'bytes 2-9/26')
+                return self.response(url, headers, **kwargs)
+
+            http.get.side_effect = fetch
+            worker.download(self.url, self.dest, self.digest, track=True)
+            self.assertEqual(self.dest.read_bytes(), self.data)
+            self.assertNotIn('parallel', worker.stats())
+
+    def test_private_files_skip_ranges_and_never_enter_weight_cache(self):
+        self.model()
+        http.get.side_effect = [Reply(200, [self.data])]
+        worker.download(self.url, self.dest, self.digest, private=True)
+        http.get.assert_called_once()
+        self.assertNotIn('Range', http.get.call_args.kwargs['headers'])
+        self.assertEqual(worker.stats(), {'bytes': 0})
+
+    def test_prepared_wheel_chain_rejects_mismatch_and_falls_back(self):
+        self.enter_patch(patch.object(worker, 'WORK', self.dest.parent))
+        self.enter_patch(patch.object(worker.importlib.metadata, 'version', return_value='2.9.1'))
+        self.enter_patch(patch.object(worker, 'run'))
+        url = 'https://files.pythonhosted.org/packages/ff/af/aaaaa/test-1.0-py3-none-any.whl'
+        lock = {'python': list(sys.version_info[:2]), 'repos': {k:list(v) for k,v in worker.REPOS.items()},
+                'base': dict.fromkeys(['torch', 'torchvision', 'torchaudio'], '2.9.1'), 'wheels': [[url,self.digest]]}
+        self.assertIsNone(worker.prepared_wheels(dict(lock, python=[3, 4])))
+        self.assertIsNone(worker.prepared_wheels(dict(lock, repos={})))
+        self.assertIsNone(worker.prepared_wheels(dict(lock, wheels=[['https://untrusted/test.whl', self.digest]])))
+        http.get.assert_not_called()
+        http.get.side_effect = [Reply(200, [b'bad']), Reply(200, [b'abcdef'])]
+        self.assertIsNone(worker.prepared_wheels(lock))
+        paths = worker.prepared_wheels(lock)
+        self.assertEqual(paths[0].read_bytes(), b'abcdef')
+        self.assertFalse(http.get.call_args.kwargs['allow_redirects'])
+        self.assertEqual(worker.install_packages(lock, paths), 'prepared')
+        self.assertIn('--no-index', worker.run.call_args_list[0].args[0])
+        worker.run.side_effect = [worker.subprocess.CalledProcessError(1, 'pip'), None, None]
+        self.assertEqual(worker.install_packages(lock, paths), 'fallback')
+        self.assertIn('websocket-client', worker.run.call_args.args[0])
 
     def test_cross_revision_cache_requires_exact_checksum(self):
         blob = worker.cached_weight(self.url).parents[2] / 'blobs' / self.digest
