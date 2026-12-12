@@ -144,12 +144,14 @@ export function estimateOffer(offer, spec, history=[]) {
   const timedOut=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j) &&
     (j.leaseExpired || j.error==='Batas waktu sewa tercapai.') && j.started && j.deadline>j.started);
   const missedMinutes=timedOut.reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/60000)),0);
+  const interrupted=history.some(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 &&
+    comparable(j) && /^Proses ComfyUI berhenti\b/.test(j.error || ''));
   const samples=prior.filter(j=>comparable(j) && j.phaseMs?.render>0 && j.phaseMs?.rife>0)
     .map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
     .filter(v=>Number.isFinite(v) && v>0);
   // Observed dual-card wall time already includes any overlap.
   const renderMinutes=samples.length?median(samples):h3+rife-overlap;
-  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,missedMinutes,
+  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,missedMinutes,interrupted,
     ...(samples.length?{}:{h3,rife,overlap})};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
   return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};

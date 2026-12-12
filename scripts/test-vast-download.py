@@ -65,6 +65,64 @@ class DispatchTest(unittest.TestCase):
             self.assertRaises(RuntimeError, worker.render_env, manifest)
 
 
+class RenderProcessTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name)
+        for patcher in (patch.object(worker, 'WORK', self.work), patch.object(worker, 'memory_dirs', return_value=[self.work])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_tight_container_or_offer_avoids_pinning_without_changing_vram_reservation(self):
+        small = {'memoryProfile': True, 'compact16': True, 'hostRamGiB': 30.2}
+        large = dict(small, hostRamGiB=128)
+        with patch.object(os, 'sysconf', side_effect=lambda k: 2**25 if k == 'SC_PHYS_PAGES' else 4096):
+            self.assertEqual(worker.memory_flags({}), [])
+            flags = ['--cache-none', '--reserve-vram', '2']
+            limited = flags + ['--disable-pinned-memory']
+            self.assertEqual(worker.memory_flags(small), limited)
+            self.assertEqual(worker.memory_flags(large), flags)
+            (self.work / 'memory.max').write_text(str(32 * 1024**3))
+            self.assertEqual(worker.memory_flags(large), limited)
+            (self.work / 'memory.max').write_text('max')
+            self.assertEqual(worker.memory_flags(large), flags)
+            (self.work / 'memory.limit_in_bytes').write_text(str(32 * 1024**3))
+            self.assertEqual(worker.memory_flags(large), limited)
+
+    def test_oom_attribution_requires_new_evidence_and_relevant_exit(self):
+        counter = self.work / 'memory.events'
+        counter.write_text('oom 6\noom_kill 5\n')
+        old = worker.oom_snapshot()
+        self.assertIn('belum diketahui', str(worker.process_error(-9, old)))
+        counter.write_text('oom 7\noom_kill 6\n')
+        self.assertIn('RAM habis', str(worker.process_error(-9, old)))
+        self.assertIn('RAM habis', str(worker.process_error(137, old)))
+        self.assertIn('SIGSEGV', str(worker.process_error(-11, old)))
+        self.assertIn('belum diketahui', str(worker.process_error(137, None)))
+        self.assertNotIn('RAM habis', str(worker.process_error(1, old)))
+        (self.work / 'comfy.log').write_text("SECRET DefaultCPUAllocator: can't allocate memory")
+        self.assertIn('alokasi RAM gagal', str(worker.process_error(1, old)))
+
+    def test_exited_process_in_sampler_preserves_node_but_never_exposes_log(self):
+        with patch.dict(os.environ, {'VANTA_JOB_TOKEN': 'SECRET', 'VANTA_JOB_URL': 'PRIVATE'}):
+            env = worker.render_env({})
+            self.assertNotIn('VANTA_JOB_TOKEN', env)
+            self.assertNotIn('VANTA_JOB_URL', env)
+        with (self.work / 'comfy.log').open('wb') as log:
+            proc = worker.subprocess.Popen([sys.executable, '-c', 'print("SECRET CUDA out of memory"); raise SystemExit(7)'],
+                                           env=env, stdout=log)
+        self.assertEqual(proc.wait(timeout=10), 7)
+        self.assertNotIn('SECRET', str(worker.process_error(7, None, 'SECRET')))
+        with patch.dict(sys.modules, {'websocket': Mock()}), patch.object(worker, 'local', return_value={}), \
+                patch.object(worker, 'event'), patch.object(proc, 'poll', side_effect=[None, 7]):
+            ws = Mock()
+            ws.recv.return_value = worker.json.dumps({'type':'executing', 'data':{'node':'1011','prompt_id':'test'}})
+            with self.assertRaisesRegex(RuntimeError, 'kode 7, node 1011.*VRAM') as error:
+                worker.await_output('test', {'1011':{'class_type':'SamplerCustomAdvanced'}}, 'client', proc, ws)
+            self.assertNotIn('SECRET', str(error.exception))
+
+
 class DownloadTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()

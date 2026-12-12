@@ -205,7 +205,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j);
-    res.json({revision,gpuCount:j.offer.gpuCount ?? 1,memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
+    res.json({revision,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,
+      memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
       graph:compact?compactGraph(graph,j.spec,j.offer.compact16):graph,models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });

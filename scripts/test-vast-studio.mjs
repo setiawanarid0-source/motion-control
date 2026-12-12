@@ -27,6 +27,24 @@ test('Vast worker resumes and checks model downloads',()=>{
   execFileSync('python3',['-B','scripts/test-vast-compact.py'],{stdio:'pipe'});
 });
 
+test('a capped guide avoids a full tensor clone but partial slices still take effect',()=>{
+  const frames=206;
+  const g=nativeGraph({...h3PhotoPlan(1080,1926),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:true,seed:1});
+  const compact=()=>compactGraph(g,{frames,outputFrames:515},true);
+  const part=compact();
+  assert.equal(part[1000].inputs.frame_load_cap,124);
+  assert.deepEqual(part[1005].inputs['ref_videos.ref_video_1'],['1000',0]);
+  assert.equal(part[1006],undefined);
+  assert.equal(part[1040].inputs.frame_load_cap,87);
+  assert.equal(part[1041].inputs.batch_index,86);
+  assert.equal(part[490].inputs.output_frames,515);
+  for(const id of [1011,1051,1047,1054])assert.deepEqual(part[id],g[id]);
+  g[1006].inputs.length=123;
+  assert.deepEqual(compact()[1006],g[1006]);
+  g[1006].inputs.length=124;g[1006].inputs.batch_index=1;
+  assert.deepEqual(compact()[1006],g[1006]);
+});
+
 test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
   for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
     const g=nativeGraph({...h3PhotoPlan(1080,1920),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:audio,seed:1});
@@ -522,6 +540,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
+  assert.equal(manifest.hostRamGiB,pair.ram);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
   const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});
@@ -808,6 +827,40 @@ test('live step timing excludes setup, ignores duplicate reports and resets betw
   now+=110000;sample(2,2);assert.equal(j.progress.stepMs,110000);
   jobs.event(j,'rife','',{value:100,max:515});assert.equal(j.progress.stepMs,undefined);
   assert.equal(j.deadline,deadline);
+});
+
+test('stopped ComfyUI after six sampler steps keeps progress across release, warns on next quote and never rents again',async t=>{
+  let now=1e12,rents=0,releases=0;
+  const gpu={...offer,hour:.23,name:'RTX 5060 Ti',compact16:true,vram:15.9,ram:30.2};
+  const source={...spec,frames:206,width:1080,height:1926,duration:206/24};
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[gpu],rent:async()=>++rents,destroy:async()=>{releases++;},charges:async()=>null}};
+  let jobs=createVastJobs(opts);
+  const j=await jobs.generate(jobs.createQuote({...quote(),spec:source,offer:gpu,maxMinutes:60}));
+  const deadline=j.deadline;
+  now+=1771000;jobs.event(j,'render');
+  now+=128000;jobs.event(j,'render','',{segment:1,segments:2,reset:true});
+  for(let value=1;value<=6;value++){
+    now+=195000;
+    jobs.event(j,'render','',{segment:1,segments:2,value,max:8,private:'SECRET'});
+  }
+  const at=now;now+=167000;
+  jobs.event(j,'failed','Proses ComfyUI berhenti (kode -9, node 1011). Penyebabnya belum diketahui.');
+  assert.ok(now<deadline);assert.equal(j.state,'releasing');
+  await jobs.tick();
+  jobs=createVastJobs(opts);await jobs.tick();
+  const row=jobs.get(j.id),result=jobs.publicJob(row);
+  assert.deepEqual([rents,releases,result.state,result.deadline,result.output],[1,1,'failed',deadline,null]);
+  assert.equal(result.progress,null);
+  assert.deepEqual(result.lastRenderProgress,{segment:1,segments:2,value:6,max:8,stepMs:195000,at});
+  for(const error of [row.error,'Proses ComfyUI berhenti.']){
+    const quote=await findGpuOptions({search:async()=>[gpu],jobHistory:()=>[{...row,error}]},source,.4,60);
+    assert.equal(quote.offer.estimate.interrupted,true);
+    assert.equal(quote.offer.estimate.samples,0);assert.equal(quote.offer.estimate.missedMinutes,0);
+  }
+  for(const change of [{offer:{...gpu,gpuCount:2}},{spec:{...source,frames:105}},{error:'Render dihentikan oleh pemilik.'}]){
+    assert.equal(estimateOffer(gpu,source,[{...row,...change}]).estimate.interrupted,false);
+  }
 });
 
 test('heartbeat protects slow setup, clears a disconnect and never rewrites render progress or extends billing',async t=>{

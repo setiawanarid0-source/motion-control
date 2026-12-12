@@ -57,6 +57,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         j.phaseMs[j.state]=(j.phaseMs[j.state] || 0)+Math.max(0,now-j.phaseStarted);
       }
       j.stateChangedAt=now;
+      if (patch.state==='releasing' && j.state==='render' && patch.error && j.progress?.segment) {
+        const {segment,segments,value,max,stepMs,at}=j.progress;
+        j.lastRenderProgress={segment,segments,value,max,stepMs,at};
+      }
       j.progress=null;
       j.phaseStarted=timedPhases.has(patch.state)?now:null;
     }
@@ -360,7 +364,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     return {id:j.id,state:j.state,startup,alert:alertFor(j),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,availability:j.availability,
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
-      started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,
+      started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
   }

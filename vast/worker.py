@@ -284,7 +284,99 @@ def local(path):
     return response.json()
 
 
-def await_output(prompt_id, graph, client, proc, ws):
+def memory_dirs():
+    # Private cgroup namespaces expose the container directly at the mount.
+    root = Path('/sys/fs/cgroup')
+    try:
+        for line in Path('/proc/self/cgroup').read_text().splitlines():
+            _, controllers, name = line.split(':', 2)
+            if '..' in Path(name).parts:
+                continue
+            if not controllers:
+                yield root / name.lstrip('/')
+            elif 'memory' in controllers.split(','):
+                yield root / 'memory' / name.lstrip('/')
+    except (OSError, ValueError):
+        pass
+    yield root
+    yield root / 'memory'
+
+
+def memory_flags(manifest):
+    if not manifest.get('memoryProfile'):
+        return []
+    compact = manifest.get('compact16')
+    flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
+    # A container can see all host RAM in /proc even with a much lower limit.
+    limits = []
+    ram = manifest.get('hostRamGiB')
+    if isinstance(ram, (int, float)) and ram > 0:
+        limits.append(ram * 1024**3)
+    try:
+        physical = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+        if physical > 0:
+            limits.append(physical)
+    except (OSError, ValueError):
+        pass
+    for directory in memory_dirs():
+        for name in ('memory.max', 'memory.limit_in_bytes'):
+            try:
+                limit = int((directory / name).read_text())
+                if 0 < limit < 2**60:
+                    limits.append(limit)
+            except (OSError, ValueError):
+                continue
+    # Leave memory reclaimable on small hosts without changing sampler quality.
+    if limits and min(limits) <= 40 * 1024**3:
+        flags.append('--disable-pinned-memory')
+    return flags
+
+
+def oom_snapshot():
+    # Compare the same counter before and after this specific ComfyUI process.
+    for directory in memory_dirs():
+        for name in ('memory.events', 'memory.oom_control'):
+            path = directory / name
+            try:
+                for line in path.read_text().splitlines():
+                    key, value = line.split()
+                    if key == 'oom_kill':
+                        return path, int(value)
+            except (OSError, ValueError):
+                continue
+    return None
+
+
+def process_error(code, before, node=None):
+    after = oom_snapshot()
+    killed = before and after and before[0] == after[0] and after[1] > before[1]
+    # Only send classifications, never the log, node inputs or credentials.
+    tail = b''
+    try:
+        with (WORK / 'comfy.log').open('rb') as log:
+            log.seek(max(0, log.seek(0, 2) - 65536))
+            tail = log.read().lower()
+    except OSError:
+        pass
+    info = 'kode ' + str(code)
+    if node and re.fullmatch(r'[0-9]{1,8}', str(node)):
+        info += ', node ' + str(node)
+    if code in (-9, 137) and killed:
+        reason = 'Sistem mencatat penghentian proses karena RAM habis selama tugas ini.'
+    elif b'cuda out of memory' in tail or b'cuda error: out of memory' in tail:
+        reason = 'Log melaporkan memori GPU (VRAM) tidak cukup.'
+    elif b'defaultcpuallocator: can\'t allocate memory' in tail or b'cannot allocate memory' in tail:
+        reason = 'Log melaporkan alokasi RAM gagal.'
+    elif code in (-9, 137):
+        reason = 'Proses dihentikan paksa. Penyebabnya belum diketahui.'
+    elif code in (-11, 139):
+        reason = 'Terjadi kesalahan akses memori (SIGSEGV).'
+    else:
+        reason = 'Penyebabnya belum diketahui.'
+    return RuntimeError('Proses ComfyUI berhenti (' + info + '). ' + reason)
+
+
+def await_output(prompt_id, graph, client, proc, ws, before=None):
     import websocket
     last_phase = None
     last_progress = 0.0
@@ -345,11 +437,13 @@ def await_output(prompt_id, graph, client, proc, ws):
             if path.is_relative_to(root) and path.suffix == '.mp4' and path.is_file():
                 return path
         raise RuntimeError('MP4 final node 490 tidak ditemukan.')
-    raise RuntimeError('Proses ComfyUI berhenti.')
+    raise process_error(proc.returncode, before, active_node)
 
 
 def render_env(manifest):
     env = os.environ.copy()
+    env.pop('VANTA_JOB_TOKEN', None)
+    env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RIFE_GPU', None)
     env.pop('VANTA_RIFE_CONFIG', None)
     if manifest.get('gpuCount', 1) == 2:
@@ -369,16 +463,14 @@ def render_env(manifest):
 def render(manifest):
     start_stage('comfy')
     graph = manifest['graph']
-    log = (WORK / 'comfy.log').open('ab')
-    memory_flags = []
-    if manifest.get('memoryProfile'):
-        memory_flags = ['--cache-none', '--reserve-vram', '2' if manifest.get('compact16') else '1']
-    proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags, '--listen', '127.0.0.1', '--port', '8188',
-                             '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=render_env(manifest))
+    before = oom_snapshot()
+    with (WORK / 'comfy.log').open('wb') as log:
+        proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags(manifest), '--listen', '127.0.0.1', '--port', '8188',
+                                 '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=render_env(manifest))
     try:
         for _ in range(180):
             if proc.poll() is not None:
-                raise RuntimeError('ComfyUI berhenti saat memuat model atau dependensi.')
+                raise process_error(proc.returncode, before)
             try:
                 catalog = local('/object_info')
                 break
@@ -404,14 +496,14 @@ def render(manifest):
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
                                str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
-        return await_output(resp.json()['prompt_id'], graph, client, proc, ws)
+        return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before)
     finally:
         proc.terminate()
         try:
             proc.wait(timeout=15)
         except subprocess.TimeoutExpired:
             proc.kill()
-        log.close()
+            proc.wait()
 
 
 def read_receipt(response, sha, size):
