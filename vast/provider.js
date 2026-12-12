@@ -42,10 +42,10 @@ function shortlist(rows, recent, spec, history) {
 }
 
 // Estimate only shortlisted GPUs. A forecast never determines eligibility or changes the lease.
-export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[]) {
-  const search = async cap => (await provider.search(spec,cap))
-    .filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
-  const selected=await search(maxHour);
+export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows) {
+  const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
+  const search = async cap => eligible(await provider.search(spec,cap),cap);
+  const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.());
 
   const [wider,comparison]=await Promise.allSettled([
@@ -183,13 +183,17 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return {checked,paid,missing};
   }
-  async function search(spec, maxHour, id, gpuCount) {
+  async function search(spec, maxHour, target) {
     maxHour ??= DEFAULT_MAX_HOUR;
-    const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0},...(id?{id:{eq:id}}:{})};
-    if(id && gpuCount)body.num_gpus={eq:gpuCount};
+    const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
+    // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
+    if(target){
+      body.machine_id={eq:target.machineId};
+      body.num_gpus={eq:target.gpuCount ?? 1};
+    }
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     const queries=[body];
-    if(!id)for(const count of [1,2]){
+    if(!target)for(const count of [1,2]){
       queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
     }
     const batches = await Promise.allSettled(queries.map(listings));
@@ -199,7 +203,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
         const offer = offerInfo(row,spec);
-        if (fitsLimits(offer,maxHour) && (!id || offer.id===id))
+        if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
       }
     }

@@ -77,7 +77,9 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
   assert.deepEqual(calls.map(c=>c.body.num_gpus),[{in:[1,2]},{eq:1},{eq:2}]);
   assert.equal(await api.rent(offer,'vanta-e3-test','https://example.org/api/vast-worker/id','job-token'),123);
   assert.match(calls[3].url,/asks\/42$/);assert.ok(!JSON.stringify(calls[3].body).includes('owner-key'));
-  await api.search(spec,.65,42,2);
+  await api.search(spec,.65,{...offer,gpuCount:2});
+  assert.equal('id' in calls[4].body,false);
+  assert.deepEqual(calls[4].body.machine_id,{eq:listing.machine_id});
   assert.deepEqual(calls[4].body.num_gpus,{eq:2});
   assert.deepEqual(calls[4].body.dph_total,{lte:.65});
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
@@ -107,6 +109,51 @@ test('hourly limit covers all GPUs plus disk, with lower and higher user limits 
   assert.equal((await page(.55)).offer.id,17);
   const history=[{offer:a.offer,spec,verified:true,state:'done',phaseMs:{render:240000,rife:60000}}];
   assert.equal(estimateOffer(dual,spec,history).estimate.samples,0);
+});
+
+test('Generate checks the quoted host, resolves rotating ask IDs and books at most once',async t=>{
+  for(const count of [1,2])for(const mode of ['same','rotated','market']){
+    const requests=[],leases=[];
+    const original={...listing,num_gpus:count,dph_total:.38};
+    const latest={...original,id:mode==='same'?original.id:89,dph_total:.37};
+    const provider=createVastProvider(()=>'fixture',async(url,init)=>{
+      if(init.method==='PUT'){
+        leases.push(url.split('/').at(-1));
+        return Response.json({new_contract:770});
+      }
+      const body=JSON.parse(init.body);
+      requests.push(body);
+      assert.ok(!body.id);
+      if(body.machine_id){
+        assert.deepEqual(body.machine_id,{eq:original.machine_id});
+        assert.deepEqual(body.num_gpus,{eq:count});
+        if(mode==='market')return Response.json({offers:[]});
+      }
+      return Response.json({offers:[{...latest,id:1,machine_id:1234,dph_total:.10},latest]});
+    });
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',provider});
+    const j=jobs.createQuote({...quote(),maxHour:.4,offer:estimateOffer(offerInfo(original,spec),spec)});
+    await jobs.generate(j,1,false,original.id);
+    await jobs.generate(j,1,false,original.id);
+    assert.equal(j.state,'boot');assert.equal(j.instance,770);
+    assert.equal(j.offer.machineId,original.machine_id);
+    assert.deepEqual(leases,[String(latest.id)]);
+    assert.equal(requests.length,mode==='market'?4:1);
+  }
+});
+
+test('a changed selection needs approval even when a different GPU is cheaper or market results are stale',async t=>{
+  let rentals=0;
+  for(const change of [{machineId:12},{gpuCount:2},{name:'Other'},{hour:.56},{disk:90},{vram:16},{ingress:.01},{egress:.02}]){
+    const other={...offer,id:22,hour:.25,...change};
+    const provider={search:async(_s,_h,target)=>target?[other]:change.machineId?[other]:[offer],
+      rent:async()=>++rentals};
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',provider});
+    const j=jobs.createQuote(quote());
+    await jobs.generate(j);
+    assert.equal(j.started,undefined);assert.equal(j.quoteVersion,2);
+  }
+  assert.equal(rentals,0);
 });
 
 test('only a stored choice may rent, once, after rechecking price, identity and card count',async t=>{
@@ -168,7 +215,7 @@ test('search, recheck and rental only accept explicit free network traffic both 
     requests.push(body);
     return Response.json({offers:[{...listing,dph_total:.25,inet_up_cost:.001}]});
   });
-  assert.deepEqual(await api.search(spec,1,listing.id),[]);
+  assert.deepEqual(await api.search(spec,1,offer),[]);
   const miss=await findGpuOptions(api,spec,.3,60);
   assert.deepEqual(miss.alternatives,[]);
   assert.deepEqual(miss.availability.transfer,{checked:1,paid:1,missing:0});
@@ -193,7 +240,7 @@ test('low or unreported RAM and a long forecast do not block selection, recheck 
     const body=JSON.parse(init.body);
     queries.push(body);
     return Response.json({offers:[
-      {...listing,id:11,dlperf:100,cpu_ram:body.id?undefined:8192,gpu_ram:24564,inet_down:speed,dph_total:.39},
+      {...listing,id:11,dlperf:100,cpu_ram:body.machine_id?undefined:8192,gpu_ram:24564,inet_down:speed,dph_total:.39},
       {...listing,id:12,dlperf:80,cpu_ram:undefined,gpu_ram:16376,inet_down:3000,dph_total:.35}
     ]});
   },()=>{historyReads++;return [];});
@@ -300,7 +347,7 @@ test('unavailable or expired offers retain media and require a new price approva
   for (const lostAtRent of [true,false]) {
     const other={...offer,id:77,machineId:88}, rentals=[];
     let available=lostAtRent?[offer,other]:[];
-    const provider={search:async(_spec,_hour,id)=>available.filter(o=>!id || o.id===id),
+    const provider={search:async(_spec,_hour,target)=>available.filter(o=>!target || o.machineId===target.machineId),
       rent:async o=>{rentals.push(o.id);if(o.id===42)throw Object.assign(Error('unavailable'),{providerStatus:410});return 555;}};
     const config={dir:root(t),provider,origin:'https://example.org'};
     let jobs=createVastJobs(config), j=jobs.createQuote({...quote(),photo:{key:'kept'},graph:{saved:true}});

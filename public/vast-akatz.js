@@ -19,7 +19,7 @@
   const savedMinutes=Number(sessionStorage.getItem(minuteKey));
   if(Number.isInteger(savedMinutes) && savedMinutes>=1 && savedMinutes<=60)el('Minutes').value=String(savedMinutes);
   const rate=value=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4}).format(value);
-  let noMatch=false;
+  let noMatch=false,checkingGpu=false;
   const hourKey='vanta.vast.maxHour';
   function hourlyInput(value) {
     const normalized=value.trim().replace(',','.');
@@ -61,6 +61,13 @@
   function message(name,text,error=false) {
     const node=el(name);node.textContent=text;node.toggleAttribute('data-error',error);
   }
+  function generateStatus(text='',tone='normal',history=false) {
+    const box=el('GenerateResult');
+    box.hidden=!text;box.dataset.tone=tone;
+    el('GenerateStatus').textContent=text;
+    el('HistoryLink').hidden=!history;
+    if(text && selected)box.scrollIntoView({block:'nearest',behavior:'instant'});
+  }
   function controls() {
     const {photo,video}=sources();
     if(savedSource && savedSource.expires<=Date.now())rememberSource(null);
@@ -68,7 +75,8 @@
     el('Search').disabled=!selected || !ready || busy || (!savedSource && (!photo || !video));
     const refreshOffer=quote && (quote.state==='expired' || quote.expires<=Date.now() || !withinBudget(quote));
     el('Generate').dataset.action=refreshOffer?'refresh':'rent';
-    el('Generate').querySelector('span').textContent=refreshOffer?'Cari pengganti':'Generate · sewa GPU';
+    el('Generate').setAttribute('aria-busy',String(checkingGpu));
+    el('Generate').querySelector('span').textContent=checkingGpu?'Memeriksa GPU…':refreshOffer?'Cari pengganti':'Generate · sewa GPU';
     el('Search').textContent=busy?'Sedang diproses…':noMatch?'Cari lagi dengan batas yang sama':quote?'Cari GPU lain':'Cari & pilih GPU';
     el('Choices').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote;
@@ -111,6 +119,7 @@
     }
   }
   function showQuote(job,notice,choiceOnly=false) {
+    if(choiceOnly)generateStatus();
     if(job && !hasFreeTransfer(job)){
       job=null;
       notice='Cari GPU lagi untuk mendapatkan tarif dengan transfer gratis. Referensi Anda masih tersimpan.';
@@ -193,6 +202,7 @@
     controls();
   }
   function clearQuote(resetRecent=true) {
+    generateStatus();
     if(resetRecent)recent=[];
     noMatch=false;el('Options').hidden=true;el('Options').replaceChildren();
     inputVersion++;
@@ -284,28 +294,43 @@
     }
     finally{busy=false;controls();}
   };
+  function receivedJob(job) {
+    if(quote?.id===job.id)showQuote(null);
+    acceptJob(job);
+    if(job.error)generateStatus(job.error,'error',true);
+    else if(job.instance)generateStatus('Sewa dikonfirmasi. '+gpuName(job.offer)+' · #'+job.instance+'. Pantau progres di Motion History.','normal',true);
+    else generateStatus('Vanta sedang memeriksa konfirmasi sewa. Tidak perlu menekan Generate lagi.','review',true);
+  }
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy)return;
     const refreshOnly=el('Generate').dataset.action==='refresh';
-    const id=quote.id,version=inputVersion;busy=true;controls();message('Feedback','Memeriksa kembali GPU dan tarif…');
+    const id=quote.id,version=inputVersion;
+    busy=checkingGpu=true;controls();message('Feedback','');
+    generateStatus(refreshOnly?'Mencari penawaran terbaru…':'Memeriksa '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1,refreshOnly,offerId:quote.offer.id});
+      if(job.id!==id || !job.state || !job.offer)throw Error('Respons server tidak lengkap.');
       if(!job.started){
         if(version===inputVersion && selected){
           if(job.state==='expired' && Array.isArray(job.alternatives))showNoMatch(job);
-          else showQuote(job,job.notice || 'Periksa penawaran terbaru.');
+          else showQuote(job);
+          generateStatus('GPU belum disewa. '+(job.notice || 'Periksa penawaran terbaru.'),'review');
         }
         return;
       }
-      if(quote?.id===id)showQuote(null);
-      if(job.started)acceptJob(job);
-      message('Feedback',job.error || 'Tugas tersedia di Motion History.',Boolean(job.error));
-      await refresh();
+      receivedJob(job);
     }catch(error){
+      // If the response was lost, read the original job once. Never resend a rental request.
+      const snapshot=await api('jobs').catch(()=>null);
+      const existing=snapshot?.jobs?.find(j=>j.id===id);
+      if(existing?.started){receivedJob(existing);return;}
+      if(version!==inputVersion || !selected)return;
       if(error.status===410 && quote?.id===id)showQuote(null);
-      message('Feedback',error.message,true);
-      await refresh().catch(()=>{});
-    }finally{busy=false;controls();}
+      if(existing && existing.quoteVersion!==quote?.quoteVersion && error.status!==410)showQuote(existing);
+      if(!error.status || error.status>=500)
+        generateStatus('Status sewa belum terkonfirmasi. Periksa Motion History sebelum mencoba lagi. '+error.message,'review',true);
+      else generateStatus(error.message,'error');
+    }finally{checkingGpu=busy=false;controls();}
   };
 
   const progressText=j=>phase[j.state]+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+

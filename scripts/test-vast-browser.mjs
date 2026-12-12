@@ -27,7 +27,9 @@ app.get('/api/vast/history/events',(_req,res)=>{
 function announceHistory(){for(const feed of historyFeeds)feed.write('data: changed\n\n');}
 app.get('/api/vast/jobs',(_req,res)=>res.json({jobs:[...jobs,...quotes.filter(q=>!jobs.some(j=>j.id===q.id))]}));
 const uploads=[];
-let miss=false;
+let miss=false,generateMode='check',generationRequests=0;
+let releaseCheck;
+const holdGenerate=new Promise(resolve=>{releaseCheck=resolve;});
 app.post('/api/vast/sources',upload,(req,res)=>{
   const receipt={id:'source-'+(uploads.length+1),expires:Date.now()+72*3600000,photoName:req.files.photo[0].originalname,videoName:req.files.video[0].originalname};
   uploads.push(receipt);res.status(201).json(receipt);
@@ -58,7 +60,10 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
 });
-app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
+app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
+  generationRequests++;
+  if(generateMode==='check')await holdGenerate;
+  if(generateMode==='error')return res.status(502).json({error:'Pemeriksaan Vast.ai gagal.'});
   const q=quotes.find(q=>q.id===req.params.id);
   assert.equal(req.body.refreshOnly,false);
   if(req.body.quoteVersion===1){
@@ -70,7 +75,10 @@ app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
   assert.equal(req.body.quoteVersion,2);assert.equal(req.body.offerId,77);
   rentals.push(req.params.id);
   const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
-  jobs.push(j);res.json(j);
+  jobs.push(j);
+  // The lease is recorded, but the proxy returns only part of its JSON response.
+  if(generateMode==='lost')return res.status(202).type('json').end('{"id":');
+  res.json(j);
 });
 const decisions=[];
 app.post('/api/vast/jobs/:id/decision',express.json(),(req,res)=>{
@@ -168,16 +176,35 @@ try{
   assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,50/);
   assert.equal(rentals.length,0);
+  await page.setViewportSize({width:800,height:440});
   await page.locator('#vastGenerate').click();
+  await page.locator('#vastGenerate[aria-busy="true"]:disabled').waitFor();
+  assert.match(await page.locator('#vastGenerate').innerText(),/Memeriksa GPU/);
+  assert.match(await page.locator('#vastGenerateStatus').innerText(),/GPU ganda/);
+  releaseCheck();
   await page.getByRole('heading',{name:/GPU pengganti/}).waitFor();
+  const feedback=page.locator('#vastGenerateResult');
+  assert.match(await feedback.innerText(),/belum disewa.*GPU sudah diambil/);
+  assert.ok(await feedback.evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight+1));
   assert.equal(rentals.length,0);assert.equal(quotes.length,2);
   assert.match(await page.locator('#vastSpecs').innerText(),/68 menit/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 60 menit/);
   assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit/);
   assert.match(await page.locator('#vastHardware').innerText(),/RAM tidak tercantum/);
   assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
+  generateMode='error';
   await page.locator('#vastGenerate').click();
-  await page.locator('#vastTask:not([hidden])').waitFor();assert.deepEqual(rentals,['offer-2']);
+  await page.getByText(/Pemeriksaan Vast.ai gagal/).waitFor();
+  assert.equal(rentals.length,0);
+  await page.locator('#vastGenerate:enabled').waitFor();
+  generateMode='lost';
+  await page.locator('#vastGenerate').click();
+  await page.locator('#vastTask:not([hidden])').waitFor();
+  await page.locator('#vastHistoryLink:visible').waitFor();
+  assert.match(await feedback.innerText(),/Sewa dikonfirmasi.*#123/);
+  assert.equal(generationRequests,3);
+  await page.setViewportSize({width:1280,height:900});
+  assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();
   assert.match(await page.locator('#vastJob dl').innerText(),/Instance\s+#123/);
   const deadline=Date.now()+240000;

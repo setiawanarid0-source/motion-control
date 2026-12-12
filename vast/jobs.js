@@ -15,6 +15,21 @@ const EXTENSION = 10 * 60000;
 const roundUp = dollars => Math.ceil(dollars * 10000) / 10000;
 const digest = value => createHash('sha256').update(value).digest('hex');
 
+// A host can publish a fresh ask ID. Only renew approval for the same machine,
+// GPU configuration, disk and price ceiling. A different host always needs a new click.
+function matchSelection(rows, selected, maxHour) {
+  const host=rows.filter(o=>o.machineId && String(o.machineId)===String(selected.machineId));
+  const same=host.filter(o=>o.name===selected.name && (o.gpuCount ?? 1)===(selected.gpuCount ?? 1) &&
+    o.vram===selected.vram && o.disk===selected.disk && o.cpuArch===selected.cpuArch);
+  const safe=same.filter(o=>fitsLimits(o,maxHour) && o.hour<=selected.hour && Number.isSafeInteger(o.id) && o.id>0);
+  const offer=safe.find(o=>o.id===selected.id) || safe.sort((a,b)=>a.hour-b.hour)[0];
+  if(offer)return {offer};
+  if(!host.length)return {reason:'Mesin yang dipilih tidak ditemukan pada tarif ini.'};
+  if(!same.length)return {reason:'Spesifikasi mesin berubah.'};
+  if(same.some(o=>o.hour>selected.hour))return {reason:'Tarif mesin berubah dan melebihi harga yang Anda pilih.'};
+  return {reason:'Tarif atau biaya transfer mesin belum bisa dikonfirmasi.'};
+}
+
 export function createVastJobs({dir, provider, origin, resultExists=async()=>false, onChange=()=>{}, clock=Date.now}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   const jobs = new Map(), busy = new Map(), polling = new Set();
@@ -77,15 +92,15 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.releasedAt || clock() > j.deadline + 60000 || terminal.has(j.state)) return false;
     return timingSafeEqual(Buffer.from(j.tokenHash,'hex'),Buffer.from(digest(token),'hex'));
   }
-  async function replaceOffer(j, reason, excludedId) {
+  async function replaceOffer(j, reason, excludedId, checkedRows) {
     const version=(j.quoteVersion || 1)+1;
     // Invalidate old approvals before a network call, including across a restart.
     save(j,{state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
-    const {offer,choices,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId);
+    const {offer,choices,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId,[],checkedRows);
     source(j.id);
     if (!offer) return save(j,{alternatives,availability,notice:reason+' Belum ada GPU pengganti dalam batas yang dipilih.'});
     return save(j,{state:'quoted',offer,choices,expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
-      notice:reason+' Penawaran baru tersedia. Periksa biaya dan waktu, lalu tekan Generate untuk menyetujui.'});
+      notice:reason+' Tinjau penawaran baru sebelum menekan Generate.'});
   }
   async function generate(j, version=1, refreshOnly=false, offerId) {
     if (!j) throw bad('Penawaran tidak ditemukan.',404);
@@ -110,11 +125,23 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,j.maxHour))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
-    const current=(await provider.search(j.spec,j.maxHour,selected.id,selected.gpuCount ?? 1)).find(o=>o.id===selected.id);
-    if (!fitsLimits(current,j.maxHour) || current.machineId!==selected.machineId || current.name!==selected.name ||
-        (current.gpuCount ?? 1)!==(selected.gpuCount ?? 1) || current.disk!==selected.disk ||
-        current.hour>selected.hour || j.expires<=clock())
-      return await replaceOffer(j,'Penawaran sebelumnya berubah atau sudah diambil.');
+    const targeted=await provider.search(j.spec,j.maxHour,selected);
+    let match=matchSelection(targeted,selected,j.maxHour);
+    if(!match.offer && targeted.some(o=>String(o.machineId)===String(selected.machineId)))
+      return await replaceOffer(j,match.reason);
+    if(!match.offer){
+      // A targeted query can miss inventory visible in the normal search. Check the
+      // same selection once there before showing alternatives, without a second lease.
+      const inventory=await provider.search(j.spec,j.maxHour);
+      const retry=matchSelection(inventory,selected,j.maxHour);
+      if(!retry.offer){
+        const reason=inventory.some(o=>String(o.machineId)===String(selected.machineId))?retry.reason:match.reason;
+        return await replaceOffer(j,reason,undefined,inventory);
+      }
+      match=retry;
+    }
+    if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat diperiksa.');
+    const current=match.offer;
     const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
     source(j.id);
     const token=randomBytes(32).toString('base64url');
