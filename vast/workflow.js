@@ -84,6 +84,13 @@ export function compactGraph(staged, spec, smallGpu=false) {
       graph[id]={class_type:'VHS_LoadVideo',inputs:{...first.inputs,skip_first_frames:node.inputs.batch_index,frame_load_cap:node.inputs.length}};
   }
   first.inputs.frame_load_cap ||= Math.min(spec.frames,124);
+  // ComfyUI's ImageFromBatch clones its slice. If the first guide has already
+  // been capped to that exact range, pass the loader's tensor through once.
+  const guide=graph['1006'],ref=graph['1005']?.inputs?.['ref_videos.ref_video_1'];
+  if(guide?.class_type==='ImageFromBatch' && guide.inputs.batch_index===0 &&
+      guide.inputs.length===first.inputs.frame_load_cap && guide.inputs.image[0]==='1000' &&
+      guide.inputs.image[1]===0 && ref?.[0]==='1006' && ref[1]===0)
+    graph['1005'].inputs['ref_videos.ref_video_1']=['1000',0];
   let previous=null;
   for(const [index,crop] of segments.entries()){
     const id='vast_part_'+index;

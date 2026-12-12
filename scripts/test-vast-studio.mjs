@@ -27,6 +27,24 @@ test('Vast worker resumes and checks model downloads',()=>{
   execFileSync('python3',['-B','scripts/test-vast-compact.py'],{stdio:'pipe'});
 });
 
+test('a capped guide avoids a full tensor clone but partial slices still take effect',()=>{
+  const frames=206;
+  const g=nativeGraph({...h3PhotoPlan(1080,1926),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:true,seed:1});
+  const compact=()=>compactGraph(g,{frames,outputFrames:515},true);
+  const part=compact();
+  assert.equal(part[1000].inputs.frame_load_cap,124);
+  assert.deepEqual(part[1005].inputs['ref_videos.ref_video_1'],['1000',0]);
+  assert.equal(part[1006],undefined);
+  assert.equal(part[1040].inputs.frame_load_cap,87);
+  assert.equal(part[1041].inputs.batch_index,86);
+  assert.equal(part[490].inputs.output_frames,515);
+  for(const id of [1011,1051,1047,1054])assert.deepEqual(part[id],g[id]);
+  g[1006].inputs.length=123;
+  assert.deepEqual(compact()[1006],g[1006]);
+  g[1006].inputs.length=124;g[1006].inputs.batch_index=1;
+  assert.deepEqual(compact()[1006],g[1006]);
+});
+
 test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
   for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
     const g=nativeGraph({...h3PhotoPlan(1080,1920),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:audio,seed:1});
@@ -85,6 +103,10 @@ test('Vast adapter uses filtered on-demand searches and sends only a job capabil
   assert.deepEqual(calls[4].body.num_gpus,{eq:2});
   assert.deepEqual(calls[4].body.dph_total,{lte:.65});
   assert.equal(await api.charges(123,Date.now()),1.2);await api.destroy(123);assert.match(calls.at(-1).url,/instances\/123$/);
+  await api.start(123);
+  assert.equal(calls.at(-1).method,'PUT');assert.match(calls.at(-1).url,/v0\/instances\/123$/);
+  assert.deepEqual(calls.at(-1).body,{state:'running'});
+  await assert.rejects(api.start('123'),/valid/);
 });
 
 test('hourly limit covers all GPUs plus disk, with lower and higher user limits and new hosts on repeat',async()=>{
@@ -518,6 +540,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
+  assert.equal(manifest.hostRamGiB,pair.ram);
   assert.equal((await call('/w/'+randomUUID()+'/manifest',{headers:auth})).status,403);
   const b=Buffer.from(await (await call(remote+'/photo',{headers:auth})).arrayBuffer());assert.equal(hash(b),manifest.photo.sha256);
   const send=bytes=>call(remote+'/result',{method:'PUT',headers:{...auth,'x-content-sha256':hash(bytes),'content-type':'video/mp4'},body:bytes});
@@ -695,6 +718,80 @@ test('a lost rental response blocks a second quote while Vanta reconciles the fi
   assert.equal((await jobs.generate(make())).id,original.id);assert.equal(calls,1);
 });
 
+test('a loaded but inactive instance can start only once on owner request, without another rental or extension',async t=>{
+  let now=1e12,rents=0;const starts=[];
+  let row={id:55,actual_status:'loading',machine_id:64,dph_total:.017,status_msg:'Successfully loaded pytorch/image PRIVATE'};
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[offer],rent:async()=>{rents++;return 55;},listLabel:async label=>[{label,...row}],
+    start:async id=>{starts.push(id);}}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+  const deadline=j.deadline;
+  await jobs.tick();assert.equal(j.startup,'loading');
+  now+=390000;row.actual_status='loaded';await jobs.tick();
+  assert.equal(j.startup,'inactive');assert.equal(jobs.publicJob(j).alert,null);
+  now+=20001;await jobs.tick();
+  assert.equal(jobs.publicJob(j).alert.kind,'inactive');assert.equal(starts.length,0);
+  assert.doesNotMatch(JSON.stringify(j),/PRIVATE/);
+  await assert.rejects(jobs.startExisting(j,99),{status:409});
+  const same=row;
+  for(const change of [{id:56},{label:'another'},{machine_id:123},{inet_down_cost:.0001},{inet_up_cost:.1},
+    {dph_total:.56},{actual_status:'running'},{actual_status:'stopped'},{cur_state:'running'}]){
+    row={...same,...change};await assert.rejects(jobs.startExisting(j,55),{status:409});
+  }
+  assert.deepEqual(starts,[]);row=same;
+  const attempts=await Promise.allSettled([jobs.startExisting(j,55),jobs.startExisting(j,55)]);
+  assert.equal(attempts.filter(a=>a.status==='fulfilled').length,1);assert.equal(j.startup,'starting');
+  jobs=createVastJobs(opts);j=jobs.get(j.id);now+=30000;await jobs.tick();
+  await assert.rejects(jobs.startExisting(j,55),{status:409});
+  jobs.startup(j,'fetch');jobs.heartbeat(j);now+=300000;jobs.heartbeat(j);await jobs.tick();
+  assert.equal(j.state,'setup');assert.equal(j.deadline,deadline);assert.deepEqual(starts,[55]);assert.equal(rents,1);
+});
+
+test('Start is an owner action and can only target its original inactive instance',async t=>{
+  const calls=[];
+  const provider={search:async()=>[offer],rent:async()=>55,start:async id=>calls.push(id),
+    listLabel:async label=>[{id:55,label,actual_status:'inactive'}]};
+  const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},watch:false,
+    provider,media:{ready:true},results:{ready:true}});
+  const app=express();app.use(express.json());app.use('/owner',studio.owner);app.use('/worker',studio.worker);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const j=await studio.jobs.generate(studio.jobs.createQuote(quote()));
+  await studio.jobs.tick();studio.jobs.save(j,{startupAt:Date.now()-30000});
+  const post=async(instance,custom={},prefix='owner')=>fetch('http://127.0.0.1:'+server.address().port+'/'+prefix+'/jobs/'+j.id+'/start',{
+    method:'POST',headers:{'Content-Type':'application/json',...custom},body:JSON.stringify({instance})});
+  const h={'X-Vanta-Action':'vast'};
+  assert.equal((await post(55)).status,403);
+  assert.equal((await post(55,{...h,'sec-fetch-site':'cross-site'})).status,403);
+  assert.equal((await post(55,h,'worker')).status,403);
+  assert.equal((await post(123,h)).status,409);
+  const reply=await post(55,h);
+  assert.equal(reply.status,200);
+  const job=await reply.json();assert.equal(job.startup.code,'starting');assert.ok(!('tokenHash' in job));
+  assert.equal((await post(55,h)).status,409);assert.deepEqual(calls,[55]);
+});
+
+test('inactive startup handles a lost reply, cancellation, deadline and callbacks during recheck',async t=>{
+  for (const race of ['timeout','cancel','deadline','worker']) {
+    let now=1e12,starts=0,stops=0,checking=false;
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+      search:async()=>[offer],rent:async()=>55,destroy:async()=>{stops++;},charges:async()=>null,
+      start:async()=>{starts++;throw Error('network');},listLabel:async label=>{
+        if(checking){
+          if(race==='cancel')jobs.cancel(j);
+          if(race==='deadline')now=j.deadline;
+          if(race==='worker')jobs.startup(j,'fetch');
+        }
+        return [{id:55,label,actual_status:'unknown',status_msg:'Successfully loaded pytorch/image'}];
+      }}});
+    const j=await jobs.generate(jobs.createQuote(quote()));await jobs.tick();now+=30000;await jobs.tick();checking=true;
+    if(race==='timeout'){
+      await jobs.startExisting(j,55);assert.equal(jobs.publicJob(j).alert.kind,'startup');
+      await assert.rejects(jobs.startExisting(j,55),{status:409});now+=300000;
+    } else await assert.rejects(jobs.startExisting(j,55),{status:409});
+    await jobs.tick();assert.equal(starts,race==='timeout'?1:0);assert.equal(stops,race==='worker'?0:1);
+  }
+});
+
 test('silent boot warns after two minutes and releases after five minutes of observed running, including restart',async t=>{
   let now=1e12,stops=0,status='loading';const alerts=[];
   const opts={dir:root(t),origin:'https://example.org',clock:()=>now,onAlert:(_j,a)=>alerts.push(a.kind),
@@ -712,6 +809,58 @@ test('silent boot warns after two minutes and releases after five minutes of obs
   now++;await jobs.tick();await jobs.tick();
   assert.equal(stops,1);assert.equal(j.state,'failed');assert.match(j.error,/5 menit/);
   assert.equal(jobs.publicJob(j).alert,null);
+});
+
+test('live step timing excludes setup, ignores duplicate reports and resets between segments',async t=>{
+  let now=1e12;
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[offer],rent:async()=>55}};
+  let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote({...quote(),maxMinutes:60}));
+  const deadline=j.deadline;
+  const sample=(segment,value)=>jobs.event(j,'render','',{segment,segments:2,...(value?{value,max:8}:{reset:true})});
+  now+=1500000;jobs.event(j,'render');now+=128000;
+  sample(1);now+=193000;sample(1,1);assert.equal(j.progress.stepMs,undefined);
+  jobs=createVastJobs(opts);j=jobs.get(j.id);
+  now+=195000;sample(1,2);const progress=jobs.publicJob(j).progress;
+  assert.equal(progress.stepMs,194000);now+=10000;sample(1,2);assert.deepEqual(j.progress,progress);
+  now+=184000;sample(1,3);assert.equal(j.progress.stepMs,194000);
+  now+=800000;sample(2);now+=110000;sample(2,1);assert.equal(j.progress.stepMs,undefined);
+  now+=110000;sample(2,2);assert.equal(j.progress.stepMs,110000);
+  jobs.event(j,'rife','',{value:100,max:515});assert.equal(j.progress.stepMs,undefined);
+  assert.equal(j.deadline,deadline);
+});
+
+test('stopped ComfyUI after six sampler steps keeps progress across release, warns on next quote and never rents again',async t=>{
+  let now=1e12,rents=0,releases=0;
+  const gpu={...offer,hour:.23,name:'RTX 5060 Ti',compact16:true,vram:15.9,ram:30.2};
+  const source={...spec,frames:206,width:1080,height:1926,duration:206/24};
+  const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[gpu],rent:async()=>++rents,destroy:async()=>{releases++;},charges:async()=>null}};
+  let jobs=createVastJobs(opts);
+  const j=await jobs.generate(jobs.createQuote({...quote(),spec:source,offer:gpu,maxMinutes:60}));
+  const deadline=j.deadline;
+  now+=1771000;jobs.event(j,'render');
+  now+=128000;jobs.event(j,'render','',{segment:1,segments:2,reset:true});
+  for(let value=1;value<=6;value++){
+    now+=195000;
+    jobs.event(j,'render','',{segment:1,segments:2,value,max:8,private:'SECRET'});
+  }
+  const at=now;now+=167000;
+  jobs.event(j,'failed','Proses ComfyUI berhenti (kode -9, node 1011). Penyebabnya belum diketahui.');
+  assert.ok(now<deadline);assert.equal(j.state,'releasing');
+  await jobs.tick();
+  jobs=createVastJobs(opts);await jobs.tick();
+  const row=jobs.get(j.id),result=jobs.publicJob(row);
+  assert.deepEqual([rents,releases,result.state,result.deadline,result.output],[1,1,'failed',deadline,null]);
+  assert.equal(result.progress,null);
+  assert.deepEqual(result.lastRenderProgress,{segment:1,segments:2,value:6,max:8,stepMs:195000,at});
+  for(const error of [row.error,'Proses ComfyUI berhenti.']){
+    const quote=await findGpuOptions({search:async()=>[gpu],jobHistory:()=>[{...row,error}]},source,.4,60);
+    assert.equal(quote.offer.estimate.interrupted,true);
+    assert.equal(quote.offer.estimate.samples,0);assert.equal(quote.offer.estimate.missedMinutes,0);
+  }
+  for(const change of [{offer:{...gpu,gpuCount:2}},{spec:{...source,frames:105}},{error:'Render dihentikan oleh pemilik.'}]){
+    assert.equal(estimateOffer(gpu,source,[{...row,...change}]).estimate.interrupted,false);
+  }
 });
 
 test('heartbeat protects slow setup, clears a disconnect and never rewrites render progress or extends billing',async t=>{
@@ -818,6 +967,19 @@ test('rank by planned cost and speed, overlap only multi-segment RIFE, use measu
     {...record,phaseMs:{...record.phaseMs,setup:240000,render:1080000}}]);
   assert.deepEqual([c.setupMinutes,c.renderMinutes,c.minutes],[4,18,22]);
   assert.equal(c.estimate.samples,2);assert.equal(c.estimate.overlap,undefined);
+});
+
+test('a missed deadline warns on similar jobs without filtering the GPU or counting it as a successful measurement',async()=>{
+  const gpu={...offer,hour:.23,name:'RTX 5060 Ti',compact16:true,vram:15.9};
+  const source={...spec,frames:206,width:1080,height:1926,duration:206/24};
+  const row={offer:gpu,state:'failed',error:'Batas waktu sewa tercapai.',spec:source,started:1000,deadline:3601000,phaseMs:{render:1800000}};
+  const result=await findGpuOptions({search:async()=>[gpu],jobHistory:()=>[row]},source,.4,60);
+  assert.equal(result.offer.estimate.missedMinutes,60);assert.equal(result.offer.estimate.samples,0);
+  assert.equal(result.offer.minutes,estimateOffer(gpu,source,[]).minutes);
+  for(const change of [{spec:{...source,frames:105}},{offer:{...gpu,gpuCount:2}},{offer:{...gpu,name:'GPU lain'}},
+    {error:'Render dihentikan oleh pemilik.'},{phaseMs:{setup:3600000}},{verified:true}]){
+    assert.equal(estimateOffer(gpu,source,[{...row,...change}]).estimate.missedMinutes,0);
+  }
 });
 
 test('startup records only known causes, handles status API errors and releases a missing Docker image',async t=>{

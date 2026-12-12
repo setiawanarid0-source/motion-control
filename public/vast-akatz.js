@@ -70,7 +70,9 @@
   function message(name,text,error=false) {
     const node=el(name);node.textContent=text;node.toggleAttribute('data-error',error);
   }
-  function generateStatus(text='',tone='normal',history=false) {
+  let statusJobId=null;
+  function generateStatus(text='',tone='normal',history=false,jobId=null) {
+    statusJobId=jobId;
     const box=el('GenerateResult');
     box.hidden=!text;box.dataset.tone=tone;
     el('GenerateStatus').textContent=text;
@@ -128,7 +130,11 @@
         elem('small','±'+o.minutes+' menit · ±'+usd(o.estimatedCost)+' total'+(o.minutes>job.maxMinutes?' · Melebihi '+job.maxMinutes+' menit':'')),
         elem('small',number(o.vram)+' GB per GPU · '+(o.region || 'Mesin #'+o.machineId)));
       const badges=[o.minutes===quickest?'Tercepat':'',o.estimatedCost===cheapest?'Total terendah':''].filter(Boolean);
-      if(badges.length && choices.some(x=>x.minutes!==o.minutes || x.estimatedCost!==o.estimatedCost))
+      if(o.estimate?.interrupted)
+        info.append(elem('em','Render serupa pernah berhenti sebelum MP4 selesai'));
+      else if(o.estimate?.missedMinutes)
+        info.append(elem('em','Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit'));
+      else if(badges.length && choices.some(x=>x.minutes!==o.minutes || x.estimatedCost!==o.estimatedCost))
         info.append(elem('em',badges.join(' · ')+' menurut estimasi'));
       row.append(radio,info);list.append(row);
     }
@@ -158,8 +164,12 @@
         ['Transfer masuk dan keluar','Gratis'],
         ...(extraMinutes>0?[['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)]]:[]),
         ['Estimasi biaya sewa hingga selesai',usd(o.estimatedCost)]]);
-      el('LeaseNote').textContent=extraMinutes>0?
-        'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit. Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':'';
+      el('LeaseNote').textContent=[
+        o.estimate?.interrupted?'Pada GPU sejenis, ComfyUI pernah berhenti sebelum menghasilkan MP4 untuk tugas serupa.':'',
+        o.estimate?.missedMinutes?'Pada GPU sejenis, tugas serupa pernah kehabisan waktu setelah '+o.estimate.missedMinutes+' menit.':'',
+        extraMinutes>0?'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit.':'',
+        extraMinutes>0 || o.estimate?.missedMinutes?'Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':''
+      ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),
@@ -316,8 +326,18 @@
     if(quote?.id===job.id)showQuote(null);
     acceptJob(job);
     if(job.error)generateStatus(job.error,'error',true);
-    else if(job.instance)generateStatus('Sewa dikonfirmasi. '+gpuName(job.offer)+' · #'+job.instance+'. Pantau progres di Motion History.','normal',true);
-    else generateStatus('Vanta sedang memeriksa konfirmasi sewa. Tidak perlu menekan Generate lagi.','review',true);
+    else if(job.instance)generateStatus('Sewa dikonfirmasi. '+gpuName(job.offer)+' · #'+job.instance+'. Pantau progres di Motion History.','normal',true,job.id);
+    else generateStatus('Vanta sedang memeriksa konfirmasi sewa. Tidak perlu menekan Generate lagi.','review',true,job.id);
+    updateReleaseStatus(job);
+  }
+  function updateReleaseStatus(job) {
+    if(!job || job.id!==statusJobId || !job.instance)return;
+    const releasing=job.state==='releasing';
+    if(!releasing && !job.releasedAt)return;
+    const failed=job.state==='failed' || Boolean(job.error);
+    el('GenerateResult').dataset.tone=failed?'error':releasing?'review':'normal';
+    el('GenerateStatus').textContent=releasing?'Vanta sedang melepas GPU #'+job.instance+'.':
+      'GPU #'+job.instance+' sudah dilepas. '+(job.output?'MP4 tersedia di Motion History.':'Belum ada MP4 untuk tugas ini.');
   }
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy)return;
@@ -331,7 +351,7 @@
         showQuote(null);
         acceptJob(job);
         const note=job.state==='releasing'?'Vanta sedang melepas GPU sebelumnya.':'Tugas untuk foto dan video ini masih aktif.';
-        generateStatus(note+' Tidak ada sewa baru. Pantau di Motion History.','review',true);
+        generateStatus(note+' Tidak ada sewa baru. Pantau di Motion History.','review',true,job.id);
         return;
       }
       if(job.id!==id || !job.state || !job.offer)throw Error('Respons server tidak lengkap.');
@@ -361,6 +381,25 @@
   const progressText=j=>stageLabel(j)+(j.progress?.segment?' · segmen '+j.progress.segment+'/'+j.progress.segments:'')+
     (j.progress?.unit==='bytes'?' · '+Math.floor(100*j.progress.value/j.progress.max)+'% terkirim':j.progress?.max?' · langkah '+j.progress.value+'/'+j.progress.max:'');
   const cards=new Map(),warningCards=new Map(),dismissed=new Set();
+  const starting=new Set();
+  function startButton(job,showError){
+    const button=elem('button','Nyalakan mesin ini');
+    button.type='button';button.className='ghost-btn';
+    button.onclick=async()=>{
+      if(starting.has(job.id))return;
+      starting.add(job.id);button.disabled=true;button.textContent='Memeriksa mesin…';
+      try{
+        acceptJob(await api('jobs/'+encodeURIComponent(job.id)+'/start','POST',{instance:job.instance}));
+      }catch(error){
+        showError(error.message);
+      }finally{
+        starting.delete(job.id);
+        button.disabled=false;button.textContent='Nyalakan mesin ini';
+        await refresh().catch(()=>{});
+      }
+    };
+    return button;
+  }
   function showWarnings(host){
     const visible=new Set();
     for(const j of jobs){
@@ -382,12 +421,15 @@
           try{await cancel(j.id);}catch(e){card.lastChild.textContent=e.message;}
           finally{stop.disabled=false;}
         };
-        actions.append(stop,link,close);
+        actions.append(stop,link);
+        if(a.kind==='inactive')actions.append(startButton(j,text=>{card.lastChild.textContent=text;}));
+        actions.append(close);
         card.append(elem('h3',a.title),elem('p'),elem('p'),actions,elem('p'));
         warningCards.set(id,card);host.prepend(card);
       }
       const [,detail,info,actions]=card.children;
-      if(detail.textContent!==a.message)detail.textContent=a.message;
+      const explanation=a.kind==='inactive'?gpuName(j.offer)+' · '+usd(j.offer.hour)+'/jam · batas '+when(j.deadline)+'. '+a.message:a.message;
+      if(detail.textContent!==explanation)detail.textContent=explanation;
       const label=(j.instance?'GPU #'+j.instance+' · ':'')+j.spec.videoName+' · Perkiraan pada tarif penuh '+usd(j.estimatedRental);
       if(info.textContent!==label)info.textContent=label;
       actions.firstChild.hidden=!canCancel(j) || Boolean(j.decision);
@@ -471,9 +513,28 @@
   if(pushSupported)navigator.serviceWorker.addEventListener('message',event=>{
     if(event.data?.type==='vast-decision')refresh().catch(report);
   });
+  function segmentTime(job) {
+    const p=job.progress;
+    if(job.state!=='render' || !(p?.stepMs>0) || !(p.max>p.value) || !p.segment ||
+        job.alert?.kind==='offline' || job.alert?.kind==='progress' || !job.deadline)return '';
+    const end=p.at+(p.max-p.value)*p.stepMs;
+    const left=(end-Date.now())/60000;
+    if(!(left>0))return 'Menunggu laporan langkah berikutnya.';
+    const margin=(job.deadline-end)/60000;
+    const after=p.segment<p.segments?'segmen berikutnya, RIFE dan pengiriman':'RIFE dan pengiriman';
+    return 'Sekitar '+number(left)+' menit lagi untuk langkah di segmen '+p.segment+' ('+number(p.stepMs/1000)+' detik per langkah). '+
+      (margin>0?'Sisa sewa setelah itu sekitar '+number(margin)+' menit untuk '+after+'.':
+       'Perkiraan sudah melewati batas sewa sebelum '+after+'.');
+  }
   function jobRows(job) {
+    const timing=segmentTime(job);
+    const last=job.lastRenderProgress;
     return [['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
+      ...(timing?[['Berdasarkan langkah yang selesai',timing]]:[]),
+      ...(last?[['Progres terakhir','Segmen '+last.segment+'/'+last.segments+
+        (last.max?' · langkah '+last.value+'/'+last.max:'')+
+        (last.stepMs>0?' · '+number(last.stepMs/1000)+' detik per langkah':'')+' · '+stamp(last.at)]]:[]),
       ...(job.deadline && !job.releasedAt?[['Batas pelepasan GPU',when(job.deadline)],
         ['Sisa waktu hingga batas',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']]:[]),
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
@@ -506,6 +567,8 @@
     if(!job.releasedAt && !job.output && job.billedMs>job.offer.minutes*60000 && canCancel(job))
       host.append(elem('p','Proses melewati estimasi awal. Batas pelepasan GPU '+when(job.deadline)+'.'));
     if(job.progress)host.append(elem('p',progressText(job)));
+    const timing=segmentTime(job);
+    if(timing)host.append(elem('p',timing));
     if(job.extensions)host.append(elem('p','Perpanjangan disetujui hingga '+when(job.deadline)+'.'));
     if(job.alert)host.append(elem('strong',job.alert.title));
     if(job.error)host.append(elem('p',job.error));
@@ -517,6 +580,10 @@
       const link=elem('a','Unduh MP4');link.href=o.url+'?download=1';link.className='download-btn';link.download='';
       host.append(elem('p',o.width+' × '+o.height+' · '+o.fps+' FPS · '+o.frames+' frame · '+number(o.bytes/1e6)+' MB'),player,link);
     }else if(canCancel(job)){
+      if(job.alert?.kind==='inactive'){
+        host.append(elem('p','#'+job.instance+' · '+usd(job.offer.hour)+'/jam · hingga '+when(job.deadline)+'. '+job.alert.message),
+          startButton(job,text=>message('Feedback',text,true)));
+      }
       const button=elem('button','Hentikan sewa');button.type='button';button.className='ghost-btn';
       button.onclick=async()=>{button.disabled=true;try{await cancel(job.id);}catch(error){message('Feedback',error.message,true);}finally{button.disabled=false;}};
       host.append(button);
@@ -525,6 +592,7 @@
   }
   function publish(list) {
     jobs=list.filter(j=>j.started).sort((a,b)=>b.started-a.started);
+    if(statusJobId)updateReleaseStatus(jobs.find(job=>job.id===statusJobId));
     showDecisions();displayLatest();window.vantaMotionGallery?.redraw();
   }
   function acceptJob(job) {

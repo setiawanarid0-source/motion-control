@@ -48,7 +48,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
   if(job.maxHour>=.50){
-    job.offer={...job.offer,gpuCount:1,machineId:21};
+    job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
     if(req.body.recent?.includes('22:2')){
       assert.ok(req.body.recent.includes('21:1'));
@@ -84,7 +84,13 @@ app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
   if(generateMode==='lost')return res.status(202).type('json').end('{"id":');
   res.json(j);
 });
-const decisions=[];
+const decisions=[],starts=[];
+app.post('/api/vast/jobs/:id/start',express.json(),(req,res)=>{
+  const j=jobs.find(j=>j.id===req.params.id);
+  starts.push(req.body.instance);
+  j.alert=null;j.startup={code:'starting',at:Date.now(),label:'Menunggu Vast.ai menyalakan mesin'};
+  res.json(j);
+});
 app.post('/api/vast/jobs/:id/decision',express.json(),(req,res)=>{
   const job=jobs.find(j=>j.id===req.params.id);
   assert.equal(req.body.deadline,job.decision.deadline);
@@ -160,6 +166,8 @@ try{
   assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi biaya sewa/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Gratis/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,2296/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/kehabisan waktu setelah 60 menit/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/ComfyUI pernah berhenti sebelum menghasilkan MP4/);
   await page.getByText('Rincian GPU dan biaya').click();
   const details=await page.locator('#vastHardware').innerText();
   for(const label of ['AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Transfer masuk / keluar'])
@@ -206,6 +214,12 @@ try{
   await page.locator('#vastTask:not([hidden])').waitFor();
   await page.locator('#vastHistoryLink:visible').waitFor();
   assert.match(await feedback.innerText(),/Sewa dikonfirmasi.*#123/);
+  const rentalSnapshot={...jobs[0]};
+  Object.assign(jobs[0],{state:'failed',releasedAt:Date.now(),error:'Proses ComfyUI berhenti.'});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  assert.match(await feedback.innerText(),/GPU #123 sudah dilepas.*Belum ada MP4/);
+  jobs[0]=rentalSnapshot;
+  await page.evaluate(()=>window.vantaVast.refresh());
   assert.equal(generationRequests,3);
   await page.setViewportSize({width:1280,height:900});
   assert.deepEqual(rentals,['offer-2']);
@@ -220,6 +234,19 @@ try{
   jobs[0].startup={code:'loading',at:Date.now(),label:'Mengunduh atau menyiapkan Docker'};
   await page.evaluate(()=>window.vantaVast.refresh());
   await page.locator('#vastJob').getByText(/menyiapkan Docker/).waitFor({timeout:4000});
+  jobs[0].startup={code:'inactive',at:Date.now(),label:'Mesin belum aktif'};
+  jobs[0].alert={kind:'inactive',at:Date.now(),title:'Mesin belum aktif',message:'Nyalakan mesin yang sama atau hentikan sewa.'};
+  jobs[0].deadline=Date.now()+1800000;
+  await page.setViewportSize({width:360,height:800});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  const inactive=page.locator('#vastDecisions [data-warning="inactive"]');
+  assert.match(await inactive.innerText(),/jam.*batas/);
+  assert.ok(await inactive.evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await inactive.getByRole('button',{name:'Nyalakan mesin ini'}).click();
+  await page.locator('#vastJob').getByText(/Menunggu Vast.ai menyalakan/).waitFor({timeout:4000});
+  assert.deepEqual(starts,[123]);assert.deepEqual(rentals,['offer-2']);assert.equal(uploads.length,2);
+  assert.equal(await inactive.count(),0);
+  await page.setViewportSize({width:1280,height:900});
   jobs[0].state='setup';
   jobs[0].startup={code:'packages',at:Date.now(),label:'Memasang dependensi',preparation:{done:2,total:8,cached:1,bytes:1e9}};
   await page.evaluate(()=>window.vantaVast.refresh());
@@ -239,10 +266,11 @@ try{
   jobs[0].alert=null;
   await page.setViewportSize({width:1280,height:900});
   const deadline=Date.now()+240000;
-  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8},
+  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8,at:Date.now(),stepMs:194000},
     decision:{deadline,minutes:10,extraRental:.1,projectedTotal:.455}});
   await page.evaluate(()=>window.vantaVast.refresh());
   const notice=page.locator('#vastDecisions');
+  assert.match(await page.locator('#vastJob').innerText(),/194 detik per langkah.*melewati batas sewa/);
   assert.match(await notice.innerText(),/segmen 3\/4.*langkah 5\/8/);
   assert.match(await notice.innerText(),/0,455/);
   await notice.getByRole('button',{name:'Lanjutkan +10 menit',exact:true}).click();
@@ -255,10 +283,12 @@ try{
   await tile.getByText('Segmen 3/4 · Langkah 5/8').waitFor();
   await tile.click();
   await page.locator('#noraViewerStatus').getByText('Segmen 3/4 · Langkah 5/8').waitFor();
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah.*Sisa sewa setelah itu/);
   assert.equal(historyFeeds.size,1);
   // No refresh or navigation between worker progress, stage change and the finished MP4.
   jobs[0].progress={segment:4,segments:4,value:2,max:8,at:Date.now()};announceHistory();
   await page.locator('#noraViewerStatus').getByText('Segmen 4/4 · Langkah 2/8').waitFor({timeout:3500});
+  assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah/);
   assert.match(await tile.textContent(),/Segmen 4\/4 · Langkah 2\/8/);
   for(const feed of historyFeeds)feed.end();
   Object.assign(jobs[0],{state:'rife',progress:null});
@@ -278,16 +308,23 @@ try{
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
   announceHistory();
   await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
+  assert.match(await page.locator('#vastGenerateStatus').textContent(),/GPU #123 sudah dilepas.*MP4 tersedia/);
   assert.equal(await tile.count(),0);
   assert.equal(await issue.count(),0);
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
   assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
+  jobs.push({...jobs[0],id:'crash-test',state:'failed',output:null,error:'Proses ComfyUI berhenti (kode -9, node 1011).',
+    lastRenderProgress:{segment:1,segments:2,value:6,max:8,stepMs:195000,at:Date.now()}});
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);
   await page.goto(base+'/?view=history');
   assert.ok(await page.locator('#view-history.active').isVisible());
   await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').waitFor();
+  await page.locator('#motionGalleryGrid [data-gallery-open="crash-test"]').click({timeout:5000});
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/Segmen 1\/2 · langkah 6\/8 · 195 detik per langkah/);
+  assert.equal(await page.locator('#noraViewerMedia video').count(),0);
+  jobs.pop();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);

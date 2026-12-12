@@ -137,14 +137,21 @@ export function estimateOffer(offer, spec, history=[]) {
   // H3 requires the previous segment. Only the completed segment can overlap
   // with RIFE. Never divide startup, H3 or the final RIFE tail by card count.
   const overlap=offer.gpuCount===2 ? Math.min(h3,rife)*(segments-1)/segments : 0;
-  const samples=prior.filter(j=>(j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
-    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
-    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
-    j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
+  const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
+    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
+    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
+  // An interrupted render is evidence of a missed limit, never a sample of completion time.
+  const timedOut=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j) &&
+    (j.leaseExpired || j.error==='Batas waktu sewa tercapai.') && j.started && j.deadline>j.started);
+  const missedMinutes=timedOut.reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/60000)),0);
+  const interrupted=history.some(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 &&
+    comparable(j) && /^Proses ComfyUI berhenti\b/.test(j.error || ''));
+  const samples=prior.filter(j=>comparable(j) && j.phaseMs?.render>0 && j.phaseMs?.rife>0)
+    .map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
     .filter(v=>Number.isFinite(v) && v>0);
   // Observed dual-card wall time already includes any overlap.
   const renderMinutes=samples.length?median(samples):h3+rife-overlap;
-  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,
+  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,missedMinutes,interrupted,
     ...(samples.length?{}:{h3,rife,overlap})};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
   return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};
@@ -244,7 +251,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   async function listLabel(label) {
     const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
     const basic=query.get('select_cols');
-    query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg']));
+    query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg','cur_state','machine_id','dph_total','inet_down_cost','inet_up_cost']));
     let data;
     try { data=await api('GET','v1/instances/?'+query); }
     catch(e) {
@@ -254,6 +261,11 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
     return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
+  }
+  async function start(id) {
+    if(!Number.isSafeInteger(id) || id<=0)throw Error('Nomor mesin tidak valid.');
+    const data=await api('PUT','v0/instances/'+id,{state:'running'});
+    if(data.success!==true)throw Error('Vast.ai belum mengonfirmasi permintaan Start.');
   }
   async function destroy(id) {
     try {
@@ -277,5 +289,5 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     } while(true);
     return matched ? total : null;
   }
-  return {search,transferSummary,jobHistory,rent,listLabel,destroy,charges};
+  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges};
 }
