@@ -158,14 +158,20 @@ class VantaStoreSegment:
     @classmethod
     def INPUT_TYPES(cls):
         return {'required': {'images': ('IMAGE',), 'next_start': ('INT', {'min': 0, 'max': 2147483647})},
-                'optional': {'previous': ('VANTA_PARTS',)}}
+                'optional': {'previous': ('VANTA_PARTS',),
+                             'start_frame': ('INT', {'min': 0, 'default': 0}),
+                             'frame_count': ('INT', {'min': 1, 'default': 1})}}
     RETURN_TYPES = ('VANTA_PARTS', 'INT')
     FUNCTION = 'store'
     CATEGORY = 'Vanta'
 
-    def store(self, images, next_start, previous=()):
+    def store(self, images, next_start, previous=(), start_frame=0, frame_count=None):
         import folder_paths
         import torch
+        if frame_count is not None:
+            if start_frame < 0 or frame_count < 1 or start_frame + frame_count > len(images):
+                raise ValueError('Jumlah frame hasil dekode H3 kurang.')
+            images = images[start_frame:start_frame + frame_count]
         count, h, w, channels = images.shape
         if count < 1 or channels != 3:
             raise ValueError('Segmen H3 harus berisi frame RGB.')

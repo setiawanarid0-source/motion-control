@@ -38,7 +38,13 @@ test('a capped guide avoids a full tensor clone but partial slices still take ef
   assert.equal(part[1040].inputs.frame_load_cap,87);
   assert.equal(part[1041].inputs.batch_index,86);
   assert.equal(part[490].inputs.output_frames,515);
-  for(const id of [1011,1051,1047,1054])assert.deepEqual(part[id],g[id]);
+  for(const id of [1011,1051,1047])assert.deepEqual(part[id],g[id]);
+  for(const [n,id,start,count] of [[0,1014,0,124],[1,1054,5,82]]){
+    const writer=part['vast_part_'+n].inputs;
+    assert.equal(part[id],undefined);
+    assert.deepEqual(part[id+1].inputs.image,g[id].inputs.image);
+    assert.deepEqual([writer.start_frame,writer.frame_count],[start,count]);
+  }
   g[1006].inputs.length=123;
   assert.deepEqual(compact()[1006],g[1006]);
   g[1006].inputs.length=124;g[1006].inputs.batch_index=1;
@@ -718,7 +724,41 @@ test('a lost rental response blocks a second quote while Vanta reconciles the fi
   assert.equal((await jobs.generate(make())).id,original.id);assert.equal(calls,1);
 });
 
-test('a loaded but inactive instance can start only once on owner request, without another rental or extension',async t=>{
+test('a confirmed initial running request can complete once on the selected host only',async t=>{
+  for(const reason of ['ok','explicit stop','previous stop','missing price','transfer','other machine','changed mind','cancel','callback','lost reply']){
+    let now=1e12,rents=0,probes=0,starts=0,job;
+    const options={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+      search:async()=>[offer],rent:async()=>{rents++;return 55;},
+      listLabel:async label=>{
+        probes++;
+        const row={id:55,label,actual_status:'loaded',machine_id:64,intended_status:'running',
+          dph_total:0.017,inet_down_cost:0,inet_up_cost:'0.0'};
+        if(reason==='explicit stop'||(reason==='previous stop' && probes===1))row.intended_status='stopped';
+        if(reason==='missing price')delete row.dph_total;
+        if(reason==='transfer')row.inet_up_cost=.01;
+        if(reason==='other machine')row.machine_id=999;
+        if(probes===3){
+          if(reason==='changed mind')row.intended_status='stopped';
+          if(reason==='cancel')jobs.cancel(job);
+          if(reason==='callback')jobs.startup(job,'fetch');
+        }
+        return [row];
+      },
+      start:async id=>{starts++;assert.equal(id,55);if(reason==='lost reply')throw Error('timeout');},
+      destroy:async()=>{}
+    }};
+    let jobs=createVastJobs(options);
+    job=await jobs.generate(jobs.createQuote(quote()));
+    const deadline=job.deadline;
+    await jobs.tick();assert.equal(starts,0);
+    now+=21000;await jobs.tick();
+    jobs=createVastJobs(options);job=jobs.get(job.id);now+=21000;await jobs.tick();
+    assert.equal(starts,['ok','lost reply'].includes(reason)?1:0,reason);
+    assert.equal(rents,1);assert.equal(job.deadline,deadline);
+  }
+});
+
+test('an ambiguous inactive instance can start only once on owner request, without another rental or extension',async t=>{
   let now=1e12,rents=0;const starts=[];
   let row={id:55,actual_status:'loading',machine_id:64,dph_total:.017,status_msg:'Successfully loaded pytorch/image PRIVATE'};
   const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{

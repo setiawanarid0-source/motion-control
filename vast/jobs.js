@@ -187,7 +187,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const started=clock(), deadline=started+j.maxMinutes*60000;
     // A lost response must reconcile this intent. It must never start a second lease.
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
-      budgetDeadline:false,monitorWorker:true});
+      budgetDeadline:false,monitorWorker:true,pendingFirstStart:true});
     try {
       const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token);
       save(j,{instance,...(j.state==='renting'?{state:'boot',startup:j.startup || 'checking'}:{})});
@@ -260,6 +260,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
             progress.stepMs=(progress.at-progress.baseline.at)/count;
         }
       }
+      // Retain only validated counters if the worker disappears during a step.
+      if(advanced && (stage!==j.state || stage==='render' || stage==='rife'))
+        console.info('Vanta E v3 progress',JSON.stringify({job:j.id.slice(0,8),stage,
+          segment:progress?.segment,segments:progress?.segments,value:progress?.value,max:progress?.max}));
       save(j,{state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
       syncAlert(j);
     }
@@ -268,26 +272,36 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (!j?.started || terminal.has(j.state) || j.verified) return;
     save(j,{state:'releasing',error:'Render dihentikan oleh pemilik.'});
   }
-  // Inactive may also mean the owner pressed Stop in the provider console.
-  // Never resume a stopped lease from a poll, a notification or a page refresh.
+  // An inactive host alone cannot distinguish first boot from an owner's Stop.
   function canStart(j) {
     return j.state==='boot' && j.startup==='inactive' && j.started && j.instance && !j.releasedAt &&
       !j.fetchAt && !j.lastWorker && !j.runningSince && !j.startRequestedAt && !j.verified &&
       j.deadline-clock()>30000 && clock()-j.startupAt>=20000 && fitsLimits(j.offer,j.maxHour);
   }
-  async function startExisting(j,instance) {
+  function firstStartPending(j,row) {
+    // Only complete an outstanding request to run. A legacy lease, an unknown
+    // desired state or any earlier run/stop still requires owner intervention.
+    return j.pendingFirstStart===true && row?.intended_status==='running' &&
+      row.id===j.instance && row.label===j.label && machineState(row)==='inactive' &&
+      !['stopped','stopping','exited','error','offline'].includes(row.cur_state) &&
+      row.machine_id!=null && String(row.machine_id)===String(j.offer.machineId) &&
+      row.dph_total!=null && String(row.dph_total).trim()!=='' &&
+      Number(row.dph_total)>=0 && Number(row.dph_total)<=j.offer.hour &&
+      [row.inet_down_cost,row.inet_up_cost].every(x=>/^0+(\.0+)?$/.test(String(x).trim()));
+  }
+  async function startExisting(j,instance,automatic=false) {
     const current=()=>instance===j.instance && canStart(j);
     if(!current())throw bad('Status mesin berubah. Periksa progres terbaru.',409);
     const rows=await provider.listLabel(j.label);
     const row=rows.find(r=>r.id===instance && r.label===j.label);
-    if(!current() || machineState(row)!=='inactive' ||
+    if(!current() || machineState(row)!=='inactive' || (automatic && !firstStartPending(j,row)) ||
         (row.machine_id!=null && String(row.machine_id)!==String(j.offer.machineId)) ||
         (row.dph_total!=null && !(Number(row.dph_total)>=0 && Number(row.dph_total)<=j.offer.hour)) ||
         [row.inet_down_cost,row.inet_up_cost].some(x=>x!=null && !/^0+(\.0+)?$/.test(String(x).trim())))
       throw bad('Status atau tarif mesin berubah. Tidak ada perintah Start yang dikirim.',409);
     // Persist before the PUT. A lost reply or a concurrent click cannot start it again.
     const now=clock();
-    save(j,{startRequestedAt:now,startup:'starting',lastProbe:now});
+    save(j,{startRequestedAt:now,startup:'starting',lastProbe:now,pendingFirstStart:false});
     syncAlert(j);
     try { await provider.start(instance); }
     catch {
@@ -392,7 +406,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
             save(j,{state:'unconfirmed',error:'Vast.ai belum menemukan sewa ini. Vanta tetap memeriksa nomor pemesanan.',orphanCheck:clock()});
           return;
         }
-        save(j,{instance:matches[0].id,...(matches[0].actual_status==='running'?{runningSince:clock()}:{}),
+        save(j,{instance:matches[0].id,pendingFirstStart:false,...(matches[0].actual_status==='running'?{runningSince:clock()}:{}),
           ...(['renting','reconcile'].includes(j.state)?{state:'boot'}:{})});
       }
       if(j.state!=='releasing' && j.state!=='unconfirmed' && !j.verified &&
@@ -405,11 +419,21 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         const patch={lastProbe:now};
         // A live callback takes precedence over a stale marketplace snapshot.
         if(j.state==='boot' && !j.lastWorker && !j.fetchAt){
+          if(['running','stopped','stopping','exited','offline','error'].includes(code) ||
+             ['stopped','stopping','exited','offline','error'].includes(instance?.cur_state) ||
+             ['stopped','stopping','destroyed'].includes(instance?.intended_status))
+            patch.pendingFirstStart=false;
           patch.startup=code==='inactive' && j.startRequestedAt?'starting':code;
           if(code==='running')patch.runningSince=j.runningSince ?? now;
           else if(instance && ['creating','scheduling','loading'].includes(instance.actual_status))patch.runningSince=null;
         }
         save(j,patch);
+        if(canStart(j) && firstStartPending(j,instance)){
+          try { await startExisting(j,j.instance,true); }
+          catch { /* Cannot reconfirm the selected host. Keep manual Start available. */
+            save(j,{pendingFirstStart:false});
+          }
+        }
         if(!j.verified && j.state!=='releasing' && !probeError &&
             (['disk','image','driver'].includes(code) && j.state==='boot' && !j.fetchAt ||
             now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
