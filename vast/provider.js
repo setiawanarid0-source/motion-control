@@ -12,58 +12,52 @@ function freeTransfer(offer) {
   return offer?.ingress === 0 && offer.egress === 0 && offer.transferEstimate === 0;
 }
 
-export function fitsLimits(offer, maxHour, maxMinutes) {
-  return freeTransfer(offer) && offer.cpuArch === 'amd64' && Number.isFinite(offer.hour) && offer.hour>0 && offer.hour<=maxHour &&
-    Number.isFinite(offer.estimatedCost) && offer.estimatedCost>0 && offer.minutes>0 && offer.minutes<=maxMinutes;
+export function fitsLimits(offer, maxHour) {
+  return freeTransfer(offer) && offer.cpuArch === 'amd64' &&
+    Number.isFinite(offer.hour) && offer.hour > 0 && offer.hour <= maxHour;
 }
 
 function compareOffers(a,b) {
-  return a.minutes - b.minutes || a.estimatedCost - b.estimatedCost || a.id - b.id;
+  return (b.dlperf || 0) - (a.dlperf || 0) || (b.memoryBandwidth || 0) - (a.memoryBandwidth || 0) ||
+    a.hour - b.hour || b.down - a.down || a.id - b.id;
 }
-// Broader results only inform a new search. The owner's limits still govern the quote.
+
+// Only estimate a selected GPU. A forecast never determines eligibility or changes the lease.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId) {
   const search = async cap => (await provider.search(spec,cap))
-    .filter(o=>o.id!==excludedId && fitsLimits(o,cap,Infinity)).sort(compareOffers);
-  const affordable=await search(maxHour);
-  if(affordable[0]?.minutes<=maxMinutes) return {offer:affordable[0]};
+    .filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
+  const [selected]=await search(maxHour);
+  if(selected)return {offer:estimateOffer(selected,spec,provider.jobHistory?.())};
 
   const [wider,comparison]=await Promise.allSettled([
     search(Infinity),
-    affordable.length ? null : provider.transferSummary?.(spec,maxHour,excludedId)
+    provider.transferSummary?.(spec,maxHour,excludedId)
   ]);
-  const candidates=[...affordable,...(wider.status==='fulfilled'?wider.value:[])];
-  const offer=candidates.filter(o=>fitsLimits(o,maxHour,maxMinutes)).sort(compareOffers)[0];
-  if(offer)return {offer};
-  const cheapestFirst=(a,b)=>a.hour-b.hour || compareOffers(a,b);
-  const sameRate=candidates.filter(o=>o.hour<=maxHour).sort(compareOffers)[0];
-  const sameTime=candidates.filter(o=>o.minutes<=maxMinutes).sort(cheapestFirst)[0];
-  const alternatives=[sameRate,sameTime].filter(o=>o && o.minutes<=MAX_MINUTES);
-  if(!alternatives.length){
-    const closest=candidates.filter(o=>o.minutes<=MAX_MINUTES).sort(cheapestFirst)[0];
-    if(closest)alternatives.push(closest);
-  }
+  const candidates=wider.status==='fulfilled'?wider.value:[];
+  const available=candidates.find(o=>o.hour<=maxHour);
+  if(available)return {offer:estimateOffer(available,spec,provider.jobHistory?.())};
+
   const availability={
-    fastestMinutes:sameRate?.minutes,
     transfer:comparison.status==='fulfilled'?comparison.value:null,
     incomplete:wider.status==='rejected' || comparison.status==='rejected'
   };
-  // Keep a diagnostic for empty searches without storing account, media or host identifiers.
-  console.info('Vanta E v3 GPU no match', JSON.stringify({maxHour,maxMinutes,...availability,
-    lowestHourInTime:sameTime?.hour}));
-  return {availability,alternatives:alternatives.map(o=>({
-    name:o.name, hour:o.hour, minutes:o.minutes, estimatedCost:o.estimatedCost, ingress:o.ingress, egress:o.egress,
-    maxHour:o.hour>maxHour?Math.ceil(o.hour*10000)/10000:maxHour, maxMinutes:Math.max(maxMinutes,o.minutes)
-  }))};
+  const cheapest=candidates.sort((a,b)=>a.hour-b.hour || compareOffers(a,b))[0];
+  console.info('Vanta E v3 GPU no match', JSON.stringify({maxHour,...availability,lowestHour:cheapest?.hour}));
+  if(!cheapest)return {availability,alternatives:[]};
+  const alternative=estimateOffer(cheapest,spec,provider.jobHistory?.());
+  return {availability,alternatives:[{
+    name:alternative.name, hour:alternative.hour, minutes:alternative.minutes, estimatedCost:alternative.estimatedCost,
+    ingress:alternative.ingress, egress:alternative.egress, maxHour:Math.ceil(alternative.hour*10000)/10000, maxMinutes
+  }]};
 }
 const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
 const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on an empty host.
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
 
 export function needs(spec) {
-  // Offloaded model pages, OS/encoder headroom, plus decoded/guide buffers for one H3 window.
-  // Only native frames are spooled to disk. Interpolated 60 FPS frames go straight to FFmpeg.
-  const frameBytes=spec.width*spec.height*12, window=Math.min(124,Math.max(56,spec.frames));
-  return {ramMB: Math.ceil(40000+frameBytes*(window*3+24)/1e6), vramMB:nominal16,
+  // Native frames are spooled to disk. Interpolated frames go straight to FFmpeg.
+  const frameBytes=spec.width*spec.height*12;
+  return {vramMB:nominal16,
     diskGB:Math.max(DISK_GB, 70+Math.ceil(frameBytes*spec.frames/1e9))};
 }
 
@@ -73,25 +67,38 @@ function hasZeroRates(row) {
   return isZero(row.inet_down_cost) && isZero(row.inet_up_cost);
 }
 
-export function offerInfo(o, spec, history=[]) {
+export function offerInfo(o, spec) {
   if (!hasZeroRates(o)) return null;
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
-      Number(o.gpu_ram) < n.vramMB || Number(o.cpu_ram) < n.ramMB || Number(o.disk_space) < n.diskGB ||
-      ![o.gpu_ram,o.cpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
+      Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
+      ![o.gpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
-  const vram = Number(o.gpu_ram)/1024, memory = Number(o.cpu_ram)/1024, down = Number(o.inet_down);
+  const memory = Number(o.cpu_ram);
+  return {
+    id:o.id, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
+    machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
+    ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
+    cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
+    memoryBandwidth:Number(o.gpu_mem_bw)||null, region:o.geolocation || o.country_code || '',
+    ingress:0, egress:0, transferEstimate:0, down:Number(o.inet_down), up:Number(o.inet_up)||null,
+    reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0
+  };
+}
+
+export function estimateOffer(offer, spec, history=[]) {
+  const {down,compact16,hour}=offer;
   const units = Math.max(.25, spec.width * spec.height / (1080 * 1920));
   // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
   const setupMinutes = 4 + coldGB * 8000 / Math.max(10,down * .65) / 60;
-  const relativeSpeed = Math.max(.55,Math.min(2.5,Number(o.gpu_mem_bw || 1000)/1000));
-  const segments=segmentsFor(spec.frames), compact16=Number(o.gpu_ram)<nominal24;
+  const relativeSpeed = Math.max(.55,Math.min(2.5,(offer.memoryBandwidth || 1000)/1000));
+  const segments=segmentsFor(spec.frames);
   // A fallback planning model, not a hardware benchmark. Smaller cards may move more weights.
   const offloadFactor=compact16?1.35:1;
   const fallback=(segments*4.5+spec.duration*.15)*units/relativeSpeed*offloadFactor;
   const samples=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE &&
-    j.offer.name===o.gpu_name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
+    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
     segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
     j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
     .filter(v=>Number.isFinite(v) && v>0).sort((a,b)=>a-b);
@@ -99,11 +106,7 @@ export function offerInfo(o, spec, history=[]) {
   const renderMinutes=samples.length?(samples[mid]+samples[Math.floor((samples.length-1)/2)])/2:fallback;
   const estimate={samples:samples.length,segments,coldGB,down,relativeSpeed,offloadFactor};
   const minutes = Math.ceil(setupMinutes + renderMinutes);
-  return {id:o.id, memoryProfile:MEMORY_PROFILE,compact16,estimate,cpuArch:'amd64', setupMinutes, renderMinutes, machineId:o.machine_id, name:o.gpu_name, vram, ram:memory, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
-    cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
-    region:o.geolocation || o.country_code || '', ingress:0, egress:0, down, up:Number(o.inet_up)||null,
-    reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0,
-    minutes, estimatedCost:Math.ceil(minutes/60*hour*10000)/10000, transferEstimate:0};
+  return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
@@ -137,7 +140,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   function listingFilters(spec,maxHour) {
     const n = needs(spec);
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
-      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},cpu_ram:{gte:n.ramMB},
+      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
   }
@@ -159,21 +162,20 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return {checked,paid,missing};
   }
-  async function search(spec, maxHour, id, maxMinutes=Infinity) {
+  async function search(spec, maxHour, id) {
     maxHour ??= DEFAULT_MAX_HOUR;
     const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0},...(id?{id:{eq:id}}:{})};
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     const orders = [body.order];
-    if (!id) orders.push([['gpu_mem_bw','desc'],['inet_down','desc']]);
+    if (!id) orders.push([['dlperf','desc'],['gpu_mem_bw','desc']]);
     const batches = await Promise.allSettled(orders.map(order=>listings({...body,order})));
     const offers = new Map();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
-    const history=jobHistory();
     for (const batch of batches) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
-        const offer = offerInfo(row,spec,history);
-        if (fitsLimits(offer,maxHour,maxMinutes) && (!id || offer.id===id))
+        const offer = offerInfo(row,spec);
+        if (fitsLimits(offer,maxHour) && (!id || offer.id===id))
           offers.set(offer.id,offer);
       }
     }
@@ -219,5 +221,5 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     } while(true);
     return matched ? total : null;
   }
-  return {search,transferSummary,rent,listLabel,destroy,charges};
+  return {search,transferSummary,jobHistory,rent,listLabel,destroy,charges};
 }

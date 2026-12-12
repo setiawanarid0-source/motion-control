@@ -39,7 +39,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss)return res.json({state:'no_match',maxHour:Number(req.body.maxHour),maxMinutes:Number(req.body.maxMinutes),
-    availability:miss==='slow'?{fastestMinutes:68}:{transfer:{checked:7,paid:6,missing:1}},
+    availability:{transfer:{checked:7,paid:6,missing:1}},
     alternatives:miss===true?[{name:'GPU alternatif',ingress:0,egress:0,hour:.5,minutes:45,estimatedCost:.375,maxHour:.5,maxMinutes:60}]:[]});
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly-free-transfer',sourceId:src.id,mediaExpires:src.expires,
     maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
@@ -51,9 +51,10 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
 });
 app.post('/api/vast/jobs/:id/generate',express.json(),(req,res)=>{
   const q=quotes.find(q=>q.id===req.params.id);
+  assert.equal(req.body.refreshOnly,false);
   if(req.body.quoteVersion===1){
     q.quoteVersion=2;q.notice='GPU sudah diambil. Periksa penawaran baru.';
-    q.offer={...q.offer,id:77,name:'GPU pengganti',minutes:24,estimatedCost:.1252};return res.json(q);
+    q.offer={...q.offer,id:77,name:'GPU pengganti',minutes:68,renderMinutes:58,estimatedCost:.3548,ram:null};return res.json(q);
   }
   assert.equal(req.body.quoteVersion,2);
   rentals.push(req.params.id);
@@ -124,10 +125,8 @@ try{
   assert.notEqual(await page.locator('#vastFeedback').getAttribute('data-error'),null);
   miss='empty';await page.locator('#vastSearch').click();
   await page.getByText(/6 mengenakan biaya transfer dan 1 belum mencantumkan/).waitFor();
-  miss='slow';await page.locator('#vastSearch').click();
-  await page.getByText(/68 menit. Batas Anda 60 menit/).waitFor();
   miss=true;await page.locator('#vastSearch').click();
-  await page.getByText('Tarif terendah yang ditemukan dalam batas waktu Anda').waitFor();
+  await page.getByText('Tarif terendah yang ditemukan dengan transfer gratis').waitFor();
   assert.equal(await page.locator('#vastFeedback').getAttribute('data-error'),null);
   assert.equal(await page.locator('#vastHour').inputValue(),'0.40');
   assert.ok(await page.locator('#vastGenerate').isHidden());assert.equal(uploads.length,2);
@@ -157,7 +156,11 @@ try{
   await page.locator('#vastGenerate').click();
   await page.getByRole('heading',{name:'GPU pengganti'}).waitFor();
   assert.equal(rentals.length,0);assert.equal(quotes.length,2);
-  assert.match(await page.locator('#vastSpecs').innerText(),/24 menit/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/68 menit/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 60 menit/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit/);
+  assert.match(await page.locator('#vastHardware').innerText(),/RAM tidak tercantum/);
+  assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
   await page.locator('#vastGenerate').click();
   await page.locator('#vastTask:not([hidden])').waitFor();assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();
