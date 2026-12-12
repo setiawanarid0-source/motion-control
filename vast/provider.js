@@ -13,7 +13,7 @@ function freeTransfer(offer) {
 }
 
 export function fitsLimits(offer, maxHour) {
-  return freeTransfer(offer) && offer.cpuArch === 'amd64' &&
+  return freeTransfer(offer) && [1,2].includes(offer.gpuCount ?? 1) && offer.cpuArch === 'amd64' &&
     Number.isFinite(offer.hour) && offer.hour > 0 && offer.hour <= maxHour;
 }
 
@@ -22,20 +22,39 @@ function compareOffers(a,b) {
     a.hour - b.hour || b.down - a.down || a.id - b.id;
 }
 
-// Only estimate a selected GPU. A forecast never determines eligibility or changes the lease.
-export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId) {
+// Keep each host / card-count combination once, even if Vast changes its listing ID.
+function shortlist(rows, recent, spec, history) {
+  const keys=new Set(), seen=new Set(recent);
+  const unique=rows.filter(o=>{
+    const key=o.machineId+':'+(o.gpuCount ?? 1);
+    if(keys.has(key))return false;
+    keys.add(key);
+    return true;
+  });
+  const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
+  const pool=fresh.length?fresh:unique;
+  const best=pool.slice(0,5);
+  // Keep the best of each available configuration visible on the first page.
+  const other=pool.find(o=>o.gpuCount!==best[0].gpuCount);
+  if(other && !best.includes(other))best[best.length-1]=other;
+  const choices=best.map(o=>estimateOffer(o,spec,history));
+  return {offer:choices[0],choices,repeated:!fresh.length};
+}
+
+// Estimate only shortlisted GPUs. A forecast never determines eligibility or changes the lease.
+export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[]) {
   const search = async cap => (await provider.search(spec,cap))
     .filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
-  const [selected]=await search(maxHour);
-  if(selected)return {offer:estimateOffer(selected,spec,provider.jobHistory?.())};
+  const selected=await search(maxHour);
+  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.());
 
   const [wider,comparison]=await Promise.allSettled([
     search(Infinity),
     provider.transferSummary?.(spec,maxHour,excludedId)
   ]);
   const candidates=wider.status==='fulfilled'?wider.value:[];
-  const available=candidates.find(o=>o.hour<=maxHour);
-  if(available)return {offer:estimateOffer(available,spec,provider.jobHistory?.())};
+  const available=candidates.filter(o=>o.hour<=maxHour);
+  if(available.length)return shortlist(available,recent,spec,provider.jobHistory?.());
 
   const availability={
     transfer:comparison.status==='fulfilled'?comparison.value:null,
@@ -46,7 +65,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   if(!cheapest)return {availability,alternatives:[]};
   const alternative=estimateOffer(cheapest,spec,provider.jobHistory?.());
   return {availability,alternatives:[{
-    name:alternative.name, hour:alternative.hour, minutes:alternative.minutes, estimatedCost:alternative.estimatedCost,
+    name:alternative.name, gpuCount:alternative.gpuCount, hour:alternative.hour, minutes:alternative.minutes, estimatedCost:alternative.estimatedCost,
     ingress:alternative.ingress, egress:alternative.egress, maxHour:Math.ceil(alternative.hour*10000)/10000, maxMinutes
   }]};
 }
@@ -69,15 +88,17 @@ function hasZeroRates(row) {
 
 export function offerInfo(o, spec) {
   if (!hasZeroRates(o)) return null;
+  // totalHour already covers every card and the requested disk for this offer.
+  const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
-      !Number.isSafeInteger(o.id) || !o.machine_id || Number(o.num_gpus) !== 1 ||
+      !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
       Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
       ![o.gpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
   const memory = Number(o.cpu_ram);
   return {
-    id:o.id, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
+    id:o.id, gpuCount, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
     machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
     ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
@@ -98,7 +119,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const offloadFactor=compact16?1.35:1;
   const fallback=(segments*4.5+spec.duration*.15)*units/relativeSpeed*offloadFactor;
   const samples=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE &&
-    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
+    (j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) && j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec.width===spec.width && j.spec.height===spec.height &&
     segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05 &&
     j.phaseMs?.render>0 && j.phaseMs?.rife>0).map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
     .filter(v=>Number.isFinite(v) && v>0).sort((a,b)=>a-b);
@@ -139,7 +160,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   function listingFilters(spec,maxHour) {
     const n = needs(spec);
-    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{eq:1},
+    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
@@ -162,13 +183,16 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return {checked,paid,missing};
   }
-  async function search(spec, maxHour, id) {
+  async function search(spec, maxHour, id, gpuCount) {
     maxHour ??= DEFAULT_MAX_HOUR;
     const body={...listingFilters(spec,maxHour),inet_down_cost:{eq:0},inet_up_cost:{eq:0},...(id?{id:{eq:id}}:{})};
+    if(id && gpuCount)body.num_gpus={eq:gpuCount};
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
-    const orders = [body.order];
-    if (!id) orders.push([['dlperf','desc'],['gpu_mem_bw','desc']]);
-    const batches = await Promise.allSettled(orders.map(order=>listings({...body,order})));
+    const queries=[body];
+    if(!id)for(const count of [1,2]){
+      queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
+    }
+    const batches = await Promise.allSettled(queries.map(listings));
     const offers = new Map();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     for (const batch of batches) {

@@ -180,7 +180,9 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
             if f.exists():
                 requirements += ['-r', str(f)]
         run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
-        run([sys.executable, '-c', 'import torch; assert torch.cuda.is_available(), "CUDA tidak tersedia"'])
+        count = manifest.get('gpuCount', 1)
+        run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
+             'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
 
     def rife_weights():
         archive = WORK / 'rife.zip'
@@ -272,6 +274,24 @@ def await_output(prompt_id, graph, client, proc, ws):
     raise RuntimeError('Proses ComfyUI berhenti.')
 
 
+def render_env(manifest):
+    env = os.environ.copy()
+    env.pop('VANTA_RIFE_GPU', None)
+    env.pop('VANTA_RIFE_CONFIG', None)
+    if manifest.get('gpuCount', 1) == 2:
+        # Keep the CUDA names provided by the container (ordinals or UUIDs).
+        visible = env.get('CUDA_VISIBLE_DEVICES', '').strip()
+        devices = ['0', '1'] if visible in ('', 'all') else [d.strip() for d in visible.split(',') if d.strip()]
+        if len(devices) < 2 or devices[0] == devices[1]:
+            raise RuntimeError('Dua GPU berbeda diperlukan untuk penawaran ini.')
+        node = manifest['graph']['490']
+        if node['class_type'] != 'VantaRifeEncode':
+            raise RuntimeError('Konfigurasi RIFE dua GPU tidak tersedia.')
+        settings = {k:v for k,v in node['inputs'].items() if k != 'segments'}
+        env.update(CUDA_VISIBLE_DEVICES=devices[0], VANTA_RIFE_GPU=devices[1], VANTA_RIFE_CONFIG=json.dumps(settings))
+    return env
+
+
 def render(manifest):
     graph = manifest['graph']
     log = (WORK / 'comfy.log').open('ab')
@@ -279,7 +299,7 @@ def render(manifest):
     if manifest.get('memoryProfile'):
         memory_flags = ['--cache-none', '--reserve-vram', '2' if manifest.get('compact16') else '1']
     proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags, '--listen', '127.0.0.1', '--port', '8188',
-                             '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log)
+                             '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=render_env(manifest))
     try:
         for _ in range(180):
             if proc.poll() is not None:

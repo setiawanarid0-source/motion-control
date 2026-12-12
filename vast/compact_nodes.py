@@ -1,5 +1,8 @@
 """Single-job Vast output nodes. H3's original floating-point frames stay lossless on disk."""
+import json
+import os
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -8,17 +11,21 @@ def frame_blocks(parts, expected):
     """An even source block aligns the 24→60 timeline; carry one lookahead across every boundary."""
     import numpy as np
     block_size = 8
-    if sum(count for _, count, _, _ in parts) != expected or not parts:
-        raise ValueError('Jumlah frame dari segmen H3 berbeda dari video referensi.')
-    height, width = parts[0][2:]
     def frames():
+        size, total = None, 0
         for path, count, h, w in parts:
-            if (h, w) != (height, width):
+            total += count
+            if count < 1 or total > expected:
+                raise ValueError('Jumlah frame H3 berlebih atau segmen kosong.')
+            size = size or (h, w)
+            if (h, w) != size:
                 raise ValueError('Ukuran segmen H3 berubah.')
             shape = (count, h, w, 3)
             with open(path, 'rb') as stream:
                 for _ in range(shape[0]):
                     yield np.fromfile(stream, dtype=np.float32, count=h*w*3).reshape(h,w,3)
+        if total != expected:
+            raise ValueError('Jumlah frame dari segmen H3 berbeda dari video referensi.')
     source = frames()
     lookahead = next(source)
     for start in range(0, expected, block_size):
@@ -56,6 +63,97 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
         tmp.unlink(missing_ok=True)
 
 
+def pixels(segments, frames, output_frames, model, batch_size, report):
+    import torch
+    written = 0
+    for chunk, take in frame_blocks(segments, frames):
+        take = min(take, output_frames-written)
+        with torch.amp.autocast('cuda'):
+            result = model.interpolate_frames(torch.from_numpy(chunk), 24, 60, 1.0, batch_size=batch_size)
+        if len(result) < take:
+            raise ValueError('Jumlah frame keluaran RIFE kurang.')
+        for frame in result[:take]:
+            yield (frame.clamp(0,1)*255).to(torch.uint8).contiguous().cpu().numpy().tobytes()
+        written += take
+        report(written)
+        del result
+
+
+def result_ui(output):
+    return {'ui': {'gifs': [{'filename': output.name,'subfolder':'','type':'output'}]}, 'result': ()}
+
+
+class DualRife:
+    """Feed completed float32 files to a dedicated CUDA process as H3 advances."""
+    def __init__(self, folders):
+        self.output = Path(folders.get_output_directory()) / 'Vanta-E3-60.mp4'
+        self.progress = Path(folders.get_temp_directory()) / 'rife-progress'
+        self.parts = []
+        env = os.environ.copy()
+        env['CUDA_VISIBLE_DEVICES'] = env.pop('VANTA_RIFE_GPU')
+        env.pop('VANTA_JOB_TOKEN', None)
+        env.pop('VANTA_JOB_URL', None)
+        self.process = subprocess.Popen(
+            [sys.executable, __file__, str(self.output), str(self.progress),
+             str(Path(folders.get_input_directory()) / 'guide.mp4'), str(folders.models_dir)],
+            env=env, stdin=subprocess.PIPE, text=True)
+
+    def submit(self, part):
+        self.parts.append(part[0])
+        try:
+            self.process.stdin.write(json.dumps(part) + '\n')
+            self.process.stdin.flush()
+        except BrokenPipeError as exc:
+            raise RuntimeError('Proses RIFE pada GPU kedua berhenti.') from exc
+
+    def finish(self, report):
+        try:
+            self.process.stdin.close()
+            while self.process.poll() is None:
+                if self.progress.is_file():
+                    report(int(self.progress.read_text()))
+                try:
+                    self.process.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+            if self.process.returncode != 0 or not self.output.is_file():
+                raise RuntimeError('RIFE pada GPU kedua gagal menyelesaikan MP4.')
+            if self.progress.is_file():
+                report(int(self.progress.read_text()))
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            self.progress.unlink(missing_ok=True)
+            for path in self.parts:
+                Path(path).unlink(missing_ok=True)
+
+
+def run_rife(output, progress, guide, models):
+    # Only GPU 2 is visible in this child. Use the same pinned VFI wrapper and weights as Comfy.
+    import torch
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ComfyUI-VFI'))
+    from rife.rife_comfyui_wrapper import RIFEWrapper
+    if torch.cuda.device_count() != 1:
+        raise RuntimeError('GPU kedua tidak tersedia untuk RIFE.')
+    cfg = json.loads(os.environ['VANTA_RIFE_CONFIG'])
+    frames, target = cfg['frames'], cfg['output_frames']
+    if target not in (frames*5//2, frames*5//2-1):
+        raise ValueError('Jumlah frame MP4 tidak sesuai dengan referensi.')
+    model = RIFEWrapper(str(models / 'rife' / cfg['model_name']), use_fp16=True)
+    first = json.loads(sys.stdin.readline())
+    def parts():
+        yield first
+        for line in sys.stdin:
+            yield json.loads(line)
+    def report(value):
+        tmp = progress.with_suffix('.tmp')
+        tmp.write_text(str(value))
+        tmp.replace(progress)
+    stream = pixels(parts(), frames, target, model, cfg['batch_size'], report)
+    encode_mp4(output, stream, first[3], first[2], target, frames/24, guide if cfg['audio'] else None, cfg['crf'])
+
+
 class VantaStoreSegment:
     @classmethod
     def INPUT_TYPES(cls):
@@ -74,7 +172,12 @@ class VantaStoreSegment:
         with tempfile.NamedTemporaryFile(dir=folder_paths.get_temp_directory(), delete=False, suffix='.rgbf') as f:
             for frame in images:
                 frame.detach().to(device='cpu', dtype=torch.float32).contiguous().numpy().tofile(f)
-        return ((*previous, (f.name, count, h, w)), next_start)
+        part = (f.name, count, h, w)
+        if os.environ.get('VANTA_RIFE_GPU'):
+            pipeline = previous or DualRife(folder_paths)
+            pipeline.submit(part)
+            return (pipeline, next_start)
+        return ((*previous, part), next_start)
 
 
 class VantaRifeEncode:
@@ -91,39 +194,33 @@ class VantaRifeEncode:
 
     def encode(self, segments, frames, output_frames, audio, crf, model_name, batch_size):
         import folder_paths
-        import torch
         from comfy import model_management
         from comfy.utils import ProgressBar
         from nodes import NODE_CLASS_MAPPINGS as catalog
         model_management.unload_all_models()
         model_management.soft_empty_cache()
+        if isinstance(segments, DualRife):
+            segments.finish(ProgressBar(output_frames).update_absolute)
+            return result_ui(segments.output)
         rife = catalog['RIFEInterpolation']()
         if output_frames not in (frames*5//2, frames*5//2-1):
             raise ValueError('Jumlah frame MP4 tidak sesuai dengan referensi.')
         model = rife._get_or_load_model(model_name, use_fp16=True)
         h, w = segments[0][2:]
         output = Path(folder_paths.get_output_directory()) / 'Vanta-E3-60.mp4'
-        def pixels():
-            progress = ProgressBar(output_frames)
-            written = 0
-            for chunk, take in frame_blocks(segments, frames):
-                take = min(take, output_frames-written)
-                with torch.amp.autocast('cuda'):
-                    result = model.interpolate_frames(torch.from_numpy(chunk), 24, 60, 1.0, batch_size=batch_size)
-                if len(result) < take:
-                    raise ValueError('Jumlah frame keluaran RIFE kurang.')
-                for frame in result[:take]:
-                    yield (frame.clamp(0,1)*255).to(torch.uint8).contiguous().cpu().numpy().tobytes()
-                written += take
-                progress.update_absolute(written)
-                del result
         try:
             guide = Path(folder_paths.get_input_directory()) / 'guide.mp4' if audio else None
-            encode_mp4(output, pixels(), w, h, output_frames, frames/24, guide, crf)
+            progress = ProgressBar(output_frames)
+            stream = pixels(segments, frames, output_frames, model, batch_size, progress.update_absolute)
+            encode_mp4(output, stream, w, h, output_frames, frames/24, guide, crf)
         finally:
             for path, *_ in segments:
                 Path(path).unlink(missing_ok=True)
-        return {'ui': {'gifs': [{'filename': output.name,'subfolder':'','type':'output'}]}, 'result': ()}
+        return result_ui(output)
 
 
 NODE_CLASS_MAPPINGS = {'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
+
+
+if __name__ == '__main__':
+    run_rife(*map(Path, sys.argv[1:]))
