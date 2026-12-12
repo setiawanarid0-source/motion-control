@@ -67,6 +67,31 @@ class DownloadTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_rejects_false_mp4_receipts(self):
+        html = Mock(status_code=200)
+        html.json.side_effect = ValueError('not JSON')
+        self.assertIsNone(worker.read_receipt(html, self.digest, 6))
+        for code, sha, length, received in [(202, self.digest, 6, True), (200, 'f'*64, 6, True),
+                                           (200, self.digest, 5, True), (200, self.digest, 6, 1)]:
+            reply = Mock(status_code=code)
+            reply.json.return_value = dict(received=received, sha256=sha, bytes=length)
+            self.assertIsNone(worker.read_receipt(reply, self.digest, 6))
+
+    def test_lost_final_response_resumes_without_resending(self):
+        self.dest.write_bytes(b'abcdef')
+        before = Mock(status_code=200)
+        before.json.return_value = dict(received=False, offset=3, sha256=self.digest)
+        after = Mock(status_code=200)
+        after.json.return_value = dict(received=True, bytes=6, sha256=self.digest)
+        http.get.side_effect = [before, after]
+        http.put.reset_mock()
+        http.put.side_effect = ConnectionError()
+        worker.deliver(self.dest)
+        self.assertEqual(http.put.call_count, 1)
+        self.assertEqual(http.put.call_args.kwargs['data'], b'def')
+        self.assertEqual(http.put.call_args.kwargs['headers']['Content-Range'], 'bytes 3-5/6')
+        self.assertFalse(http.put.call_args.kwargs['allow_redirects'])
+
     def test_resume(self):
         http.get.side_effect = [Reply(200, [b'abc', ConnectionError()]), Reply(206, [b'def'], 'bytes 3-5/6')]
         worker.download(self.url, self.dest, self.digest)

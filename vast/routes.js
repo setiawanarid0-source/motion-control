@@ -3,9 +3,9 @@ import multer from 'multer';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
+import { confirmed, createDelivery } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, MAX_MINUTES } from './provider.js';
@@ -52,9 +52,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       catch { viewers.delete(res);res.destroy(); }
     }
   }
-  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>results.exists(j,{size:j.pendingProof.bytes,sha256:j.sha256})});
+  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j)});
   const notifications=createRentalNotifications(dir,origin);
-  const owner=express.Router(),worker=express.Router(), receiving=new Set();
+  const owner=express.Router(),worker=express.Router();
+  const delivery=createDelivery({dir,jobs,results,verify,updateLease});
   const configured=()=>Boolean(getKey() || override);
   function ready() {
     if (!configured()) throw bad('Hubungkan akun Vast.ai terlebih dahulu.',503);
@@ -166,9 +167,17 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
     if(req.query.download==='1')res.attachment('Vanta-E3-60fps-'+j.taskId+'.mp4');
+    const copy=delivery.local(j);
+    if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
   });
   owner.use(errorHandler);
+  worker.get('/:id/receipt',(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    const j=jobs.get(req.params.id), header=req.headers.authorization || '';
+    if(!header.startsWith('Bearer ') || !jobs.authorizeReceipt(j,header.slice(7)))return res.sendStatus(403);
+    res.json(delivery.receipt(j));
+  });
   worker.use('/:id',(req,res,next)=>{
     res.set('Cache-Control','private, no-store');
     const j=jobs.get(req.params.id), header=req.headers.authorization || '';
@@ -190,37 +199,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob;jobs.event(j,req.body?.stage,String(req.body?.detail || ''),req.body?.progress);
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
+    if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});
   });
-  worker.put('/:id/result',async(req,res)=>{
-    const j=req.vastJob, sha=String(req.headers['x-content-sha256'] || '');
-    if (!/^[a-f0-9]{64}$/.test(sha)) throw bad('Checksum MP4 wajib diisi.');
-    if (j.verified && j.sha256===sha) return res.json({received:true});
-    if (j.state==='releasing' || j.verified) throw bad('Tugas sudah ditutup.',410);
-    if (receiving.has(j.id)) throw bad('Transfer sebelumnya masih diproses.',409);
-    const limit=4*1024**3, length=Number(req.headers['content-length']);
-    if (!Number.isSafeInteger(length) || length<=0 || length>limit) throw bad('Ukuran MP4 tidak valid.',413);
-    receiving.add(j.id);
-    const tmp=path.join(os.tmpdir(),'vanta-vast-'+randomUUID()+'.mp4');
-    try {
-      let size=0;const hash=createHash('sha256');
-      const check=new Transform({transform(chunk,_enc,cb){size+=chunk.length;hash.update(chunk);
-        if(size>length)return cb(bad('MP4 melebihi ukuran kiriman.',413));cb(null,chunk);}});
-      await pipeline(req,check,fs.createWriteStream(tmp,{flags:'wx',mode:0o600}));
-      if(size!==length || hash.digest('hex')!==sha)throw bad('Checksum atau ukuran MP4 tidak sesuai.',422);
-      let verified;try {verified=await verify(tmp,j.spec);}catch(e){throw bad(e.message,422);}
-      if (j.state==='releasing') throw bad('Sewa sudah ditutup.',410);
-      if (j.sha256 && j.sha256!==sha) throw bad('MP4 percobaan ulang berbeda.',409);
-      jobs.save(j,{state:'returning',pendingProof:{...verified,bytes:size},sha256:sha,finishedAt:j.finishedAt || new Date().toISOString()});
-      await results.mirror(j,{sourceFile:tmp,sha256:sha,size});
-      if (!await results.exists(j,{size,sha256:sha})) throw bad('Salinan MP4 di Vanta belum terkonfirmasi.',503);
-      jobs.save(j,{state:'releasing',error:null,pendingProof:null,verified:{...verified,bytes:size}});
-      res.json({received:true});updateLease(j);
-    } finally {receiving.delete(j.id);await fs.promises.rm(tmp,{force:true});}
-  });
+  worker.put('/:id/result',delivery.receive);
   worker.use(errorHandler);
   if(watch){
     const poll=()=>{
       for (const j of jobs.list()){
+        if(j.upload)void delivery.recover(j).catch(()=>{});
         const decision=jobs.decisionOffer(j);
         if(decision)void notifications.notify(j,decision).catch(()=>{});
       }
@@ -229,5 +215,5 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     setInterval(()=>void poll().catch(()=>{}),20000).unref();
     void poll().catch(()=>{});
   }
-  return {owner,worker,jobs,revision};
+  return {owner,worker,jobs,revision,recover:delivery.recover};
 }
