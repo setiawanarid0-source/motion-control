@@ -606,6 +606,7 @@
     const mode={prepared:'paket terverifikasi',fallback:'pemasangan cadangan',standard:'pemasangan standar'};
     const elapsed=ms=>ms<60000?number(ms/1000)+' detik':number(ms/60000)+' menit';
     const rows=[['Model dan RIFE',p.done+'/'+p.total+' berkas siap · '+p.cached+' dari cache · '+number(p.bytes/1e9)+' GB diunduh']];
+    if(p.done<p.total && p.mbps!=null)rows.push(['Unduhan model saat ini',p.mbps>0?number(p.mbps)+' Mbps':'Belum ada data baru']);
     if(p.parallel)rows.push(['Unduhan paralel',p.parallel+' model besar']);
     if(p.installMs)rows.push(['Program siap dalam',elapsed(p.installMs)+(mode[p.runtimeKind]?' · '+mode[p.runtimeKind]:'')]);
     if(p.modelMs)rows.push(['Model siap dalam',elapsed(p.modelMs)]);
@@ -644,7 +645,7 @@
     const focus=new URLSearchParams(location.search).get('decision');
     const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;

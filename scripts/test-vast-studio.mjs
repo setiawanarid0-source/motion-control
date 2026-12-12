@@ -1235,6 +1235,20 @@ test('authenticated worker keeps preparation measurements on restart, ignores la
   assert.equal(j.state,'render');assert.equal(j.deadline,deadline);
 });
 
+test('download speed is computed from authenticated byte deltas and remains separate from price and progress',async t=>{
+  let now=1e12;
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[offer],rent:async()=>123}});
+  const j=await jobs.generate(jobs.createQuote(quote()));
+  jobs.startup(j,'packages');
+  const send=bytes=>jobs.heartbeat(j,{bytes,cached:0,done:0,total:7,mbps:9999});
+  send(0);assert.equal(j.preparation.mbps,undefined);
+  now+=20000;send(500000000);assert.equal(j.preparation.mbps,200);
+  const progress=j.progressAt;
+  now+=20000;send(500000000);assert.equal(j.preparation.mbps,0);assert.equal(j.progressAt,progress);
+  now+=20000;send(750000000);assert.equal(j.preparation.mbps,100);
+  assert.equal(j.offer.hour,offer.hour);
+});
+
 test('older instance listings can omit status_msg without breaking lease checks',async()=>{
   const columns=[];
   const provider=createVastProvider(()=>'test',async url=>{

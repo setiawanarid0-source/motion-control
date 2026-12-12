@@ -9,6 +9,7 @@ from pathlib import Path
 
 import worker
 
+# Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
 worker.prepare_tools({})
 for repo in list(worker.REPOS)[1:]:
     worker.clone(repo)

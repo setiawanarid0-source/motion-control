@@ -219,6 +219,8 @@ def download(url, dest, digest=None, private=False, track=False):
             except OSError:
                 continue
     partial = dest.with_name(dest.name + '.partial')
+    if partial.is_symlink():
+        partial.unlink()
     if (track and not private and digest and dest.parent.name in {'diffusion_models', 'text_encoders'}
             and cached_weight(url) and not partial.exists() and ranged_weight(url, partial, digest)):
         partial.replace(dest)
@@ -308,7 +310,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
 
 def prepared_wheels(lock):
     """Fetch pre-resolved wheels concurrently with OS tools and pinned source code."""
-    if not lock or lock.get('python') != list(sys.version_info[:2]):
+    if not isinstance(lock, dict) or lock.get('python') != list(sys.version_info[:2]):
         return None
     if lock.get('repos') != {key: list(value) for key, value in REPOS.items()}:
         return None
@@ -321,7 +323,7 @@ def prepared_wheels(lock):
     except importlib.metadata.PackageNotFoundError:
         return None
     wheels = lock.get('wheels')
-    if not wheels or len(wheels) > 256:
+    if not isinstance(wheels, list) or not wheels or len(wheels) > 256:
         return None
     folder = WORK / 'wheels'
     folder.mkdir(exist_ok=True)
@@ -336,6 +338,8 @@ def prepared_wheels(lock):
                     or not re.fullmatch(r'[0-9a-f]{64}', digest)):
                 raise ValueError('Unexpected package metadata')
             path = folder / url.split('/')[-1]
+            if path.is_symlink():
+                path.unlink()
             if path.is_file() and hash_file(path).hexdigest() == digest:
                 return path
             with requests.get(url, stream=True, allow_redirects=False, timeout=(6, 18)) as r:
