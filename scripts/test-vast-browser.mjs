@@ -4,6 +4,7 @@ import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
 import {comparison15s,host,referenceRun,video as trialVideo} from './simulate-vast-cost.mjs';
+import {revision} from '../vast/workflow.js';
 import {findGpuOptions} from '../vast/provider.js';
 
 const app=express(), jobs=[], quotes=[], rentals=[];
@@ -63,7 +64,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     alternatives:miss===true?[{name:'GPU alternatif',ingress:0,egress:0,hour:.5,minutes:45,estimatedCost:.375,maxHour:.5,maxMinutes:60}]:[]});
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly-free-transfer',sourceId:src.id,mediaExpires:src.expires,
     maxHour:req.body.maxHour===null?null:Number(req.body.maxHour),maxBudget:req.body.maxBudget,state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
-    spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
+    spec:{revision,width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',down:1100,setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
   if(job.maxHour===.39){
     // Real quote comparison logic, in-memory offers. No marketplace or worker.
@@ -143,6 +144,7 @@ try{
   await page.goto(base);
   const cards=page.locator('#workflowList > .workflow-card'),vast=cards.nth(0),rife=cards.nth(1);
   assert.deepEqual((await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.workflow))).slice(0,3),['vastAkatzE3','rife60','motionflyHD']);
+  assert.match(await vast.textContent(),/Turbo8 tekstur E · 60 FPS/);
   assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
   const initial=page.url();
   const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');
@@ -594,5 +596,5 @@ try{
   await page.getByText('Kunci ini dikelola di Railway.').waitFor();
   assert.ok(await page.locator('#vastKeyForm').isHidden());
   assert.equal(saves,1);assert.deepEqual(errors,[]);
-  console.log('PASS: Akatz E v3 above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
+  console.log('PASS: Turbo8 texture E above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
 }finally{releaseOffer();await browser.close();server.close();}

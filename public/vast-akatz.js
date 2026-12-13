@@ -4,9 +4,11 @@
   const usd = value => new Intl.NumberFormat('id-ID', {style:'currency',currency:'USD',minimumFractionDigits:3,maximumFractionDigits:4}).format(value);
   const number = value => new Intl.NumberFormat('id-ID', {maximumFractionDigits:1}).format(value);
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-  const workflow = 'Akatz E v3 · 60 FPS';
+  // Old history entries belong to E v3 even after the workflow card changes.
+  const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
+  const workflow=job=>textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
-    boot:'Menunggu konfirmasi mesin',setup:'Menyiapkan model dan referensi',render:'Merender Akatz E v3',rife:'Interpolasi RIFE',
+    boot:'Menunggu konfirmasi mesin',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
     releasing:'Melepas GPU',done:'MP4 diterima · GPU dilepas',failed:'Gagal'};
   function stageLabel(job){
@@ -368,7 +370,7 @@
     const limit=rate(result.maxHour)+'/jam untuk '+result.maxMinutes+' menit';
     let summary='Belum ada GPU dengan transfer gratis hingga '+limit+'.';
     if(transfer?.checked===0){
-      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi E v3 hingga '+limit+'.';
+      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Turbo8 tekstur E hingga '+limit+'.';
     }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
       const reasons=[];
       if(transfer.paid)reasons.push(transfer.paid+' mengenakan biaya transfer');
@@ -851,6 +853,7 @@
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
     const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.resources?.at,job.forecast?.basis,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
+    el('TaskTitle').textContent='VAST.AI · '+workflow(job);
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;
     // A later billing report must not detach an already playing MP4.
@@ -913,6 +916,10 @@
           rememberSource({id:found.sourceId,expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
         if(!videoDuration && found.spec.duration>0)videoDuration=found.spec.duration;
         fillDefaults();
+        if(!textureE(found)){
+          showQuote(null,'Turbo8 tekstur E sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
+          return;
+        }
         if(!validMinutes(found.maxMinutes) || found.maxBudget==null){
           showQuote(null,'Periksa batas sewa lalu cari GPU lagi. Referensi Anda masih tersimpan.');
           return;
@@ -964,7 +971,7 @@
     }
   }
   function historyItems(){
-    return jobs.map(j=>({provider:'vast',taskId:j.id,workflow,startedAt:new Date(j.started).toISOString(),
+    return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{

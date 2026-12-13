@@ -4,7 +4,7 @@ import webpush from 'web-push';
 import {bad} from './jobs.js';
 
 const providers=['fcm.googleapis.com','push.services.mozilla.com','push.apple.com','notify.windows.com'];
-const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender E v3',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
+const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender Akatz',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
 
 function validSubscription(sub) {
   try {
