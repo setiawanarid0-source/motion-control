@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
+import {compare,host,referenceRun,video as trialVideo} from './simulate-vast-cost.mjs';
 
 const app=express(), jobs=[], quotes=[], rentals=[];
 const upload=multer().fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
@@ -59,6 +60,13 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',down:1100,setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
+  if(job.maxHour===.39){
+    // Real quote comparison logic, in-memory offers. No marketplace or worker.
+    job.spec={...job.spec,...trialVideo(1440)};
+    const rows=[referenceRun.offer,host(2,.285,2,{machine_id:1}),host(3,.20,1,
+      {gpu_name:'RTX 5070 Ti',gpu_mem_bw:734.6,inet_down:180})];
+    Object.assign(job,await compare(rows,job.spec,[referenceRun],job.maxHour,job.maxMinutes));
+  }
   if(job.maxHour>=.50){
     job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
@@ -181,7 +189,7 @@ try{
   await page.locator('#vastSearch:enabled').waitFor();
   assert.ok(await page.locator('#vastGenerate').isDisabled());
   assert.ok(await page.locator('#vastSelected').isHidden());
-  await page.locator('#vastMinutes').fill('60');
+  assert.equal(await minutes.inputValue(),'60','Replacing a saved reference starts a fresh lease window');
   miss='offline';await page.locator('#vastSearch').click();
   await page.getByText('Vast.ai sedang tidak bisa dihubungi.',{exact:true}).waitFor();
   assert.notEqual(await page.locator('#vastFeedback').getAttribute('data-error'),null);
@@ -199,6 +207,7 @@ try{
   assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi biaya sewa/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Gratis/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,2296/);
+  assert.match(await page.locator('#vastComparison').innerText(),/0,1038 lebih hemat dan 4 menit lebih lambat/);
   assert.match(await page.locator('#vastLeaseNote').innerText(),/kehabisan waktu setelah 60 menit/);
   assert.match(await page.locator('#vastLeaseNote').innerText(),/ComfyUI pernah berhenti sebelum menghasilkan MP4/);
   await page.getByText('Rincian GPU dan biaya').click();
@@ -220,6 +229,7 @@ try{
   await page.locator('#vastList input[value="43"]').check();
   assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,50/);
+  assert.match(await page.locator('#vastComparison').innerText(),/0,1038 lebih mahal dan 4 menit lebih cepat/);
   assert.equal(rentals.length,0);
   await page.setViewportSize({width:800,height:440});
   await page.locator('#vastGenerate').click();
@@ -233,6 +243,7 @@ try{
   assert.ok(await feedback.evaluate(e=>e.getBoundingClientRect().bottom<=innerHeight+1));
   assert.equal(rentals.length,0);assert.equal(quotes.length,2);
   assert.match(await page.locator('#vastSpecs').innerText(),/68 menit/);
+  assert.ok(await page.locator('#vastComparison').isHidden());
   assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 60 menit/);
   assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit/);
   assert.match(await page.locator('#vastHardware').innerText(),/RAM tidak tercantum/);
@@ -305,11 +316,18 @@ try{
   jobs[0].alert=null;
   await page.setViewportSize({width:1280,height:900});
   const deadline=Date.now()+240000;
-  Object.assign(jobs[0],{state:'render',deadline,progress:{segment:3,segments:4,value:5,max:8,at:Date.now(),stepMs:194000},
+  Object.assign(jobs[0],{state:'render',deadline,
+    resources:{at:Date.now(),cpuCores:3.5,cpuLimit:8,ramMiB:14500,freeDiskMiB:15360,gpus:[{use:95,usedMiB:12288,totalMiB:16384}]},
+    forecast:{basis:'steps',finishAt:deadline+180000,total:.35,exceedsLease:true},progress:{segment:3,segments:4,value:5,max:8,at:Date.now(),stepMs:194000},
     decision:{deadline,minutes:10,extraRental:.1,projectedTotal:.455}});
   await page.evaluate(()=>window.vantaVast.refresh());
   const notice=page.locator('#vastDecisions');
   assert.match(await page.locator('#vastJob').innerText(),/194 detik per langkah.*melewati batas sewa/);
+  const liveText=await page.evaluate(()=>window.vantaVast.historyItems()[0].details.flat().join(' '));
+  assert.match(liveText,/GPU 1 95% · VRAM 12 \/ 16 GiB/);
+  assert.match(liveText,/Perkiraan lewat batas 3 menit/);
+  assert.match(liveText,/CPU terpakai 3,5 \/ 8 vCPU/);
+  assert.match(liveText,/laju langkah H3/);
   assert.match(await notice.innerText(),/segmen 3\/4.*langkah 5\/8/);
   assert.match(await notice.innerText(),/0,455/);
   await notice.getByRole('button',{name:'Lanjutkan +10 menit',exact:true}).click();
@@ -414,6 +432,37 @@ try{
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(rentals.length,1);
+  const beforeComparison=generationRequests;
+  await minutes.fill('60');
+  await page.locator('#vastHour').fill('0.39');
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(uploads.length,2);
+  assert.equal(await page.locator('#vastList input:checked').inputValue(),'2');
+  assert.match(await page.locator('#vastList label').first().innerText(),/Paling hemat · Tercepat/);
+  assert.match(await page.locator('#vastComparison').innerText(),/lebih hemat dan .*lebih cepat/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Proyeksi dari 1 render 1× GPU/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/110 menit.*sudah dihitung dalam total/);
+  const hardware=page.locator('#vastHardware');
+  assert.match(await hardware.textContent(),/13 segmen H3.*1.544 frame diproses.*3.600 frame akhir/);
+  assert.match(await hardware.textContent(),/10.174 detik/);
+  for(const width of [360,800,1280]){
+    await page.setViewportSize({width,height:900});
+    for(const id of ['#vastList','#vastSelected','#vastComparison']){
+      assert.ok(await page.locator(id).evaluate(n=>n.scrollWidth<=n.clientWidth+1),id+' overflows at '+width);
+    }
+  }
+  await minutes.fill('175');
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(uploads.length,2);
+  await page.locator('#vastList input[value="1"]').check();
+  assert.match(await page.locator('#vastComparison').innerText(),/lebih mahal dan .*lebih lambat/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/0,8253/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/2× RTX 5080 diperkirakan selesai dalam 170 menit/);
+  assert.equal(await minutes.inputValue(),'175');
+  assert.equal(generationRequests,beforeComparison);
+  assert.equal(rentals.length,1);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
   await balance.getByText(/0,00/).waitFor();

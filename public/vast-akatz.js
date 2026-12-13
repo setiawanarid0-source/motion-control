@@ -31,7 +31,10 @@
       Number.isFinite(new Date(Date.now()+minutes*60000).getTime());
   }
   const savedMinutes=sessionStorage.getItem(minuteKey);
-  if(validMinutes(savedMinutes))el('Minutes').value=savedMinutes;
+  function resetLease() {
+    el('Minutes').value=el('Minutes').defaultValue;
+    sessionStorage.removeItem(minuteKey);
+  }
   const rate=value=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4}).format(value);
   let noMatch=false,checkingGpu=false;
   const hourKey='vanta.vast.maxHour';
@@ -46,6 +49,7 @@
     const stored=JSON.parse(sessionStorage.getItem(sourceKey));
     if(stored?.id && stored.expires>Date.now())savedSource=stored;
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
+  if(savedSource && validMinutes(savedMinutes))el('Minutes').value=savedMinutes;
   function rememberSource(record) {
     savedSource=record;
     if(record)sessionStorage.setItem(sourceKey,JSON.stringify(record));
@@ -117,6 +121,35 @@
   function withinBudget(job) {
     return hasFreeTransfer(job) && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour;
   }
+  const seconds=o=>o.estimatedSeconds ?? o.minutes*60;
+  function renderBasis(e) {
+    if(e.samples)return 'Median '+e.samples+' render selesai dengan GPU, jumlah kartu, jumlah frame dan ukuran setara.';
+    if(e.scaledSamples)return 'Proyeksi dari '+e.scaledSamples+' render '+(e.fromSingle?'1× GPU':'dengan konfigurasi serupa')+
+      ', disesuaikan dengan beban video ini.'+(e.fromSingle?' Waktu 2× GPU belum terukur untuk tugas ini.':'');
+    if(e.h3Samples)return 'Waktu H3 diproyeksikan dari '+e.h3Samples+' render. RIFE masih perkiraan awal.';
+    return 'Perkiraan awal. Belum ada pengukuran yang sebanding.';
+  }
+  function showComparison(job) {
+    const info=el('Comparison'), o=job.offer, choices=job.choices || [];
+    info.hidden=true;
+    info.textContent='';
+    if(choices.length<2)return;
+    const cheapest=choices.reduce((a,b)=>b.estimatedCost<a.estimatedCost?b:a);
+    const fastest=choices.reduce((a,b)=>seconds(b)<seconds(a)?b:a);
+    const lowestRate=choices.reduce((a,b)=>b.hour<a.hour?b:a);
+    const other=[cheapest,lowestRate,fastest,choices.find(c=>c.gpuCount!==o.gpuCount),...choices]
+      .find(c=>c && c.id!==o.id);
+    if(!other)return;
+    const deltaCost=Math.round((o.estimatedCost-other.estimatedCost)*10000)/10000;
+    const deltaSeconds=seconds(o)-seconds(other);
+    const price=usd(Math.abs(deltaCost))+(deltaCost<0?' lebih hemat':' lebih mahal');
+    const time=deltaSeconds===0?'waktunya sama':(Math.abs(deltaSeconds)<60?'kurang dari 1':number(Math.abs(deltaSeconds)/60))+
+      ' menit lebih '+(deltaSeconds<0?'cepat':'lambat');
+    const difference=deltaCost===0?(deltaSeconds===0?'sama cepat dan sama hemat':time+' dengan biaya yang sama'):
+      deltaSeconds===0?price+' untuk waktu yang sama':price+' dan '+time;
+    info.textContent='Dibanding '+gpuName(other)+' ('+rate(other.hour)+'/jam), pilihan ini diperkirakan '+difference+'.';
+    info.hidden=false;
+  }
   function showChoices(job) {
     const choices=job?.choices || [];
     el('Choices').hidden=choices.length<2;
@@ -124,7 +157,7 @@
     list.replaceChildren();
     if(choices.length<2)return;
     const cheapest=Math.min(...choices.map(o=>o.estimatedCost));
-    const quickest=Math.min(...choices.map(o=>o.minutes));
+    const quickest=Math.min(...choices.map(seconds));
     for(const o of choices){
       const row=elem('label'), radio=elem('input'), info=elem('span');
       radio.type='radio';radio.name='vastOffer';radio.value=String(o.id);
@@ -132,16 +165,20 @@
       radio.onchange=()=>{
         if(!busy && radio.checked && quote?.id===job.id)showQuote({...job,offer:o},null,true);
       };
-      info.append(elem('strong',gpuName(o)),elem('b',rate(o.hour)+'/jam'),
-        elem('small','±'+o.minutes+' menit · ±'+usd(o.estimatedCost)+' total'+(o.minutes>job.maxMinutes?' · Melebihi '+job.maxMinutes+' menit':'')),
+      info.append(elem('strong',gpuName(o)),elem('b','≈ '+usd(o.estimatedCost)+' total'),
+        elem('small','±'+o.minutes+' menit'+(o.setupMinutes>0?' termasuk ±'+number(o.setupMinutes)+' menit persiapan':'')+' · '+rate(o.hour)+'/jam'),
         elem('small',number(o.vram)+' GB per GPU · '+(o.region || 'Mesin #'+o.machineId)));
-      if(o.setupMinutes>0)info.append(elem('small','Termasuk ±'+number(o.setupMinutes)+' menit persiapan'));
-      const badges=[o.minutes===quickest?'Tercepat':'',o.estimatedCost===cheapest?'Total terendah':''].filter(Boolean);
-      if(o.estimate?.interrupted)
-        info.append(elem('em','Render serupa pernah berhenti sebelum MP4 selesai'));
-      else if(o.estimate?.missedMinutes)
-        info.append(elem('em','Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit'));
-      else if(badges.length && choices.some(x=>x.minutes!==o.minutes || x.estimatedCost!==o.estimatedCost))
+      if(o.minutes>job.maxMinutes){
+        const late=elem('small','Sekitar '+(o.minutes-job.maxMinutes)+' menit melebihi sewa awal');
+        late.className='vast-late';info.append(late);
+      }
+      const badges=[o.recommendation==='speed'?'Hemat waktu':o.recommendation==='risk'?'Risiko lebih rendah':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
+      if(o.estimate?.hostFailures || o.estimate?.interrupted || o.estimate?.missedMinutes){
+        const risk=elem('small',o.estimate.hostFailures?'Mesin ini pernah bermasalah pada '+o.estimate.hostFailures+' tugas':o.estimate.interrupted?'Render serupa pernah berhenti sebelum MP4 selesai':
+          'Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit');
+        risk.className='vast-late';info.append(risk);
+      }
+      if(badges.length && choices.some(x=>seconds(x)!==seconds(o) || x.estimatedCost!==o.estimatedCost))
         info.append(elem('em',badges.join(' · ')+' menurut estimasi'));
       row.append(radio,info);list.append(row);
     }
@@ -164,30 +201,44 @@
         const keys=(job.choices || [o]).filter(c=>c.machineId).map(machineKey);
         recent=[...new Set([...recent,...keys])].slice(-300);
       }
+      showComparison(job);
       const extraMinutes=o.minutes-job.maxMinutes;
+      const withinLease=extraMinutes>0 && job.choices?.find(c=>c.minutes<=job.maxMinutes);
+      const tooShort=o.availableUntil && o.availableUntil<Date.now()+seconds(o)*1000;
       pairs(el('Specs'),[['Tarif mesin + disk',rate(o.hour)+'/jam'],
-        ...(o.gpuCount===2?[['Pembagian tugas','GPU 1 merender H3. GPU 2 mulai RIFE 60 FPS setelah segmen pertama siap.']]:[]),['Perkiraan selesai',o.minutes+' menit termasuk persiapan'],
-        ...(o.estimate?[['Dasar waktu render',o.estimate.samples?'Median dari '+o.estimate.samples+' tugas serupa dengan model dan jumlah GPU yang sama':'Perkiraan awal, belum ada hasil sebanding']]:[]),
+        ['Perkiraan selesai',o.minutes+' menit termasuk persiapan dan pengiriman MP4'],
+        ...(o.estimate?[['Dasar waktu render',renderBasis(o.estimate)]]:[]),
         ['Transfer masuk dan keluar','Gratis'],
         ['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh'],
         ['Estimasi biaya sewa hingga selesai',usd(o.estimatedCost)]]);
       el('LeaseNote').textContent=[
+        o.estimate?.hostFailures?'Mesin ini pernah gagal secara teknis. Belum ada render sukses berikutnya pada konfigurasi ini.':'',
         o.estimate?.interrupted?'Pada GPU sejenis, ComfyUI pernah berhenti sebelum menghasilkan MP4 untuk tugas serupa.':'',
         o.estimate?.missedMinutes?'Pada GPU sejenis, tugas serupa pernah kehabisan waktu setelah '+o.estimate.missedMinutes+' menit.':'',
-        extraMinutes>0?'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit.':'',
-        o.availableUntil && o.availableUntil<Date.now()+(job.maxMinutes+10)*60000?
-          'Sisa waktu mesin ini terbatas. Perpanjangan 10 menit mungkin tidak tersedia.':
-          extraMinutes>0 || o.estimate?.missedMinutes?'Menjelang batas sewa, Anda bisa memperpanjang atau berhenti. Tanpa persetujuan, GPU dilepas saat batas tercapai.':''
+        extraMinutes>0?'Estimasi melebihi sewa awal sekitar '+extraMinutes+' menit. Tambahan sekitar '+
+          usd((seconds(o)-job.maxMinutes*60)*o.hour/3600)+' sudah dihitung dalam total.':'',
+        withinLease?gpuName(withinLease)+' diperkirakan selesai dalam '+withinLease.minutes+' menit dengan biaya '+usd(withinLease.estimatedCost)+'.':'',
+        tooShort?'Waktu yang tersedia di mesin ini lebih pendek dari perkiraan sampai MP4 diterima.':
+          o.availableUntil && o.availableUntil<Date.now()+(job.maxMinutes+10)*60000?
+          'Sisa waktu mesin ini terbatas. Perpanjangan 10 menit mungkin tidak tersedia.':'',
+        extraMinutes>0 || o.estimate?.missedMinutes?'Tanpa persetujuan perpanjangan, GPU dilepas saat batas sewa tercapai.':''
       ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
+        ['Pembagian tugas',o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
+          'GPU menjalankan H3 lalu RIFE. CPU menyandikan MP4.'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),
+        ...(o.deliveryMinutes!=null?[['Pengiriman dan verifikasi MP4',Math.ceil(o.deliveryMinutes*60)+' detik · '+
+          (o.estimate?.deliverySamples?'berdasarkan '+o.estimate.deliverySamples+' pengiriman di mesin ini':'perkiraan awal')],
+          ['Dasar biaya',rate(o.hour)+'/jam × '+number(o.estimatedSeconds)+' detik ÷ 3.600']]:[]),
+        ...(o.estimate?.modelFrames?[['Beban video',o.estimate.segments+' segmen H3 · '+number(o.estimate.modelFrames)+
+          ' frame diproses · '+number(o.estimate.outputFrames)+' frame akhir']]:[]),
         ...(o.estimate?[['Profil memori',o.compact16?'Kelas 16 GB':'Kelas 24 GB ke atas'],
           ['Dasar persiapan',o.estimate.setupSamples?'Median dari '+o.estimate.setupSamples+' tugas selesai di mesin ini':
             'Asumsi mesin baru, 4 menit + sekitar '+o.estimate.coldGB+' GB pada 65% dari '+number(o.estimate.down)+' Mbps. Cache dapat mempercepat persiapan.']]:[]),
         ...(o.estimate?.h3!=null?[['Perkiraan H3',number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'],
-          ['Perkiraan RIFE',number(o.estimate.rife)+' menit'],
-          ...(o.gpuCount===2?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),
+          [o.estimate.sameDual?'Sisa RIFE dan MP4':'Perkiraan RIFE dan MP4',number(o.estimate.rife)+' menit'],
+          ...(o.gpuCount===2 && !o.estimate.sameDual?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),
         ['Batas sewa',job.maxMinutes+' menit termasuk persiapan']]);
       el('QuoteAge').textContent=job.state==='expired' || job.expires<=Date.now()?
         'Penawaran sebelumnya sudah tidak aktif. Referensi masih tersimpan.':
@@ -196,6 +247,7 @@
     controls();
   }
   function mediaChanged() {
+    if(savedSource || quote)resetLease();
     rememberSource(null);
     clearQuote();
   }
@@ -388,7 +440,8 @@
       if(version!==inputVersion || !selected)return;
       if(job.state==='no_match'){showNoMatch(job);return;}
       const note=job.repeated?'Belum ada mesin lain. Daftar ini sudah diperbarui.':'Sewa baru dimulai setelah Anda menekan Generate.';
-      const same=job.repeated && previous && job.choices?.find(o=>machineKey(o)===machineKey(previous.offer));
+      const manual=previous?.choices?.length && previous.offer.id!==previous.choices[0].id;
+      const same=job.repeated && manual && job.choices?.find(o=>machineKey(o)===machineKey(previous.offer));
       showQuote(same?{...job,offer:same}:job,note);
     }catch(error){
       if(version===inputVersion){
@@ -400,7 +453,7 @@
     finally{busy=false;controls();}
   };
   function receivedJob(job) {
-    if(quote?.id===job.id)showQuote(null);
+    if(quote?.id===job.id){showQuote(null);if(job.started){resetLease();recent=[];}}
     acceptJob(job);
     if(job.error)generateStatus(job.error,'error',true);
     else if(job.instance)generateStatus('Sewa dikonfirmasi. '+gpuName(job.offer)+' · #'+job.instance+'. Pantau progres di Motion History.','normal',true,job.id);
@@ -624,11 +677,29 @@
     if(p.installMs && p.modelMs)rows.push(['Waktu persiapan','Program dan model disiapkan bersamaan. Waktunya tidak dijumlahkan.']);
     return rows;
   }
+  function usageRows(job) {
+    const {resources:r,forecast:f}=job,rows=[];
+    if(f && !job.releasedAt){
+      const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',rife:'laju RIFE',transfer:'laju unggahan'};
+      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+basis[f.basis]]);
+      if(f.exceedsLease)rows.push(['Perkiraan lewat batas',Math.ceil((f.finishAt-job.deadline)/60000)+' menit. Sewa tetap berakhir sesuai batas kecuali Anda memperpanjangnya.']);
+    }
+    if(!r)return rows;
+    rows.push(['Sampel penggunaan',stamp(r.at)+(job.releasedAt?' · terakhir':Date.now()-r.at>90000?' · menunggu data baru':'')]);
+    for(const [i,g] of (r.gpus||[]).entries()){
+      rows.push(['GPU '+(i+1),g.use+'% · VRAM '+number(g.usedMiB/1024)+' / '+number(g.totalMiB/1024)+' GiB']);
+    }
+    if(r.cpuCores!=null)rows.push(['CPU terpakai',number(r.cpuCores)+(r.cpuLimit?' / '+number(r.cpuLimit):'')+' vCPU']);
+    if(r.ramMiB!=null)rows.push(['RAM termasuk cache',number(r.ramMiB/1024)+' GiB']);
+    if(r.freeDiskMiB!=null)rows.push(['Disk tersedia',number(r.freeDiskMiB/1024)+' GiB']);
+    return rows;
+  }
   function jobRows(job) {
     const timing=segmentTime(job);
     const last=job.lastRenderProgress;
     return [['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
+      ...usageRows(job),
       ...(timing?[['Berdasarkan langkah yang selesai',timing]]:[]),
       ...(last?[['Progres terakhir','Segmen '+last.segment+'/'+last.segments+
         (last.max?' · langkah '+last.value+'/'+last.max:'')+
@@ -656,7 +727,7 @@
     const focus=new URLSearchParams(location.search).get('decision');
     const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.resources?.at,job.forecast?.basis,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;

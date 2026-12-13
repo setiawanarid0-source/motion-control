@@ -1,4 +1,6 @@
 import {bootstrap} from './startup.js';
+import {estimateOffer, MEMORY_PROFILE} from './estimate.js';
+export {estimateOffer, MEMORY_PROFILE};
 const BASE = 'https://console.vast.ai/api/';
 export const DISK_GB = 100;
 export const DEFAULT_MAX_HOUR = 0.40;
@@ -7,10 +9,7 @@ export function validLeaseMinutes(minutes, now=Date.now()) {
   return Number.isSafeInteger(minutes) && minutes>0 && Number.isFinite(new Date(now+minutes*60000).getTime());
 }
 export const PRICING_POLICY = 'hourly-free-transfer';
-export const MEMORY_PROFILE = 'e3-disk-rife-v1';
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
-const segmentsFor = frames => 1 + Math.ceil(Math.max(0, frames-124)/119);
-
 
 function freeTransfer(offer) {
   return offer?.ingress === 0 && offer.egress === 0 && offer.transferEstimate === 0;
@@ -26,12 +25,33 @@ function compareOffers(a,b) {
     a.hour - b.hour || b.down - a.down || a.id - b.id;
 }
 
+// The full machine rate already includes both cards and disk. Time enters the
+// bill once. Prefer a faster finish at the same projected credit usage.
+function byCompletionCost(a,b) {
+  return a.estimatedCost-b.estimatedCost || a.estimatedSeconds-b.estimatedSeconds ||
+    a.setupMinutes-b.setupMinutes || (b.reliability||0)-(a.reliability||0) || compareOffers(a,b);
+}
+
+// Evaluate the trade-off once against the absolute cheapest total. Do
+// not let a succession of small upgrades compound into a large premium.
+function recommend(pool) {
+  const base=pool[0], now=Date.now();
+  const risk=o=>Boolean(o.estimate.hostFailures ||
+    (o.availableUntil && o.availableUntil<now+o.estimatedSeconds*1000));
+  const budget=Math.round(base.estimatedCost*10000)*105;
+  const candidates=pool.filter(o=>Math.round(o.estimatedCost*10000)*100<=budget && !risk(o));
+  const quicker=candidates.filter(o=>o.estimatedSeconds*5<=base.estimatedSeconds*4);
+  const choice=quicker.reduce((a,b)=>!a || b.estimatedSeconds<a.estimatedSeconds?b:a,null)
+    || (risk(base) && candidates.find(o=>o.estimatedSeconds<=base.estimatedSeconds)) || base;
+  choice.recommendation=choice===base?'cost':quicker.length?'speed':'risk';
+  return choice;
+}
+
 // Keep each host / card-count combination once, even if Vast changes its listing ID.
-function shortlist(rows, recent, spec, history) {
+function shortlist(rows, recent, spec, history, maxMinutes) {
   const keys=new Set(), seen=new Set(recent);
   const unique=rows.map(o=>estimateOffer(o,spec,history))
-    .sort((a,b)=>a.minutes*a.estimatedCost-b.minutes*b.estimatedCost ||
-      a.estimatedCost-b.estimatedCost || a.minutes-b.minutes || a.setupMinutes-b.setupMinutes || b.down-a.down || compareOffers(a,b)).filter(o=>{
+    .sort(byCompletionCost).filter(o=>{
     const key=o.machineId+':'+(o.gpuCount ?? 1);
     if(keys.has(key))return false;
     keys.add(key);
@@ -39,12 +59,23 @@ function shortlist(rows, recent, spec, history) {
   });
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
-  // Apply the user's cap first. Never drop a choice because of its ETA.
-  // Time and projected cost have equal weight on a proportional scale.
-  const best=pool.slice(0,5);
-  // Keep the best of each available configuration visible on the first page.
-  const other=pool.find(o=>o.gpuCount!==best[0].gpuCount);
-  if(other && !best.includes(other))best[best.length-1]=other;
+  // Reserve space for a useful comparison even if the fastest option or
+  // lowest hourly rate is outside the five lowest totals. Preserve price order.
+  const fastest=pool.reduce((a,b)=>b.estimatedSeconds<a.estimatedSeconds?b:a);
+  const lowestRate=pool.reduce((a,b)=>b.hour<a.hour?b:a);
+  const other=pool.find(o=>o.gpuCount!==pool[0].gpuCount);
+  // Surface the cheapest way to finish in the initial lease, without
+  // rejecting a longer ETA or changing the user's chosen duration.
+  const withinLease=pool.find(o=>o.estimatedSeconds<=maxMinutes*60);
+  const recommended=recommend(pool);
+  const picks=new Set([recommended,pool[0],fastest,lowestRate]);
+  if(withinLease)picks.add(withinLease);
+  if(other)picks.add(other);
+  for(const o of pool){
+    if(picks.size>=5)break;
+    picks.add(o);
+  }
+  const best=[recommended,...pool.filter(o=>o!==recommended && picks.has(o))];
   return {offer:best[0],choices:best,repeated:!fresh.length};
 }
 
@@ -53,7 +84,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
-  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.());
+  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes);
 
   const [wider,comparison]=await Promise.allSettled([
     search(Infinity),
@@ -61,7 +92,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   ]);
   const candidates=wider.status==='fulfilled'?wider.value:[];
   const available=candidates.filter(o=>o.hour<=maxHour);
-  if(available.length)return shortlist(available,recent,spec,provider.jobHistory?.());
+  if(available.length)return shortlist(available,recent,spec,provider.jobHistory?.(),maxMinutes);
 
   const availability={
     transfer:comparison.status==='fulfilled'?comparison.value:null,
@@ -77,7 +108,6 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   }]};
 }
 const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
-const coldGB = 51; // Image, dependencies and the pinned H3 / RIFE weights, on an empty host.
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
 
 export function needs(spec) {
@@ -123,51 +153,6 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
     ingress:0, egress:0, transferEstimate:0, down:Number(o.inet_down), up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0
   };
-}
-
-function median(values){
-  const sorted=values.slice().sort((a,b)=>a-b);
-  const mid=Math.floor(sorted.length/2);
-  return (sorted[mid]+sorted[Math.floor((sorted.length-1)/2)])/2;
-}
-
-export function estimateOffer(offer, spec, history=[]) {
-  const {down,compact16,hour}=offer;
-  const units = Math.max(.25, spec.width * spec.height / (1080 * 1920));
-  // Download speed on marketplace listings is Mbps. Allow for shared upstream and installation.
-  const planningSetup=4+coldGB*8000/Math.max(10,down*.65)/60;
-  const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
-  const observedSetup=prior.filter(j=>offer.machineId && j.offer.machineId===offer.machineId &&
-    j.offer.name===offer.name && j.phaseMs?.boot>0 && j.phaseMs?.setup>0)
-    .map(j=>(j.phaseMs.boot+j.phaseMs.setup)/60000).filter(Number.isFinite);
-  const setupMinutes=observedSetup.length?median(observedSetup):planningSetup;
-  const relativeSpeed = Math.max(.55,Math.min(2.5,(offer.memoryBandwidth || 1000)/1000));
-  const segments=segmentsFor(spec.frames);
-  // A fallback planning model, not a hardware benchmark. Smaller cards may move more weights.
-  const offloadFactor=compact16?1.35:1;
-  const h3=segments*4.5*units/relativeSpeed*offloadFactor;
-  const rife=spec.duration*.15*units/relativeSpeed;
-  // H3 requires the previous segment. Only the completed segment can overlap
-  // with RIFE. Never divide startup, H3 or the final RIFE tail by card count.
-  const overlap=offer.gpuCount===2 ? Math.min(h3,rife)*(segments-1)/segments : 0;
-  const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount ?? 1)===(offer.gpuCount ?? 1) &&
-    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
-    segmentsFor(j.spec.frames)===segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
-  // An interrupted render is evidence of a missed limit, never a sample of completion time.
-  const timedOut=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j) &&
-    (j.leaseExpired || j.error==='Batas waktu sewa tercapai.') && j.started && j.deadline>j.started);
-  const missedMinutes=timedOut.reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/60000)),0);
-  const interrupted=history.some(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 &&
-    comparable(j) && /^Proses ComfyUI berhenti\b/.test(j.error || ''));
-  const samples=prior.filter(j=>comparable(j) && j.phaseMs?.render>0 && j.phaseMs?.rife>0)
-    .map(j=>(j.phaseMs.render+j.phaseMs.rife+(j.phaseMs.encode||0))/60000)
-    .filter(v=>Number.isFinite(v) && v>0);
-  // Observed dual-card wall time already includes any overlap.
-  const renderMinutes=samples.length?median(samples):h3+rife-overlap;
-  const estimate={samples:samples.length,setupSamples:observedSetup.length,segments,coldGB,down,relativeSpeed,offloadFactor,missedMinutes,interrupted,
-    ...(samples.length?{}:{h3,rife,overlap})};
-  const minutes = Math.ceil(setupMinutes + renderMinutes);
-  return {...offer,estimate,setupMinutes,renderMinutes,minutes,estimatedCost:Math.ceil(minutes/60*hour*10000)/10000};
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {

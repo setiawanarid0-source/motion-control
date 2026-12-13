@@ -1,0 +1,179 @@
+import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-motion.js';
+
+export const MEMORY_PROFILE = 'e3-disk-rife-v1';
+const coldGB=51;
+const minute=60000;
+const positive=x=>Number.isFinite(x) && x>0;
+const stride=windowFrames-5;
+const segmentsFor=frames=>1+Math.ceil(Math.max(0,frames-windowFrames)/stride);
+
+function median(values){
+  const sorted=values.slice().sort((a,b)=>a-b);
+  return (sorted[Math.floor(sorted.length/2)]+sorted[Math.floor((sorted.length-1)/2)])/2;
+}
+
+// Mirror turbo8-calibrated: a continuation reads five frames of context.
+// Padding takes H3 time, but is trimmed before RIFE sees the frames.
+function work(spec) {
+  const segments=segmentsFor(spec.frames);
+  const last=spec.frames-(segments-1)*stride;
+  const modelFrames=(segments-1)*windowFrames+Math.max(56,h3ModelFrames(last));
+  const outputFrames=Math.floor(spec.frames*5/2);
+  const pixels=spec.width*spec.height;
+  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels};
+}
+
+// Planning anchor from one completed E3 16 GB run (12 Dec 2026). No media,
+// account or machine identifiers are required. Other cards are projections.
+const reference={...work({frames:206,width:1080,height:1926}),h3:21.75435,rife:1.40413};
+
+function planRender(offer, target, rows) {
+  const dual=offer.gpuCount===2;
+  const {segments,modelFrames,outputFrames,pixels}=target;
+  const comparable=rows.filter(j=>j.offer.name===offer.name && j.offer.compact16===offer.compact16 &&
+    positive(j.spec?.width) && positive(j.spec.height) && positive(j.spec.frames) &&
+    positive(j.phaseMs?.render) && positive(j.phaseMs.rife) &&
+    Number.isFinite(j.phaseMs.encode??0) && (j.phaseMs.encode??0)>=0);
+  const sameCount=comparable.filter(j=>(j.offer.gpuCount??1)===(offer.gpuCount??1));
+  const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && j.spec.frames===target.frames);
+  const onMachine=rows=>{
+    const local=rows.filter(j=>offer.machineId && j.offer.machineId===offer.machineId);
+    return local.length?local:rows;
+  };
+  const exact=onMachine(sameSize);
+  if(exact.length){
+    // Dual-card wall time already includes concurrent RIFE and CPU encoding.
+    const durations=exact.map(({phaseMs:p})=>(p.render+p.rife+(p.encode||0))/minute);
+    return {samples:exact.length,renderMinutes:median(durations),
+      tailMinutes:median(exact.map(({phaseMs:p})=>(p.rife+(p.encode||0))/minute))};
+  }
+
+  // Compare projected H3 work and 60 FPS output separately. A dual-card RIFE
+  // measurement contains only the residual wait. It cannot price serial RIFE.
+  // For two cards the tail depends on the number of segments. Across
+  // segment counts prefer a measured serial pass and project its overlap.
+  const dualPeers=dual?sameCount.filter(j=>segmentsFor(j.spec.frames)===segments):[];
+  const serial=comparable.filter(j=>(j.offer.gpuCount??1)===1);
+  const sameDual=dualPeers.length>0;
+  const measured=onMachine(sameDual?dualPeers:serial);
+  const h3Rows=measured.length?measured:onMachine(sameCount);
+  // The per-card bandwidth is a rough proxy only. The listing's aggregate
+  // DLPerf and vCPU count are not H3 throughput multipliers.
+  const speed=offer.name==='RTX 5080'?1:Math.max(.55,Math.min(2.5,(offer.memoryBandwidth||1000)/1000));
+  const factor=pixels/reference.pixels/speed;
+  const h3=h3Rows.length?median(h3Rows.map(j=>{
+    const src=work(j.spec);
+    return j.phaseMs.render/minute*(pixels/src.pixels)*(modelFrames/src.modelFrames);
+  })):reference.h3*modelFrames/reference.modelFrames*factor/(offer.compact16?1:1.35);
+  const rife=measured.length?median(measured.map(j=>{
+    const src=work(j.spec);
+    return (j.phaseMs.rife+(j.phaseMs.encode||0))/minute*(pixels/src.pixels)*(outputFrames/src.outputFrames);
+  })):reference.rife*outputFrames/reference.outputFrames*factor;
+  // No second GPU work until the first segment is ready. Reserve the last
+  // RIFE pass and limit overlap to time actually available after segment one.
+  const overlap=dual && !sameDual && segments>1 ?
+    Math.min(h3*(modelFrames-windowFrames)/modelFrames,rife*(segments-1)/segments) : 0;
+  return {samples:0,scaledSamples:measured.length,h3Samples:h3Rows.length,fromSingle:dual && !sameDual && measured.length>0,
+    h3,rife,overlap,sameDual,renderMinutes:h3+rife-overlap};
+}
+
+export function estimateOffer(offer, spec, history=[]) {
+  const {down,compact16,hour}=offer;
+  const target=work(spec);
+  const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
+  const host=prior.filter(j=>offer.machineId && j.offer.machineId===offer.machineId && j.offer.name===offer.name);
+  const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup))
+    .map(j=>(j.phaseMs.boot+j.phaseMs.setup)/minute);
+  const setupMinutes=setups.length?median(setups):4+coldGB*8000/Math.max(10,down*.65)/60;
+  // Free traffic still takes rented time. Include the upload and MP4 check;
+  // never include delays settling a bill or archiving after GPU release.
+  const deliveries=host.filter(j=>positive(j.phaseMs?.transfer) && positive(j.spec?.frames) &&
+    positive(j.spec.width) && positive(j.spec.height)).map(j=>{
+    const src=work(j.spec);
+    return j.phaseMs.transfer/minute*(target.outputFrames*target.pixels)/(src.outputFrames*src.pixels);
+  });
+  // If unmeasured, allow 5 seconds for handoff and 12 Mb/s of 1080p video
+  // at 65% of the listing's uplink. A missing uplink assumes 100 Mb/s.
+  const deliveryMinutes=deliveries.length?median(deliveries):
+    (5+target.outputFrames/60*12*target.pixels/(1080*1920)/(.65*(positive(offer.up)?offer.up:100)))/60;
+  const {renderMinutes,...render}=planRender(offer,target,prior);
+  const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
+    j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
+    segmentsFor(j.spec.frames)===target.segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
+  // Interrupted renders contribute warnings only, never a time to completion.
+  const failed=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j));
+  const missedMinutes=failed.filter(j=>(j.leaseExpired || j.error==='Batas waktu sewa tercapai.') &&
+    j.started && j.deadline>j.started).reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/minute)),0);
+  const interrupted=failed.some(j=>/^Proses ComfyUI berhenti\b/.test(j.error||''));
+  // A failure on a different machine, manual cancellation, insufficient
+  // balance or a lease timeout does not establish a hardware problem here.
+  const sameHost=j=>offer.machineId && j.offer?.machineId===offer.machineId &&
+    (j.offer.gpuCount??1)===(offer.gpuCount??1) && j.offer.name===offer.name;
+  const lastGood=host.filter(sameHost).reduce((at,j)=>Math.max(at,j.started||0),0);
+  const hostFailures=history.filter(j=>j.state==='failed' && !j.verified && !j.leaseExpired &&
+    j.started>lastGood && j.offer?.memoryProfile===MEMORY_PROFILE && sameHost(j) &&
+    /^(Proses ComfyUI berhenti|Gagal saat (instalasi|unduhan model)|GPU kedua tidak tersedia|CUDA out of memory)/i.test(j.error||'')).length;
+  const estimate={...render,hostFailures,setupSamples:setups.length,deliverySamples:deliveries.length,
+    segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
+    coldGB,down,missedMinutes,interrupted};
+  // Round only once to a second. Never turn a few seconds of delivery into
+  // a full extra minute of credit, or charge twice for a two-card host.
+  const estimatedSeconds=Math.ceil((setupMinutes+renderMinutes+deliveryMinutes)*60-1e-8);
+  const minutes=Math.ceil(estimatedSeconds/60);
+  return {...offer,estimate,setupMinutes,renderMinutes,deliveryMinutes,estimatedSeconds,minutes,
+    estimatedCost:Math.ceil(estimatedSeconds*hour/3600*10000-1e-8)/10000};
+}
+
+// A forecast never authorizes a rental, an extension, or a change of machine.
+// Use fresh sampler measurements for the current window. Future windows retain
+// their share of observed setup/decoding time and the padded frame count.
+export function liveForecast(job, phases, now) {
+  const {offer:o,state,progress:p,spec}=job;
+  if(!job.started || job.releasedAt || job.verified || !(job.deadline>now) ||
+     !positive(o?.hour) || !positive(o.estimatedSeconds) || !job.lastWorker ||
+     now-job.lastWorker>120000 || now-Math.max(job.progressAt||0,job.stateChangedAt||0,job.started)>600000)
+    return null;
+  const spent=now-job.started, handoff=o.deliveryMinutes*minute, render=o.renderMinutes*minute;
+  const tail=(o.estimate?.tailMinutes ?? (o.estimate?.rife-(o.estimate?.overlap||0)))*minute;
+  let left, basis='plan';
+  if(state==='setup'){
+    left=o.setupMinutes*minute-spent;
+    if(left<=0)return null;
+    left+=render+handoff;
+  } else if(state==='render'){
+    if(p?.stepMs>0 && p.segment>0 && p.segments===segmentsFor(spec.frames) && p.max>=p.value){
+      const target=work(spec);
+      const prior=(p.segment-1)*windowFrames;
+      const current=Math.min(windowFrames,target.modelFrames-prior);
+      const future=Math.max(0,target.modelFrames-prior-current);
+      const stepLeft=(p.max-p.value)*p.stepMs-(now-p.at);
+      if(stepLeft<0 && p.value<p.max)return null;
+      const projected=(render-tail)/target.modelFrames;
+      const measured=p.max*p.stepMs/current;
+      // Include pre-sampling and decoding, which a step timer alone omits.
+      const pace=prior && p.baseline?.value===0 && job.phaseStarted ?
+        Math.max(measured,(p.baseline.at-job.phaseStarted)/prior) : Math.max(projected,measured);
+      left=Math.max(0,stepLeft)+future*pace+tail+handoff;
+      basis='steps';
+    } else {
+      const remaining=render-tail-(phases.render||0);
+      if(remaining<=0)return null;
+      left=remaining+tail+handoff;
+    }
+  } else if(state==='rife' || state==='transfer'){
+    const elapsed=phases[state] || 0;
+    const plan=state==='rife'?tail:handoff;
+    let remain=plan-elapsed;
+    if(p?.max>p?.value && p.value>0 && elapsed>=2000 && (state==='transfer' || o.gpuCount!==2)){
+      // Dual RIFE reports frames produced *before* entering this phase.
+      remain=(p.at-job.phaseStarted)*(p.max-p.value)/p.value-(now-p.at);
+      basis=state;
+    }
+    if(remain<=0)return null;
+    left=remain+(state==='rife'?handoff:0);
+  }
+  if(!positive(left) || !Number.isFinite(new Date(now+left).getTime()))return null;
+  const finishAt=now+Math.ceil(left);
+  return {basis,finishAt,exceedsLease:finishAt>job.deadline,
+    total:Math.ceil((spent+left)*o.hour/3600000*1e4-1e-8)/1e4};
+}

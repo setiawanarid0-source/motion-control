@@ -124,6 +124,22 @@ class RIFEWrapper:
             with self.assertRaises(ValueError):
                 list(frame_blocks(iter([(path,1,1,1)]),2))
 
+    def test_payload_size_is_checked_and_no_second_array_is_stacked(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path=Path(temp)/'part'
+            for size in [26,28]:
+                np.zeros(size,dtype=np.float32).tofile(path)
+                with self.assertRaises(ValueError):
+                    list(frame_blocks([(path,9,1,1)],9))
+            data=np.arange(27,dtype=np.float32)
+            data.tofile(path)
+            with patch.object(np,'stack',side_effect=AssertionError('unexpected duplicate')):
+                seq=frame_blocks([(path,9,1,1)],9)
+                b,_=next(seq)
+                b[-1].fill(-1)
+                c,_=next(seq)
+                np.testing.assert_array_equal(c.ravel(),data[-3:])
+
     def test_encode_with_and_without_audio(self):
         with tempfile.TemporaryDirectory() as temp:
             output=Path(temp)/'final.mp4'

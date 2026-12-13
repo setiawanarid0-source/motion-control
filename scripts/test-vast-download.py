@@ -51,6 +51,30 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], worker.REMOTE + '/heartbeat')
         self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
+    def test_device_sample_respects_quota_hides_other_cards_and_survives_nvidia_timeout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp)
+            (root/'cpu.max').write_text('450000 100000')
+            (root/'memory.current').write_text(str(2234*2**20))
+            (root/'cpu.stat').write_text('usage_usec 1000000')
+            with patch.object(worker,'memory_dirs',return_value=[root]), patch.object(os,'sched_getaffinity',return_value=set(range(8))), \
+                 patch.object(worker,'_resources',(1,4.5)), patch.object(worker,'_cpu_sample',None), \
+                 patch.object(worker.time,'monotonic',side_effect=[2,4,6]),patch.object(worker.subprocess,'run') as run:
+                self.assertEqual(worker.cpu_limit({'cpuCores':10}),4.5)
+                self.assertEqual(worker.render_env({'cpuCores':4})['VANTA_FFMPEG_THREADS'],'3')
+                run.return_value.stdout='12, 11000, 16000\n10, 1000, 16000\n'
+                sample=worker.device_report()
+                self.assertNotIn('gpus',sample)
+                self.assertNotIn('cpuCores',sample)
+                (root/'cpu.stat').write_text('usage_usec 8000000')
+                run.return_value.stdout='22, 11111, 16000'
+                sample=worker.device_report()
+                self.assertEqual(sample['cpuCores'],3.5)
+                self.assertEqual(sample['gpus'][0]['use'],22)
+                self.assertEqual(sample['ramMiB'],2234)
+                run.side_effect=worker.subprocess.TimeoutExpired('nvidia-smi',1.5)
+                self.assertNotIn('gpus',worker.device_report())
+
     def test_visible_devices(self):
         node = {'class_type': 'VantaRifeEncode', 'inputs': {'segments': ['p', 0], 'frames': 144}}
         manifest = {'graph': {'490': node}, 'gpuCount': 2}
@@ -182,8 +206,8 @@ class DownloadTest(unittest.TestCase):
 
     def test_setup_overlaps_install_and_weights_without_counting_private_media(self):
         work = self.dest.parent
-        ready = threading.Event()
-        manifest = {'models': [{'path': 'model.bin', 'url': self.url, 'sha256': self.digest}],
+        ready, inputs = threading.Event(), threading.Event()
+        manifest = {'models': [{'path': f'model{i}.bin', 'url': self.url, 'sha256': self.digest} for i in range(6)],
                     'photo': {'sha256': 'photo'}, 'video': {'sha256': 'video'}, 'gpuCount': 2}
         self.enter_patch(patch.object(worker, 'WORK', work))
         self.enter_patch(patch.object(worker, 'COMFY', work / 'ComfyUI'))
@@ -198,12 +222,14 @@ class DownloadTest(unittest.TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             if private:
                 self.assertFalse(track)
+                inputs.set()
                 return
             self.assertTrue(track)
             if dest.name == 'rife.zip':
                 with zipfile.ZipFile(dest, 'w') as z:
                     z.writestr('src/flownet.pkl', b'weights')
                 return False
+            self.assertTrue(inputs.wait(3))
             ready.set()
             return True
 
@@ -213,7 +239,7 @@ class DownloadTest(unittest.TestCase):
         metrics = worker.stats()
         self.assertGreater(metrics.pop('modelMs'), 0)
         self.assertGreater(metrics.pop('installMs'), 0)
-        self.assertEqual(metrics, {'bytes': 0, 'done': 2, 'total': 2, 'cached': 1, 'runtimeKind': 'standard'})
+        self.assertEqual(metrics, {'bytes': 0, 'done': 7, 'total': 7, 'cached': 6, 'runtimeKind': 'standard'})
         self.assertEqual((worker.COMFY / 'models/rife/flownet.pkl').read_bytes(), b'weights')
         self.assertEqual([c.args[0] for c in worker.start_stage.call_args_list], ['packages', 'cuda', 'models'])
 

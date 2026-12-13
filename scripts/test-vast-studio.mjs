@@ -13,6 +13,7 @@ import { compactGraph, nativeGraph, models, verifyOutput } from '../vast/workflo
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
+import { compare, host, projections, referenceRun, video } from './simulate-vast-cost.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const spec = {frames:6,duration:.25,outputFrames:15,width:1080,height:1080,hasAudio:false};
@@ -187,7 +188,7 @@ test('hourly limit covers all GPUs plus disk, with lower and higher user limits 
   assert.deepEqual(keys(a),['20:1','21:1','22:1','23:1','26:2']);
   const dual=a.choices.at(-1);
   assert.equal(dual.hour,.4);
-  assert.equal(dual.estimatedCost,Math.ceil(dual.minutes/60*.4*10000)/10000);
+  assert.equal(dual.estimatedCost,Math.ceil(dual.estimatedSeconds/3600*.4*10000)/10000);
   assert.equal(dual.minutes,a.choices[1].minutes);
   const b=await page(.4,keys(a));
   assert.deepEqual(keys(b),['24:1','25:1']);
@@ -419,7 +420,7 @@ test('low or unreported RAM and a long forecast do not block selection, recheck 
   assert.equal(selected.offer.id,12);
   const slower=selected.choices.find(o=>o.id===11);
   assert.ok(slower.minutes>60);
-  assert.equal(slower.estimatedCost,Math.ceil(slower.minutes/60*.39*10000)/10000);
+  assert.equal(slower.estimatedCost,Math.ceil(slower.estimatedSeconds/3600*.39*10000)/10000);
   assert.equal(rentals,0);
   speed=90;
   const jobs=createVastJobs({dir:root(t),provider:api,origin:'https://example.org'});
@@ -504,7 +505,7 @@ test('old or repriced offers cannot rent; stage measurements survive restart',as
 test('rank by reported GPU performance, prefer cheaper ties and include the performance page',async()=>{
   const fast={...listing,id:74,gpu_mem_bw:2000,inet_down:3000,dph_total:1.30};
   const fasterOffer=estimateOffer(offerInfo(fast,spec),spec);
-  assert.equal(fasterOffer.estimatedCost,Math.ceil(fasterOffer.minutes/60*1.30*10000)/10000);
+  assert.equal(fasterOffer.estimatedCost,Math.ceil(fasterOffer.estimatedSeconds/3600*1.30*10000)/10000);
   const api=createVastProvider(()=>'fixture',async(_url,init)=>{
     const order=JSON.parse(init.body).order[0][0];
     return Response.json({offers:order==='dlperf'?[fast,{...fast,id:75,dph_total:1.31}]:[listing]});
@@ -1244,7 +1245,10 @@ test('rank by planned cost and speed, overlap only multi-segment RIFE, use measu
   const record={state:'done',verified:true,spec:source,offer:dual,phaseMs:{boot:60000,setup:120000,render:960000,rife:60000}};
   const c=estimateOffer(dual,source,[record,{...record,verified:false},{...record,offer:single},
     {...record,phaseMs:{...record.phaseMs,setup:240000,render:1080000}}]);
-  assert.deepEqual([c.setupMinutes,c.renderMinutes,c.minutes],[4,18,22]);
+  assert.deepEqual([c.setupMinutes,c.renderMinutes],[4,18]);
+  assert.equal(c.estimatedSeconds,22*60+9); // includes handoff at the fallback uplink
+  assert.equal(c.minutes,23);
+  assert.equal(c.estimatedCost,.1434);
   assert.equal(c.estimate.samples,2);assert.equal(c.estimate.overlap,undefined);
 });
 
@@ -1359,4 +1363,228 @@ test('stale machine status cannot supersede a recent authenticated heartbeat or 
   now+=120000;jobs.heartbeat(j);await jobs.tick();assert.equal(stops,0);
   assert.equal(j.state,'setup');assert.equal(jobs.publicJob(j).alert,null);
   now=j.deadline;await jobs.tick();assert.equal(stops,1);
+});
+
+// Synthetic, verified wall-clock histories with known totals. Each host has
+// the same GPU model so a global median cannot hide a slow machine.
+function timedRun(offer, minutes, spec=video(480)){
+  return {state:'done',verified:{fps:60},spec,offer,
+    phaseMs:{boot:60000,setup:120000,render:(minutes-5)*60000,rife:90000,transfer:30000}};
+}
+
+test('compare the entire bill once, even when the hourly winner and speed winner are both different',async()=>{
+  const cheap=host(1,.20),balanced=host(2,.28),fast=host(3,.40,2);
+  const history=[timedRun(cheap,60),timedRun(balanced,40),timedRun(fast,30)];
+  const result=await compare([cheap,fast,balanced],video(480),history);
+  assert.deepEqual(result.choices.map(o=>[o.id,o.minutes,o.estimatedCost]),[[2,40,.1867],[3,30,.20],[1,60,.20]]);
+  assert.equal(result.offer.id,2);
+  assert.equal(result.offer.estimate.samples,1);
+  const capped=await compare([fast,balanced,cheap],video(480),history,.25);
+  assert.deepEqual(capped.choices.map(o=>o.id),[1]);
+});
+
+test('both one-card and two-card configurations can win on a higher hourly rate',async()=>{
+  for(const count of [1,2]){
+    const a=host(1,.2,3-count),b=host(2,.32,count);
+    const r=await compare([a,b],video(480),[timedRun(a,90),timedRun(b,45)]);
+    assert.deepEqual(r.choices.map(o=>[o.gpuCount,o.estimatedCost]),[[count,.24],[3-count,.30]]);
+    assert.equal(r.offer.id,b.id);
+    assert.equal(r.choices[1].minutes,90);
+  }
+});
+
+test('same host and rates, but a longer video can make a second card economical',async()=>{
+  const a=referenceRun.offer,b=host(2,.285,2,{machine_id:a.machineId});
+  const short=await compare([a,b],video(168),[referenceRun]);
+  const long=await compare([a,b],video(1440),[referenceRun]);
+  assert.equal(short.offer.gpuCount,1);assert.equal(long.offer.gpuCount,2);
+  for(const r of [short,long]){
+    const [one,two]=[1,2].map(n=>r.choices.find(o=>o.gpuCount===n));
+    assert.equal(one.setupMinutes,two.setupMinutes);
+    assert.equal(one.estimate.h3,two.estimate.h3);
+    assert.equal(one.deliveryMinutes,two.deliveryMinutes);
+    assert.equal(two.estimate.fromSingle,true);
+    assert.equal(two.estimate.samples,0);
+    assert.ok(two.estimatedSeconds<one.estimatedSeconds);
+    assert.ok(two.estimate.overlap<two.estimate.rife);
+  }
+  assert.ok(long.choices.every(o=>o.minutes>60));
+  assert.equal(long.offer.estimate.outputFrames,3600);
+});
+
+test('the first five include the fastest, lowest total, lowest hourly and both counts without exceeding the cap',async()=>{
+  const hosts=Array.from({length:6},(_,i)=>host(i+1,.21+i/100));
+  const slow=host(7,.15),fast=host(8,.40),two=host(9,.36,2);
+  const all=[...hosts,slow,fast,two,host(10,.401),host(11,.01,3)].filter(Boolean);
+  all.push({...host(12,.01),egress:.001});
+  const history=[...hosts.map(o=>timedRun(o,30)),timedRun(slow,130),timedRun(fast,25),timedRun(two,45)];
+  const initial=await compare(all,video(480),history);
+  assert.deepEqual(initial.choices.map(o=>o.id),[1,2,8,9,7]);
+  assert.equal(initial.offer.id,1);
+  const reversed=await compare([...all].reverse(),video(480),history);
+  assert.deepEqual(reversed.choices,initial.choices);
+});
+
+test('reference replay includes MP4 handoff and H3 padding for short, medium and 60 second jobs',()=>{
+  const replay=estimateOffer(referenceRun.offer,referenceRun.spec,[referenceRun]);
+  assert.equal(replay.estimatedSeconds,2029);
+  assert.equal(replay.estimatedCost,.1563);
+  assert.equal(replay.estimate.deliverySamples,1);
+  assert.equal(replay.estimate.samples,1);
+  const single=projections().filter(o=>o.gpuCount===1);
+  assert.deepEqual(single.map(o=>[o.segments,o.modelFrames,o.outputFrames]),
+    [[2,180,420],[2,214,515],[4,496,1200],[7,800,1800],[10,1172,2700],[13,1544,3600]]);
+  for(const frames of [6,56,124,125,243,244,480,720,1080,1440]){
+    const spec=video(frames);
+    const graph=nativeGraph({...h3PhotoPlan(1080,1926),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:false,seed:1});
+    const nodes=Object.values(graph).filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
+    const plan=estimateOffer(referenceRun.offer,spec,[referenceRun]);
+    assert.equal(plan.estimate.segments,nodes.length);
+    assert.equal(plan.estimate.modelFrames,nodes.reduce((n,node)=>n+node.inputs.length,0));
+    assert.equal(plan.estimate.outputFrames,spec.outputFrames);
+  }
+});
+
+test('dual observations are never credited with parallelism twice or used as a serial RIFE duration',()=>{
+  const pair=host(1,.34,2),one=host(2,.23,1);
+  const log=timedRun(pair,45);
+  const e=estimateOffer(pair,video(460),[log]);
+  assert.equal(e.estimate.sameDual,true);
+  assert.equal(e.estimate.overlap,0);assert.equal(e.estimate.scaledSamples,1);
+  assert.equal(e.renderMinutes,e.estimate.h3+e.estimate.rife);
+  const oneSegment=estimateOffer(pair,video(120),[log]);
+  assert.equal(oneSegment.estimate.overlap,0);assert.equal(oneSegment.estimate.scaledSamples,0);
+  assert.equal(estimateOffer(one,video(480),[log]).renderMinutes,estimateOffer(one,video(480)).renderMinutes);
+});
+
+test('short jobs include setup and handoff, compare seconds even with identical whole-minute ETAs',async()=>{
+  const slow=host(1,.30),fast=host(2,.30);
+  const a=timedRun(slow,20),b=timedRun(fast,20);
+  b.phaseMs.transfer=1000;
+  const result=await compare([slow,fast],video(480),[a,b]);
+  assert.deepEqual(result.choices.map(o=>[o.minutes,o.estimatedSeconds,o.estimatedCost]),[[20,1171,.0976],[20,1200,.10]]);
+  const prep=host(3,.23,1,{inet_down:80}),long=host(4,.31,1,{inet_down:2400});
+  const r=await compare([prep,long],video(124));
+  assert.equal(r.offer.id,4);
+  assert.equal(r.choices[0].renderMinutes,r.choices[1].renderMinutes);
+});
+
+test('unverified, failed, incompatible and malformed samples cannot make a quote look faster',()=>{
+  const gpu=host(1,.3),source=video(1440);
+  const record=timedRun(gpu,15);
+  const invalid=[{...record,verified:null},{...record,state:'failed'},
+    {...record,offer:{...gpu,memoryProfile:'legacy'}},{...record,phaseMs:{render:-1,rife:0}},
+    {...record,spec:null,phaseMs:{render:1,rife:1}}];
+  assert.deepEqual(estimateOffer(gpu,source,invalid),estimateOffer(gpu,source));
+  assert.equal(estimateOffer({...gpu,cores:128},source).renderMinutes,estimateOffer(gpu,source).renderMinutes);
+});
+
+test('the lowest-cost option within the initial lease stays visible without rejecting the best total',async()=>{
+  const low=Array.from({length:6},(_,i)=>host(100+i,.1+i/100));
+  const within=host(150,.27),fast=host(151,.4,2);
+  const rows=[...low,within,fast];
+  const history=[...low.map(h=>timedRun(h,80)),timedRun(within,50),timedRun(fast,40)];
+  const initial=await compare(rows,video(480),history);
+  assert.equal(initial.offer.minutes,80);
+  assert.equal(initial.choices.find(o=>o.minutes<=60)?.id,150);
+  assert.equal(initial.choices.length,5);
+  const longer=await compare(rows,video(480),history,.4,90);
+  assert.equal(longer.offer.id,initial.offer.id);
+  assert.equal(longer.offer.estimatedCost,initial.offer.estimatedCost);
+});
+
+test('120 combinations preserve both GPU counts, free transfer, hourly caps, speed and minimum total',async()=>{
+  const candidates=Array.from({length:32},(_,i)=>host(i+10,.15+((i*13)%40)/100,(i%2)+1,
+    {gpu_name:'Fixture '+i,gpu_mem_bw:460+((i*373)%1600),inet_down:180+((i*871)%2600),inet_up:40+i*5}));
+  const fees=[{...host(100,.001),ingress:.01},{...host(101,.001),egress:null}];
+  const provider={search:async()=>[...fees,...candidates]};
+  for(const frames of [124,125,206,480,720,1440]){
+    const spec=video(frames);
+    for(const cap of [.20,.25,.30,.40,.60]){
+      const all=candidates.filter(o=>o.hour<=cap).map(o=>estimateOffer(o,spec));
+      for(const minutes of [15,60,90,180]){
+        const {offer,choices}=await findGpuOptions(provider,spec,cap,minutes);
+        const bestCost=Math.min(...all.map(o=>o.estimatedCost));
+        assert.equal(Math.min(...choices.map(o=>o.estimatedCost)),bestCost);
+        const baseline=Math.min(...all.filter(o=>o.estimatedCost===bestCost).map(o=>o.estimatedSeconds));
+        const upgrades=all.filter(o=>o.estimatedSeconds<=baseline*.8 && o.estimatedCost<=bestCost*1.05+1e-8);
+        assert.equal(offer.estimatedSeconds,upgrades.length?Math.min(...upgrades.map(o=>o.estimatedSeconds)):baseline);
+        assert.ok(offer.estimatedCost<=bestCost*1.05+1e-8);
+        assert.ok(choices.every(o=>o.hour<=cap && !fees.some(f=>f.id===o.id)));
+        assert.deepEqual(new Set(choices.map(o=>o.gpuCount)),new Set(all.map(o=>o.gpuCount)));
+        assert.ok(choices.length<=5);
+        assert.equal(Math.min(...choices.map(o=>o.estimatedSeconds)),Math.min(...all.map(o=>o.estimatedSeconds)));
+        assert.equal(Math.min(...choices.map(o=>o.hour)),Math.min(...all.map(o=>o.hour)));
+        const minWithinLease=list=>Math.min(...list.filter(o=>o.estimatedSeconds<=minutes*60).map(o=>o.estimatedCost));
+        assert.equal(minWithinLease(choices),minWithinLease(all));
+      }
+    }
+  }
+});
+
+test('trade time only once against the cheapest full bill, independently of card count',async()=>{
+  const source=video(480);
+  for(const count of [1,2]){
+    const base=host(101,.15,3-count), fast=host(102,.3015,count), premium=host(103,.399,count);
+    const result=await compare([base,fast,premium],source,[timedRun(base,80),timedRun(fast,40),timedRun(premium,32)]);
+    assert.equal(result.offer.id,102);
+    assert.equal(result.offer.recommendation,'speed');
+    assert.equal(result.offer.estimatedCost,.201);
+    assert.equal(result.choices.find(o=>o.id===101).estimatedCost,.20);
+    for(const [hour,minutes,winner] of [[.21,60,102],[.2101,60,101],[.20,61,101]]){
+      const a=host(101,.16), b=host(102,hour);
+      const r=await compare([a,b],source,[timedRun(a,75),timedRun(b,minutes)]);
+      assert.equal(r.offer.id,winner);
+    }
+  }
+});
+
+test('technical alerts are scoped to the machine and cleared only by a subsequent verified success',async()=>{
+  const a=host(211,.2),b=host(212,.201);
+  const rows=[a,b].map(o=>({...timedRun(o,50),started:20}));
+  const incident={...rows[0],state:'failed',verified:null,started:30,error:'Proses ComfyUI berhenti pada sampler'};
+  const select=async history=>compare([a,b],video(480),[...rows,...history]);
+  const r=await select([incident]);
+  assert.equal(r.offer.id,212);assert.equal(r.offer.recommendation,'risk');
+  assert.equal(r.choices.find(o=>o.id===211).estimate.hostFailures,1);
+  assert.equal((await select([incident,{...rows[0],started:40}])).offer.id,211);
+  for(const e of [{leaseExpired:true},{error:'Dihentikan pengguna'},{offer:{...a,gpuCount:2}}])
+    assert.equal((await select([{...incident,...e}])).offer.id,211);
+});
+
+test('resource samples are strictly limited and never advance a stalled job, sampler based ETA remains advisory',async t=>{
+  let now=1800000000000;
+  const gpu=host(7,.27,2),source=video(360);
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    search:async()=>[gpu],rent:async()=>86,listLabel:async()=>[],destroy:async()=>{},charges:async()=>null}});
+  const j=await jobs.generate(jobs.createQuote({...quote(),offer:estimateOffer(gpu,source),spec:source,maxMinutes:60}));
+  const start=j.started,deadline=j.deadline;
+  now+=60000;
+  const card={use:88,usedMiB:10000,totalMiB:16384,unexpected:'redact'};
+  jobs.heartbeat(j,{resources:{cpuCores:3.5,ramMiB:4810,cpuLimit:8,freeDiskMiB:-5,private:'redact',gpus:[card,card]}});
+  const view=()=>jobs.publicJob(j);
+  assert.equal(view().resources.gpus.length,2);assert.equal(view().resources.cpuCores,3.5);
+  assert.doesNotMatch(JSON.stringify(view()),/redact|freeDiskMiB/);
+  jobs.heartbeat(j,{resources:{gpus:[card],cpuCores:-1,ramMiB:6222}});
+  assert.deepEqual(view().resources,{ramMiB:6222,at:now});
+  assert.equal(view().forecast.basis,'plan');
+  now+=300000;
+  const step=value=>jobs.event(j,'render','',{segment:1,segments:3,max:8,value});
+  step(0);now+=180000;step(1);now+=180000;step(2);
+  const f=view().forecast;
+  assert.equal(f.basis,'steps');assert.ok(f.exceedsLease);
+  assert.ok(Math.abs(f.total-(f.finishAt-start)/3600000*gpu.hour)<.00011);
+  assert.equal(j.deadline,deadline);
+  const last=j.progressAt;
+  now+=122000;assert.equal(view().forecast,null);
+  now+=480000;jobs.heartbeat(j,{resources:{cpuCores:2}});
+  assert.equal(j.progressAt,last);assert.equal(view().forecast,null);
+  assert.equal(view().alert.kind,'progress');
+  jobs.event(j,'rife','',{value:50,max:900});
+  now+=2000;jobs.event(j,'rife','',{value:800,max:900});
+  assert.equal(view().forecast.basis,'plan');
+  jobs.event(j,'transfer','');
+  now+=3000;jobs.save(j,{progress:{unit:'bytes',at:now,value:100,max:200}});
+  assert.equal(view().forecast.basis,'transfer');assert.equal(view().forecast.finishAt,now+3000);
+  jobs.save(j,{verified:{fps:60}});assert.equal(view().forecast,null);
 });
