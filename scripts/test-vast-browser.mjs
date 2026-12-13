@@ -58,7 +58,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='budget')return res.json({state:'no_match',maxHour:null,maxBudget:req.body.maxBudget,maxMinutes:req.body.maxMinutes,
-    availability:{checked:3,lowestTotal:.2096,shortestSeconds:4800},alternatives:[]});
+    availability:{checked:3,lowestTotal:.2096,lowestSeconds:1016,shortestSeconds:5600,shortestTotal:.19},alternatives:[]});
   if(miss)return res.json({state:'no_match',maxHour:Number(req.body.maxHour),maxMinutes:Number(req.body.maxMinutes),
     availability:{transfer:{checked:7,paid:6,missing:1}},
     alternatives:miss===true?[{name:'GPU alternatif',ingress:0,egress:0,hour:.5,minutes:45,estimatedCost:.375,maxHour:.5,maxMinutes:60}]:[]});
@@ -164,26 +164,34 @@ try{
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from(photoFixture,'base64')});
   await page.waitForFunction(()=>document.querySelector('#vastPhotoTarget').textContent.includes('2160 × 3840'));
   await vast.click();
-  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.30');
-  assert.equal(await minutes.inputValue(),'45');assert.equal(await hour.inputValue(),'');
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.25');
+  assert.equal(await minutes.inputValue(),'20');assert.equal(await hour.inputValue(),'');
   await budget.fill('0,22');await minutes.fill('38');
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('photo')});
   assert.equal(await budget.inputValue(),'0,22');assert.equal(await minutes.inputValue(),'38');
   await page.locator('#vastAuto').click();
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'45');
+  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'20');
   // A 15 s visual track can have a longer container duration (AAC padding).
   // The number on screen and the automatic limits must use the same precision.
   const previewDuration=seconds=>video.evaluate((input,t)=>window.vantaVast.videoReady(input.files[0],t),seconds);
+  for(const [duration,cost,limit] of [[.2,'0.20',15],[5,'0.20',15],[10,'0.25',20],[15,'0.30',25],
+    [20,'0.35',30],[25,'0.40',35],[30,'0.45',40],[60,'0.75',70]]){
+    await previewDuration(duration);
+    assert.equal(await budget.inputValue(),cost);
+    assert.equal(await minutes.inputValue(),String(limit));
+    assert.equal(await hour.inputValue(),'');
+  }
   await previewDuration(15.04644);
+  assert.match(await page.locator('#vastTarget').innerText(),/sebelum 25 menit.*0,30 per video/);
   assert.match(await page.locator('#vastDuration').innerText(),/Video 15 detik/);
-  assert.equal(await budget.inputValue(),'0.45');assert.equal(await minutes.inputValue(),'60');
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
   await previewDuration(15.12);
-  assert.equal(await budget.inputValue(),'0.50');assert.equal(await minutes.inputValue(),'65');
+  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'30');
   await previewDuration(7.501);
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'45');
+  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'20');
   await video.setInputFiles(clip(21));
-  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='75');
-  assert.equal(await budget.inputValue(),'0.60');
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='35');
+  assert.equal(await budget.inputValue(),'0.40');
   assert.equal(uploads.length,0);
   assert.equal(page.url(),initial);
   assert.equal(await page.locator('#view-create input[type="file"]').count(),2);
@@ -216,7 +224,7 @@ try{
   assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
   await page.locator('#vastOpenWorkflow').click();
   assert.equal(await vast.getAttribute('aria-pressed'),'true');
-  assert.equal(await minutes.inputValue(),'75');
+  assert.equal(await minutes.inputValue(),'35');
   await budget.fill('0,001');await page.locator('#vastSearch').click();
   await page.locator('#vastFeedback').getByText(/dua angka desimal/).waitFor();
   await budget.fill('0,60');
@@ -246,6 +254,8 @@ try{
   await page.locator('#vastOptions').getByText(/0,2096/).waitFor();
   assert.match(await page.locator('#vastOptions').innerText(),/3 penawaran/);
   assert.match(await page.locator('#vastOptions').innerText(),/0,0096/);
+  assert.match(await page.locator('#vastOptions').innerText(),/0,2096 untuk 16 menit 56 detik/);
+  assert.match(await page.locator('#vastOptions').innerText(),/93 menit 20 detik dengan biaya .*0,190/);
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(await hour.inputValue(),'');
   await budget.fill('0,60');await hour.fill('0.40');
@@ -444,6 +454,7 @@ try{
   await page.getByRole('button',{name:'Perbarui status dan biaya'}).click();
   await page.locator('#noraViewerMeta').getByText(/0,150 ·/).waitFor({timeout:3500});
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Laporan awal/);
+  assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/Estimasi sejauh ini pada tarif penuh/);
   Object.assign(jobs[0],{charges:.321,chargesAt:Date.now()+300000});announceHistory();
   await page.locator('#noraViewerMeta').getByText(/0,321 ·/).waitFor({timeout:3500});
   assert.equal(rentals.length,beforeRefresh);
@@ -462,6 +473,7 @@ try{
   jobs.pop();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
+  await page.locator('#vastJob summary').filter({hasText:/Tagihan tercatat Vast.ai.*0,321/}).waitFor();
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   assert.equal(Number(await page.locator('#vastHour').inputValue()),.5);
   await minutes.fill('90');
@@ -597,6 +609,37 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,beforeComparison);
   assert.equal(rentals.length,1);
+  // A saved automatic receipt and an unused offer predate the stricter limits.
+  // The saved references stay available, but the old quote cannot override them.
+  Object.assign(quotes.at(-1),{maxBudget:.45,maxMinutes:60,maxHour:null});
+  await page.evaluate(()=>{
+    const key='vanta.vast.savedSource';
+    const receipt=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.removeItem('vanta.vast.maxHour');
+    sessionStorage.setItem(key,JSON.stringify({...receipt,duration:15,durationFromFrames:true,
+      budget:'0.45',minutes:'60',edited:[]}));
+  });
+  await page.reload();
+  await page.getByText(/Periksa batas sewa lalu cari GPU lagi/).waitFor();
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
+  assert.equal(await hour.inputValue(),'');
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  assert.equal(generationRequests,beforeComparison);
+  assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
+  // Verify what the form actually submits. A cheap but slow offer should
+  // only appear as an explanation and never enable the rental button.
+  let submitted;
+  await page.route('**/api/vast/quotes',route=>{
+    submitted=route.request().postDataJSON();
+    return route.fulfill({json:{...submitted,state:'no_match',alternatives:[],
+      availability:{checked:1,shortestSeconds:2345,shortestTotal:.29}}});
+  },{times:1});
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastOptions').getByText(/39 menit 5 detik dengan biaya .*0,290/).waitFor();
+  assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.30,25]);
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  assert.equal(generationRequests,beforeComparison);
+  await hour.fill('0.85');
   // Upgrade old receipts with an inaccurate preview duration and retain a
   // manual budget. Restore the confirmed length before showing automatic time.
   await page.evaluate(()=>{
@@ -607,7 +650,7 @@ try{
       duration:22.85,budget:'0.18',minutes:'80',edited:['Budget']}));
   });
   await page.reload();
-  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='75');
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='35');
   assert.equal(await budget.inputValue(),'0.18');
   assert.match(await page.locator('#vastDuration').innerText(),/Video 21 detik/);
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
@@ -620,8 +663,8 @@ try{
     sessionStorage.setItem(key,JSON.stringify({id,expires,photoName,videoName}));
   });
   await page.reload();
-  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.60');
-  assert.equal(await minutes.inputValue(),'75');
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.40');
+  assert.equal(await minutes.inputValue(),'35');
   assert.equal(await hour.inputValue(),'0.85');
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
   assert.equal(generationRequests,beforeComparison);

@@ -20,10 +20,16 @@ export function rentalWindowMs(offer,maxMinutes,maxBudget) {
   if(maxBudget==null)return requested;
   return Math.min(requested, Math.floor(maxBudget*3600000/offer.hour));
 }
+// For a total budget, delivery must precede the cutoff. Preserve the
+// inclusive time comparison on older hourly-only photo quotes.
+function beforeCutoff(offer,maxMinutes,maxBudget) {
+  const seconds=offer.estimatedSeconds;
+  return maxBudget==null?seconds<=maxMinutes*60:seconds>0 && seconds<maxMinutes*60;
+}
 export function fitsBudget(offer,maxMinutes,maxBudget) {
-  if(offer.estimate?.photoGrid && !(offer.estimatedSeconds<=maxMinutes*60))return false;
-  if(maxBudget==null)return true; // Existing hourly-only quotes.
+  if(maxBudget==null)return !offer.estimate?.photoGrid || beforeCutoff(offer,maxMinutes,maxBudget);
   return maxBudget>0 && Number.isFinite(maxBudget) && offer.estimatedCost<=maxBudget &&
+    beforeCutoff(offer,maxMinutes,maxBudget) &&
     offer.estimatedSeconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
 }
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
@@ -99,14 +105,14 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
     return true;
   });
   if(!unique.length){
-    const timely=priced.find(o=>o.estimatedSeconds<=maxMinutes*60);
+    const timely=priced.find(o=>beforeCutoff(o,maxMinutes,maxBudget));
     const fastest=priced.filter(o=>maxBudget==null||o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
     // If even the least expensive completion exceeds both limits, report
     // one concrete pair of estimates. Never raise the limits or rent it.
     const example=spec.photoGrid && priced.length && !timely && !fastest
       ? {total:priced[0].estimatedCost,seconds:priced[0].estimatedSeconds}:null;
     return {alternatives:[],availability:{checked:priced.length,...(example?{example}:{}),lowestTotal:timely?.estimatedCost,
-      shortestSeconds:fastest?.estimatedSeconds}};
+      lowestSeconds:timely?.estimatedSeconds,shortestSeconds:fastest?.estimatedSeconds,shortestTotal:fastest?.estimatedCost}};
   }
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
