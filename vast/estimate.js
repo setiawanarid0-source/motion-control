@@ -17,12 +17,12 @@ function median(values){
 // without this value used a shorter final segment on the 17n+5 grid.
 // Padding takes H3 time, but is trimmed before RIFE sees the frames.
 function work(spec) {
-  const segments=segmentsFor(spec.frames);
+  const segments=spec.h3Segments??segmentsFor(spec.frames);
   const last=spec.frames-(segments-1)*stride;
   const modelFrames=spec.h3ModelFrames ?? ((segments-1)*windowFrames+Math.max(56,h3ModelFrames(last)));
   const outputFrames=Math.floor(spec.frames*5/2);
   const pixels=spec.width*spec.height;
-  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels};
+  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!spec.samBytes};
 }
 
 // Planning anchor from one completed E3 16 GB run (12 Dec 2026). No media,
@@ -55,7 +55,7 @@ function planRender(offer, target, rows) {
   // measurement contains only the residual wait. It cannot price serial RIFE.
   // For two cards the tail depends on the number of segments. Across
   // segment counts prefer a measured serial pass and project its overlap.
-  const dualPeers=dual?sameCount.filter(j=>segmentsFor(j.spec.frames)===segments):[];
+  const dualPeers=dual?sameCount.filter(j=>(j.spec.h3Segments??segmentsFor(j.spec.frames))===segments):[];
   const serial=comparable.filter(j=>(j.offer.gpuCount??1)===1);
   const sameDual=dualPeers.length>0;
   const measured=onMachine(sameDual?dualPeers:serial);
@@ -74,7 +74,7 @@ function planRender(offer, target, rows) {
   })):reference.rife*outputFrames/reference.outputFrames*factor;
   // No second GPU work until the first segment is ready. Reserve the last
   // RIFE pass and limit overlap to time actually available after segment one.
-  const overlap=dual && !sameDual && segments>1 ?
+  const overlap=!target.relay && dual && !sameDual && segments>1 ?
     Math.min(h3*(modelFrames-windowFrames)/modelFrames,rife*(segments-1)/segments) : 0;
   return {samples:0,scaledSamples:measured.length,h3Samples:h3Rows.length,fromSingle:dual && !sameDual && measured.length>0,
     h3,rife,overlap,sameDual,renderMinutes:h3+rife-overlap};
@@ -83,8 +83,11 @@ function planRender(offer, target, rows) {
 export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
   // Only quotes with the baseline photo encoder include its one-time download.
-  const coldGB=baseColdGB+Math.ceil((spec.photoEncoderBytes??0)/1e8)/10;
+  const coldGB=baseColdGB+Math.ceil((spec.samBytes??spec.photoEncoderBytes??0)/1e8)/10;
   const target=work(spec);
+  // SAM tracking and a single handoff after the loop are distinct from the
+  // previous recipe. Never report old render times as measured Relay samples.
+  history=history.filter(j=>!!j.spec?.samBytes===!!spec.samBytes);
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
   const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
   const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
@@ -95,7 +98,7 @@ export function estimateOffer(offer, spec, history=[]) {
       // render, delivery, release or delayed billing time a second time.
       const prep=p.boot+p.setup;
       const complete=positive(j.elapsed) && positive(p.render) && positive(p.rife) && positive(p.transfer);
-      const missingBytes=Math.max(0,(spec.photoEncoderBytes??0)-(j.spec?.photoEncoderBytes??0));
+      const missingBytes=Math.max(0,(spec.samBytes??spec.photoEncoderBytes??0)-(j.spec?.samBytes??j.spec?.photoEncoderBytes??0));
       return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute
         + downloadMinutes(missingBytes/1e9);
     });
@@ -114,7 +117,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const {renderMinutes,...render}=planRender(offer,target,prior);
   const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
     j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
-    segmentsFor(j.spec.frames)===target.segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
+    (j.spec.h3Segments??segmentsFor(j.spec.frames))===target.segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
   // Interrupted renders contribute warnings only, never a time to completion.
   const failed=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j));
   const missedMinutes=failed.filter(j=>failureType(j)==='timeout' &&
@@ -169,7 +172,7 @@ export function liveForecast(job, phases, now) {
     if(left<=0)return null;
     left+=render+handoff;
   } else if(state==='render'){
-    if(p?.stepMs>0 && p.segment>0 && p.segments===segmentsFor(spec.frames) && p.max>=p.value){
+    if(p?.stepMs>0 && p.segment>0 && p.segments===(spec.h3Segments??segmentsFor(spec.frames)) && p.max>=p.value){
       const target=work(spec);
       const prior=(p.segment-1)*windowFrames;
       const current=Math.min(windowFrames,target.modelFrames-prior);

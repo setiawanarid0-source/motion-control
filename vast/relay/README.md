@@ -1,0 +1,7 @@
+# Akatz Character Swap V1.5 with H3 Relay
+
+The API prompt is the original [Akatz video release](https://huggingface.co/akatz-ai/MiniMax-H3-Character-Swap-LoRA/blob/96ea3407b230b6f7df71c58c70e31df96bd7e533/examples/H3-Character-Swap-Relay-V2.api.json). Its SHA-256 matches the [Relay toolkit](https://github.com/akatz-ai/h3-relay/blob/160187b67370312146795c2e383a98ec0570a074/example_workflows/toolkit/H3-Character-Swap.api.json). The accompanying upstream license is preserved. Workers install the pinned Relay node pack from its repository. Model weights stay upstream until a user starts an authorized job.
+
+The two input filenames are bound to the job. The 45 upstream nodes and 89 original links remain intact. Vanta uses ComfyUI's partial execution target 490, a consumer of the uncompressed frames returned by Relay Finish Windows. This skips the separate SaveVideo and mask preview outputs. The graph targets the largest person on the initial frame and assumes a continuous shot. The character reference is a single image. SAM tracking can lose a subject during occlusion or a shot change.
+
+The official 768 setting caps the model canvas at one megapixel. The CPU checks the actual source timestamps before quoting. RIFE consumes the native 24 FPS frames, and the MP4 encoder scales to a 1080-pixel short edge after interpolation. This is scaled output. The archived E workflows remain identifiable by their own revisions. No new quote uses their sampling graphs.

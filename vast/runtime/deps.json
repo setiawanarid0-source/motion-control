@@ -21,6 +21,10 @@
       "NikoDemon80/ComfyUI-H3-Motion-Context",
       "96cc4d768499cec1228a932e88690c6b155ba4f7"
     ],
+    "ComfyUI/custom_nodes/h3-relay": [
+      "akatz-ai/h3-relay",
+      "160187b67370312146795c2e383a98ec0570a074"
+    ],
     "ComfyUI/custom_nodes/ComfyUI-VFI": [
       "GACLove/ComfyUI-VFI",
       "6176a430f12cd16003f4664c1e3c6af8e96cc3c6"

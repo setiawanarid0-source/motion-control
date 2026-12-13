@@ -162,9 +162,10 @@ const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >=
 
 export function needs(spec) {
   // Native frames are spooled to disk. Interpolated frames go straight to FFmpeg.
-  const frameBytes=spec.width*spec.height*12;
-  return {vramMB:nominal16,
-    diskGB:Math.max(DISK_GB, 70+Math.ceil((frameBytes*spec.frames+(spec.photoEncoderBytes??0))/1e9))};
+  const frameBytes=(spec.nativeWidth??spec.width)*(spec.nativeHeight??spec.height)*12;
+  // The official Relay sampling node requests a 17 GiB activation workspace.
+  return {vramMB:spec.samBytes?nominal24:nominal16,
+    diskGB:Math.max(DISK_GB, 70+Math.ceil((frameBytes*spec.frames+(spec.samBytes??spec.photoEncoderBytes??0))/1e9))};
 }
 
 // A missing rate cannot be quoted as free.

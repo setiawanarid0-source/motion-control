@@ -1349,7 +1349,7 @@ if(launchParams.get('view')==='history'){
   switchView('history');
 }else if(launchParams.get('view')==='vast-accounts'){
   switchView('vast-accounts');
-}else if(launchParams.get('workflow')==='vastAkatzE3'){
+}else if(['akatz-relay','vastAkatzE3'].includes(launchParams.get('workflow'))){
   $('[data-workflow="vastAkatzE3"]').click();
 }
 $('#generateBtn').onclick=generate;$('#refreshAccounts').onclick=refreshAccounts;

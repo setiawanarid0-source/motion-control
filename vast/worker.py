@@ -1,4 +1,4 @@
-"""Run one authorized E v3 job. ComfyUI is only reachable on this machine's loopback."""
+"""Run one authorized Vanta video job. ComfyUI is only reachable on this machine's loopback."""
 import concurrent.futures
 import hashlib
 import importlib.metadata
@@ -26,6 +26,7 @@ REPOS = {
     'ComfyUI': ('Comfy-Org/ComfyUI', 'c21722a1c0b596629d055ac5f55490f42859ecdb'),
     'ComfyUI/custom_nodes/VideoHelperSuite': ('Kosinkadink/ComfyUI-VideoHelperSuite', '775ae691ecbab6a6d09a2c186f95d130cf8a10d3'),
     'ComfyUI/custom_nodes/H3-Motion-Context': ('NikoDemon80/ComfyUI-H3-Motion-Context', '96cc4d768499cec1228a932e88690c6b155ba4f7'),
+    'ComfyUI/custom_nodes/h3-relay': ('akatz-ai/h3-relay', '160187b67370312146795c2e383a98ec0570a074'),
     'ComfyUI/custom_nodes/ComfyUI-VFI': ('GACLove/ComfyUI-VFI', '6176a430f12cd16003f4664c1e3c6af8e96cc3c6'),
 }
 RIFE_ARCHIVE = {
@@ -344,6 +345,16 @@ def clone(name):
     run(['git', '-C', path, 'checkout', '--quiet', '--detach', ref])
 
 
+def is_relay(manifest):
+    return manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
+
+
+def node_repos(manifest):
+    # Keep the two H3 layout implementations out of one process.
+    allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
+    return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
+
+
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
@@ -477,7 +488,7 @@ def setup(manifest):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             packages = pool.submit(prepared_wheels, lock)
             prepare_tools(manifest)
-            list(pool.map(clone, list(REPOS)[1:]))
+            list(pool.map(clone, node_repos(manifest)))
             try:
                 paths = packages.result()
             except (OSError, ValueError, TypeError, KeyError):
@@ -567,6 +578,8 @@ def memory_flags(manifest):
         return []
     compact = manifest.get('compact16')
     flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
+    if is_relay(manifest):
+        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', 'h3-relay', 'ComfyUI-VFI', 'vanta_compact']
     # A container can see all host RAM in /proc even with a much lower limit.
     limits = []
     ram = manifest.get('hostRamGiB')
@@ -636,13 +649,14 @@ def process_error(code, before, node=None):
     return RuntimeError('Proses ComfyUI berhenti (' + info + '). ' + reason)
 
 
-def await_output(prompt_id, graph, client, proc, ws, before=None):
+def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments=None):
     import websocket
     last_phase = None
     last_progress = 0.0
     active_node = None
-    samplers = sorted((node for node, config in graph.items() if config['class_type'] == 'SamplerCustomAdvanced'), key=int)
+    samplers = sorted((node for node, config in graph.items() if config['class_type'] == 'SamplerCustomAdvanced'), key=lambda k: int(k) if k.isdigit() else 0)
     segments = {node: {'segment': index, 'segments': len(samplers)} for index, node in enumerate(samplers, 1)}
+    relay_nodes = {}
     next_history = 0.0
     while proc.poll() is None:
         try:
@@ -654,8 +668,13 @@ def await_output(prompt_id, graph, client, proc, ws, before=None):
                 data = packet.get('data', {})
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'executing':
                     node = str(data.get('node'))
+                    # Native StartLoop expands "sample" into one distinct execution ID per window.
+                    display = str(data.get('display_node') or node)
+                    if relay_segments and display == 'sample' and node not in relay_nodes:
+                        relay_nodes[node] = {'segment': min(len(relay_nodes) + 1, relay_segments), 'segments': relay_segments}
+                        segments[node] = relay_nodes[node]
                     active_node = node
-                    kind = graph.get(node, {}).get('class_type')
+                    kind = graph.get(display, {}).get('class_type')
                     if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
                         phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
@@ -665,7 +684,7 @@ def await_output(prompt_id, graph, client, proc, ws, before=None):
                         continue
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
                     node = str(data.get('node') or active_node)
-                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get(node, {}).get('class_type'))
+                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get('sample' if node in relay_nodes else node, {}).get('class_type'))
                     if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
                         event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
                         last_progress = time.monotonic()
@@ -704,6 +723,10 @@ def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
+    env.pop('VANTA_RELAY_EXPORT', None)
+    if is_relay(manifest):
+        spec = manifest['spec']
+        env['VANTA_RELAY_EXPORT'] = f"{spec['width']}x{spec['height']}"
     env.pop('VANTA_RIFE_GPU', None)
     env.pop('VANTA_RIFE_CONFIG', None)
     # Preserve CPU time for H3 while the second card is interpolating.
@@ -753,13 +776,21 @@ def render(manifest):
             ws = websocket.create_connection('ws://127.0.0.1:8188/ws?clientId=' + client, timeout=2)
         except (OSError, websocket.WebSocketException):
             ws = None
-        resp = requests.post(LOCAL + '/prompt', json={'client_id': client, 'prompt': graph}, timeout=120)
+        request = {'client_id': client, 'prompt': graph}
+        if is_relay(manifest):
+            # Preserve the official API graph. Do not also encode the stock
+            # 24 FPS file or write a redundant full-resolution mask preview.
+            request['partial_execution_targets'] = ['490']
+        resp = requests.post(LOCAL + '/prompt', json=request, timeout=120)
         if not resp.ok:
             issues = resp.json().get('node_errors', {})
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
                                str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
-        return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before)
+        if is_relay(manifest) and resp.json().get('node_errors'):
+            raise RuntimeError('Validasi graf H3 Relay gagal.')
+        return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
+                            manifest.get('spec', {}).get('h3Segments'))
     finally:
         proc.terminate()
         try:
