@@ -173,6 +173,22 @@ test('Vast billing retries promptly after release, coalesces refreshes and retai
   assert.doesNotMatch(JSON.stringify(result),/private provider error/);
 });
 
+test('a nonzero Vast charge is reconciled again during the first hour without another rental',async t=>{
+  let now=1e12,reads=0;
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider:{
+    charges:async id=>{assert.equal(id,123);return ++reads===1 ? .253 : .321;}
+  }});
+  const j=jobs.createQuote(quote());
+  jobs.save(j,{started:now-1315000,releasedAt:now,instance:123,state:'done',
+    verified:{fps:60},finishedAt:new Date(now).toISOString()});
+  await jobs.tick();assert.equal(j.charges,.253);
+  now+=299999;await jobs.tick();assert.equal(reads,1);
+  now++;await jobs.tick();assert.equal(j.charges,.321);assert.equal(reads,2);
+  assert.equal(j.state,'done');assert.equal(jobs.publicJob(j).output.fps,60);
+  now=j.releasedAt+3600000;await jobs.tick();assert.equal(reads,2);
+  now+=300000;await jobs.tick();assert.equal(reads,3);
+});
+
 test('hourly limit covers all GPUs plus disk, with lower and higher user limits and new hosts on repeat',async()=>{
   const rows=Array.from({length:7},(_,i)=>({...listing,id:10+i,machine_id:20+i,num_gpus:i===6?2:1,
     dlperf:80-i,search:{totalHour:i===0?.28:.40,diskHour:.03},gpu_ram:16376,cpu_ram:null}));
@@ -1334,24 +1350,25 @@ test('the exact rental bootstrap retries temporary failures, reports a broken wo
   const provider=createVastProvider(()=>'test',async (_url,opts)=>{
     payload=JSON.parse(opts.body);return Response.json({new_contract:123});
   });
-  app.get('/worker.py',(req,res)=>{
+  app.get(['/:job/worker.py','/worker.py'],(req,res)=>{
     requests++;
     if(req.headers.authorization!=='Bearer test' || mode==='revoke')return res.sendStatus(403);
     if(requests===1)return res.sendStatus(503);
     res.type('text/plain').send(mode==='retry'?'print("worker ok")':'raise RuntimeError("failure")');
   });
-  app.post('/startup/:code',(req,res)=>{failure=req.params.code;res.sendStatus(204);});
+  app.post(['/:job/startup/:code','/startup/:code'],(req,res)=>{failure=req.params.code;res.sendStatus(204);});
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   t.after(()=>server.close());
   const url='http://127.0.0.1:'+server.address().port;
   await provider.rent(offer,'test',url,'test');
   fs.writeFileSync(path.join(dir,'requests.py'),'');
   const src=payload.args[2].replace('/tmp/vanta-worker.py',path.join(dir,'boot.py')).replace('time.sleep(4)','time.sleep(0)');
-  const boot=()=>promisify(execFile)('python3',['-c',src],{cwd:dir,timeout:8000,
-    env:{...process.env,NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1',PYTHONPATH:dir,VANTA_JOB_URL:url,VANTA_JOB_TOKEN:'test'}});
+  const boot=(job='')=>promisify(execFile)('python3',['-c',src],{cwd:dir,timeout:8000,
+    env:{...process.env,NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1',PYTHONPATH:dir,VANTA_JOB_URL:url+job,VANTA_JOB_TOKEN:'test'}});
   assert.match((await boot()).stdout,/worker ok/);assert.equal(requests,2);
-  mode='broken';await assert.rejects(boot());assert.equal(failure,'runtime');
-  mode='revoke';failure=null;await assert.rejects(boot());assert.equal(requests,4);assert.equal(failure,null);
+  mode='revoke';assert.equal((await boot()).stdout,'');assert.equal(requests,2);
+  mode='broken';await assert.rejects(boot('/other'));assert.equal(failure,'runtime');
+  mode='revoke';failure=null;await assert.rejects(boot('/other'));assert.equal(requests,4);assert.equal(failure,null);
 });
 
 test('stale machine status cannot supersede a recent authenticated heartbeat or extend the lease',async t=>{

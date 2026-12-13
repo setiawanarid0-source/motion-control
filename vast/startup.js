@@ -57,7 +57,7 @@ export function machineState(instance) {
 
 // Executed before third-party Python modules are available. Fetching worker.py
 // provides the first authenticated signal from the machine. Keep retries bounded.
-export const bootstrap=String.raw`import os,urllib.request as u,urllib.error as e,runpy,pathlib,time,sys,subprocess
+export const bootstrap=String.raw`import os,urllib.request as u,urllib.error as e,runpy,pathlib,time,sys,subprocess,hashlib
 base=os.environ["VANTA_JOB_URL"]
 headers={"Authorization":"Bearer "+os.environ["VANTA_JOB_TOKEN"]}
 class NoRedirect(u.HTTPRedirectHandler):
@@ -72,6 +72,11 @@ def fail(code):
         pass
     sys.exit(1)
 p=pathlib.Path("/tmp/vanta-worker.py")
+# A host may restart the entrypoint while it processes the destroy request.
+# Only a normal worker return confirms the MP4. Never suppress crash recovery.
+done=p.with_name("vanta-delivered-"+hashlib.sha256(base.encode()).hexdigest())
+if done.is_file():
+    sys.exit(0)
 for attempt in range(8):
     try:
         req=u.Request(base+"/worker.py",headers=headers)
@@ -96,4 +101,8 @@ try:
     runpy.run_path(str(p),run_name="__main__")
 except Exception:
     fail("runtime")
+try:
+    done.touch(exist_ok=False)
+except OSError:
+    pass  # An optional local marker cannot invalidate a confirmed receipt.
 `;

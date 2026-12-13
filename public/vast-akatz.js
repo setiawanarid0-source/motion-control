@@ -689,7 +689,8 @@
   }
   function billText(job) {
     const previous=job.charges!=null ? usd(job.charges)+' · '+when(job.chargesAt) : '';
-    if(previous && (!job.chargeStatus || job.chargeStatus==='reported'))return previous;
+    if(previous && (!job.chargeStatus || job.chargeStatus==='reported'))
+      return previous+(job.chargesAt-job.releasedAt<3600000?' · Laporan awal, jumlah masih bisa berubah.':'');
     if(!job.releasedAt)return 'Tersedia setelah GPU dilepas';
     if(!job.instance)return 'Tidak ada mesin yang disewa';
     const status=job.chargeStatus==='denied'?'Vast.ai menolak akses ke tagihan.':
@@ -739,7 +740,8 @@
       ...(job.deadline && !job.releasedAt?[['Batas pelepasan GPU',when(job.deadline)],
         ['Sisa waktu hingga batas',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']]:[]),
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
-      ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',number(ms/60000)+' menit']),
+      ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phase[stage]+' · aktual',
+        ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000))]),
       ['Estimasi sejauh ini pada tarif penuh',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')],
       ...(job.startup?.log?.length?[['Riwayat persiapan',job.startup.log.map(e=>stamp(e.at)+' · '+e.label).join('\n')]]:[]),
       ...preparationRows(job.startup?.preparation),
@@ -763,6 +765,11 @@
     if(lastCard===key)return;
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;
+    // A later billing report must not detach an already playing MP4.
+    if(oldPlayer && job.output && job.releasedAt && host.dataset.released==='yes' &&
+        oldPlayer.getAttribute('src')===job.output.url){
+      pairs(host.querySelector('dl'),jobRows(job));lastCard=key;return;
+    }
     host.replaceChildren(elem('h3',stageLabel(job)),elem('p',gpuName(job.offer)+' · '+number(job.spec.duration)+' detik · '+when(job.started)));
     if(job.state==='boot')host.append(elem('p','Render belum dimulai. Estimasi biaya memakai tarif penuh sejak pemesanan. Tagihan aktual mengikuti Vast.ai.'));
     if(!job.releasedAt && !job.output && job.billedMs>job.offer.minutes*60000 && canCancel(job))
@@ -789,7 +796,7 @@
       button.onclick=async()=>{button.disabled=true;try{await cancel(job.id);}catch(error){message('Feedback',error.message,true);}finally{button.disabled=false;}};
       host.append(button);
     }
-    host.dataset.job=job.id;lastCard=key;
+    host.dataset.job=job.id;host.dataset.released=job.releasedAt?'yes':'no';lastCard=key;
   }
   function publish(list) {
     jobs=list.filter(j=>j.started).sort((a,b)=>b.started-a.started);
@@ -875,12 +882,22 @@
         ['Keluaran',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],...jobRows(j)]}));
   }
   const report=error=>message('Feedback',error.message,true);
+  let lastBillRead=0;
   document.addEventListener('visibilitychange',()=>{
     watchHistory(historyVisible);
     if(!document.hidden && (historyVisible || selected || jobs.some(j=>!j.releasedAt)))refresh().catch(report);
   });
   setInterval(()=>{
-    if(!document.hidden && (jobs.some(j=>!j.releasedAt) || (historyVisible && historyStream?.readyState!==1)))refresh().catch(report);
+    const latest=jobs[0],now=Date.now();
+    // Motion History gets server events. The Create tab stops polling as soon
+    // as the GPU is released, before the first bill may have arrived.
+    const checkBill=selected && !historyVisible && el('Task').getClientRects().length &&
+      latest?.releasedAt && latest.instance && now-latest.releasedAt<3600000 &&
+      now-lastBillRead>=(latest.charges==null?60000:300000);
+    if(!document.hidden && (jobs.some(j=>!j.releasedAt) || (historyVisible && historyStream?.readyState!==1) || checkBill)){
+      if(checkBill)lastBillRead=now;
+      refresh().catch(report);
+    }
     if(quote && quote.state!=='expired' && quote.expires<=Date.now()){showQuote({...quote,state:'expired'});message('Feedback','Penawaran kedaluwarsa. Tekan Cari pengganti. Referensi masih tersimpan.');}
   },5000);
   window.vantaVast={bindSources(reader){sources=reader;},get connected(){return connected;},status,select,mediaChanged,refresh,historyItems,watchHistory,cancel};

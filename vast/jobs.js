@@ -525,8 +525,10 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (!j.started || !j.instance || !j.releasedAt || !provider.charges) return j;
     if (billing.has(j.id)) return billing.get(j.id);
     const now=clock(),age=now-j.releasedAt;
-    const interval=manual ? 5000 : j.charges!=null || j.chargeStatus==='denied' || age>=3600000 ?
-      3600000 : age<600000 ? 60000 : 300000;
+    // The first nonzero report can still be partial. Recheck it during
+    // settlement without making additional requests for older rentals.
+    const interval=manual ? 5000 : j.chargeStatus==='denied' || age>=3600000 ?
+      3600000 : j.charges==null && age<600000 ? 60000 : 300000;
     if (j.lastChargeQuery && now-j.lastChargeQuery<interval) return j;
     const read=async()=>{
       let amount,status;
