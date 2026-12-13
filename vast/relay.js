@@ -1,6 +1,7 @@
 // Akatz HF 96ea3407 and akatz-ai/h3-relay 160187b6 distribute the same API graph.
-// The graph is immutable. Keep its recipe, mask, loops and conditioning independent
-// of the archived RunningHub/Vast recipes. Attach delivery only after finish.
+// Preserve the immutable upstream template for legacy jobs. All new quotes use
+// the isolated photo/pose graph. Attach delivery only after finish.
+import { bindPhotoMotion, motionBytes } from './photo-motion.js';
 import { photoLayout,photoRequirements } from './photo-grid.js';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -12,7 +13,8 @@ import { promisify, isDeepStrictEqual } from 'node:util';
 import { validateH3Probe, prepareH3Reference } from '../minimax-h3-motion.js';
 
 const run = promisify(execFile);
-export const revision = 'akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
+export const revision = 'akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
+export const photoRelayRevision = 'akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
 export const fixedRelayRevision = 'akatz-v1.5-relay2-sam31-96ea3407+vast-rife60.1';
 const raw = readFileSync(new URL('./relay/H3-Character-Swap-Relay-V2.api.json', import.meta.url));
 export const graphHash='d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476';
@@ -51,7 +53,9 @@ function boundGraph(spec){
   graph.reference.inputs.image='photo.png';
   graph.source.inputs.file='guide.mp4';
   if(spec.revision===fixedRelayRevision)return graph;
-  if(spec.revision!==revision || !spec.photoGrid)throw Error('Revisi foto tidak cocok. Cari GPU lagi.');
+  if(![revision,photoRelayRevision].includes(spec.revision) || !spec.photoGrid)throw Error('Revisi foto tidak cocok. Cari GPU lagi.');
+  if(spec.revision===revision && (spec.motionBytes!==motionBytes || spec.samBytes!=null))
+    throw Error('Spesifikasi kontrol gerak tidak sesuai. Cari GPU lagi.');
   const layout=photoLayout(spec.width,spec.height);
   const windows=relayWindows(spec.frames);
   if(Object.entries(layout).some(([k,v])=>spec[k]!==v) ||
@@ -64,7 +68,7 @@ function boundGraph(spec){
   graph.reference_conditioning.inputs['ref_images.ref_image_0']=['prepare',2];
   graph.append.class_type='VantaAppendRelay';
   graph.sampling_memory.inputs.activation_memory_gib=Math.min(128,photoRequirements(spec).activationGiB);
-  return graph;
+  return spec.revision===revision ? bindPhotoMotion(graph) : graph;
 }
 
 export function relayPlan({frames,photoWidth,photoHeight,sourceWidth,sourceHeight,hasAudio}){
@@ -73,7 +77,7 @@ export function relayPlan({frames,photoWidth,photoHeight,sourceWidth,sourceHeigh
     sourceWidth,sourceHeight,frames,hasAudio,duration:frames/24,fps:60,outputFrames:Math.floor(frames*5/2),
     peakFrames:Math.max(...windows.map(w=>w.size)),
     h3ModelFrames:windows.reduce((sum,w)=>sum+w.size,0),h3Segments:windows.length,
-    h3Padding:windows.at(-1).padding,samBytes:samModel.bytes};
+    h3Padding:windows.at(-1).padding,motionBytes};
   return {graph:boundGraph(spec),spec};
 }
 

@@ -6,6 +6,7 @@ const baseColdGB=51;
 // Eight verified H3 Relay + SAM 3.1 + RIFE files, measured without a cache.
 // Vast's disk_bw is read bandwidth in decimal MB/s, not download speed.
 const relayWeightsGB=46.4;
+const extraBytes=s=>s?.motionBytes??s?.samBytes??s?.photoEncoderBytes??0;
 const minute=60000;
 const positive=x=>Number.isFinite(x) && x>0;
 const stride=windowFrames-5;
@@ -29,7 +30,7 @@ function work(spec) {
   // internal 128-pixel alignment. No second-card discount on serial Relay.
   const grid=!!spec.photoGrid;
   const w=grid?spec.nativeWidth:spec.width,h=grid?spec.nativeHeight:spec.height;
-  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!spec.samBytes,
+  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!(spec.samBytes||spec.motionBytes),motion:!!spec.motionBytes,
     photoGrid:grid,renderPixels:w*h,rifePixels:grid?Math.ceil(w/128)*Math.ceil(h/128)*16384:pixels};
 }
 
@@ -74,10 +75,13 @@ function planRender(offer, target, rows) {
   const speed=offer.name==='RTX 5080'?1:Math.max(.55,Math.min(2.5,(offer.memoryBandwidth||1000)/1000));
   const factor=target.renderPixels/reference.renderPixels/speed;
   const rifeFactor=target.rifePixels/reference.rifePixels/speed;
+  // Cold motion forecast only. Budget ten control blocks alongside fifty H3
+  // blocks, plus one 1024px analysis pass. Replace with measurements once available.
+  const poseMinutes=target.motion && !h3Rows.length ? (target.frames+1)*.18/60/speed : 0;
   const h3=h3Rows.length?median(h3Rows.map(j=>{
     const src=work(j.spec);
     return j.phaseMs.render/minute*(target.renderPixels/src.renderPixels)*(modelFrames/src.modelFrames);
-  })):reference.h3*modelFrames/reference.modelFrames*factor/(offer.compact16?1:1.35);
+  })):reference.h3*modelFrames/reference.modelFrames*factor/(offer.compact16?1:1.35)*(target.motion?1.2:1)+poseMinutes;
   const rife=measured.length?median(measured.map(j=>{
     const src=work(j.spec);
     return (j.phaseMs.rife+(j.phaseMs.encode||0))/minute*(target.rifePixels/src.rifePixels)*(outputFrames/src.outputFrames);
@@ -92,12 +96,12 @@ function planRender(offer, target, rows) {
 
 export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
-  // Only quotes with the baseline photo encoder include its one-time download.
-  const coldGB=baseColdGB+Math.ceil((spec.samBytes??spec.photoEncoderBytes??0)/1e8)/10;
+  // Add exactly the relevant models to each cold-start projection.
+  const coldGB=baseColdGB+Math.ceil(extraBytes(spec)/1e8)/10;
+  const readGB=spec.motionBytes ? Math.ceil((relayWeightsGB+(spec.motionBytes-1745546848)/1e9)*10)/10 : relayWeightsGB;
   const target=work(spec);
-  // SAM tracking and a single handoff after the loop are distinct from the
-  // previous recipe. Never report old render times as measured Relay samples.
-  history=history.filter(j=>!!j.spec?.samBytes===!!spec.samBytes && !!j.spec?.photoGrid===!!spec.photoGrid);
+  // Do not treat measurements from RGB editing as pose-control measurements.
+  history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes && !!j.spec?.photoGrid===!!spec.photoGrid);
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
   const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
   const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
@@ -108,7 +112,7 @@ export function estimateOffer(offer, spec, history=[]) {
       // render, delivery, release or delayed billing time a second time.
       const prep=p.boot+p.setup;
       const complete=positive(j.elapsed) && positive(p.render) && positive(p.rife) && positive(p.transfer);
-      const missingBytes=Math.max(0,(spec.samBytes??spec.photoEncoderBytes??0)-(j.spec?.samBytes??j.spec?.photoEncoderBytes??0));
+      const missingBytes=Math.max(0,extraBytes(spec)-extraBytes(j.spec));
       return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute
         + downloadMinutes(missingBytes/1e9);
     });
@@ -116,7 +120,7 @@ export function estimateOffer(offer, spec, history=[]) {
   // and again for loading. Model a single pass (cache may serve later reads).
   // Reads and downloads can overlap. Never add both or penalize a measured host.
   const diskReadMinutes=spec.photoGrid && !setups.length && positive(offer.diskBW)
-    ? relayWeightsGB*1000/offer.diskBW/60 : 0;
+    ? readGB*1000/offer.diskBW/60 : 0;
   const networkMinutes=downloadMinutes(coldGB);
   const setupMinutes=setups.length?median(setups):4+Math.max(networkMinutes,diskReadMinutes);
   // Free traffic still takes rented time. Include the upload and MP4 check;
@@ -162,7 +166,7 @@ export function estimateOffer(offer, spec, history=[]) {
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
   const estimate={...render,...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
-    ...(diskReadMinutes>networkMinutes?{diskReadMinutes,readGB:relayWeightsGB}:{}),
+    ...(diskReadMinutes>networkMinutes?{diskReadMinutes,readGB}:{}),
     coldGB,down,missedMinutes,interrupted};
   // Round only once to a second. Never turn a few seconds of delivery into
   // a full extra minute of credit, or charge twice for a two-card host.

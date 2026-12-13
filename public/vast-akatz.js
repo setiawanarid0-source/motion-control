@@ -6,10 +6,11 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
+  const motionJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const hardwareText=r=>'Kelas '+r.vramGiB+' GB VRAM per GPU · RAM ≥ '+r.ramGiB+' GiB · disk ≥ '+r.diskGB+' GB';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
-  const workflow=job=>photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
+  const workflow=job=>motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
     boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
@@ -326,10 +327,10 @@
         extraMinutes>0 || o.estimate?.missedMinutes?'Tanpa persetujuan perpanjangan, GPU dilepas saat batas sewa tercapai.':''
       ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),
-        ...(o.estimate?[['Dasar waktu render',relayJob(job)&&!o.estimate.samples&&!o.estimate.h3Samples?'Proyeksi awal. Waktu pelacakan SAM dan H3 Relay belum terukur pada mesin ini.':renderBasis(o.estimate)]]:[]),
+        ...(o.estimate?[['Dasar waktu render',relayJob(job)&&!o.estimate.samples&&!o.estimate.h3Samples?(motionJob(job)?'Proyeksi awal. Waktu analisis pose dan render H3 belum terukur pada mesin ini.':'Proyeksi awal. Waktu pelacakan SAM dan H3 Relay belum terukur pada mesin ini.'):renderBasis(o.estimate)]]:[]),
         ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ...(relayJob(job)&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+(job.spec.photoGrid?' · 24 FPS · hanya tepi tambahan yang dibuang':' · 24 FPS · ekspor lama 1080p')],
-          ['Subjek','SAM 3.1 · orang terbesar pada frame pertama']]:[]),
+          ['Subjek',motionJob(job)?'Foto · gerakan dan ekspresi dari video':'SAM 3.1 · orang terbesar pada frame pertama']]:[]),
         ['Pembagian tugas',relayJob(job)&&o.gpuCount===2?'GPU 1 menyelesaikan H3, lalu GPU 2 menjalankan RIFE. CPU menyandikan MP4.':o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
           'GPU menjalankan H3 lalu RIFE. CPU menyandikan MP4.'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
@@ -397,7 +398,7 @@
     const limit=rate(result.maxHour)+'/jam untuk '+result.maxMinutes+' menit';
     let summary='Belum ada GPU dengan transfer gratis hingga '+limit+'.';
     if(transfer?.checked===0){
-      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Akatz H3 Relay hingga '+limit+'.';
+      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Akatz Motion Control hingga '+limit+'.';
     }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
       const reasons=[];
       if(transfer.paid)reasons.push(transfer.paid+' mengenakan biaya transfer');
@@ -947,8 +948,8 @@
           rememberSource({id:found.sourceId,...(found.spec.photoGrid?{width:found.spec.width,height:found.spec.height}:{}),expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
         if(!videoDuration && found.spec.duration>0)videoDuration=found.spec.duration;
         fillDefaults();
-        if(!photoJob(found)){
-          showQuote(null,'Resolusi sesuai foto sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
+        if(!motionJob(found)){
+          showQuote(null,'Motion Control sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
           return;
         }
         if(!validMinutes(found.maxMinutes) || found.maxBudget==null){

@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-grid.js';
-import {relayPlan,relayWindows,relayDelivery,fixedRelayRevision} from '../vast/relay.js';
+import {relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
@@ -905,7 +905,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal(manifest.revision,revision);
-  assert.equal(manifest.spec.samBytes,1745546848);
+  assert.equal(manifest.spec.motionBytes,6571835378);
+  assert.equal(manifest.spec.samBytes,undefined);
+  const py=await call(remote+'/motion_nodes.py',{headers:auth});
+  assert.equal(py.status,200);
+  assert.match(await py.text(),/class VantaMotionMap/);
   assert.equal(manifest.spec.photoEncoderBytes,undefined);
   assert.deepEqual(manifest.graph.reference_conditioning.inputs['ref_images.ref_image_0'],['prepare',2]);
   assert.deepEqual(manifest.graph.prepare.inputs.photo,['reference',0]);
@@ -918,7 +922,10 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(manifest.graph.shift.inputs.shift_video,12);
   assert.equal(manifest.graph.plan.inputs.history_frames,'18');
   assert.equal(manifest.graph[86],undefined);
-  assert.ok(manifest.models.some(m=>m.path==='checkpoints/'+manifest.graph.sam.inputs.ckpt_name));
+  assert.ok(manifest.models.some(m=>m.path==='checkpoints/'+manifest.graph.pose_model.inputs.ckpt_name));
+  assert.ok(manifest.models.some(m=>m.path==='diffusion_models/'+manifest.graph.detector.inputs.unet_name));
+  assert.ok(manifest.models.some(m=>m.path==='model_patches/'+manifest.graph.control_patch.inputs.name));
+  assert.equal(manifest.models.some(m=>m.path.includes('sam3.1')),false);
   assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph.adapter.inputs.lora_name));
   assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),false);
   assert.equal(manifest.hostRamGiB,pair.ram);
@@ -1985,7 +1992,7 @@ test('the release timer fires at the approved deadline without a browser or moni
   assert.deepEqual(destroyed,[42]);assert.equal(resumed.get(j.id).state,'failed');
 });
 
-test('photo grid binds only preparation, reference, memory and lossless assembly on the pinned Akatz graph',()=>{
+test('photo motion isolates appearance from the driver and preserves the legacy graph, timeline and RIFE',()=>{
   const raw=fs.readFileSync(new URL('../vast/relay/H3-Character-Swap-Relay-V2.api.json',import.meta.url));
   assert.equal(hash(raw),'d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476');
   const fixture=JSON.parse(raw);
@@ -1994,8 +2001,33 @@ test('photo grid binds only preparation, reference, memory and lossless assembly
   assert.equal(spec.outputFrames,515);
   assert.equal(spec.h3Padding,7);
   const delivered=relayDelivery(graph,spec);
-  assert.equal(Object.keys(graph).length,45);
-  assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,90);
+  assert.equal(spec.motionBytes,6571835378);
+  const inputs=key=>graph[key].inputs;
+  const driverConsumers=Object.entries(graph).filter(([,n])=>Object.values(n.inputs)
+    .some(v=>Array.isArray(v)&&v[0]==='prepare'&&v[1]===0)).map(([k])=>k);
+  assert.deepEqual(driverConsumers.sort(),['driver_box','driver_pose','motion']);
+  for(const key of ['sam','first_frame','mask','encode_source','edit_mask','track','mask_preview'])
+    assert.equal(graph[key],undefined);
+  assert.equal(Object.keys(inputs('reference_conditioning')).some(k=>k.startsWith('ref_video')),false);
+  assert.deepEqual(inputs('reference_conditioning')['ref_images.ref_image_0'],['prepare',2]);
+  assert.deepEqual(inputs('reference_conditioning').prompt,['motion_prompt',0]);
+  assert.deepEqual(inputs('motion_prompt').camera,['motion',1]);
+  assert.deepEqual(inputs('motion').photo,['portrait_pose',0]);
+  assert.deepEqual(inputs('motion').poses,['driver_pose',0]);
+  assert.deepEqual(inputs('window').source,['motion',0]);
+  assert.deepEqual(inputs('window').anchor,['prepare',2]);
+  assert.equal(inputs('window').mask,undefined);
+  assert.equal(inputs('history').first_frame_guide,false);
+  assert.deepEqual(inputs('history').frames,['window',3]);
+  assert.deepEqual(inputs('sample').latent_image,['history',1]);
+  assert.deepEqual(inputs('guider').model,['sampling_memory',0]);
+  assert.deepEqual(inputs('sampling_memory').model,['pose_control',0]);
+  assert.deepEqual(inputs('pose_control').control_video,['window',0]);
+  assert.equal(inputs('pose_control').source_video,undefined);
+  assert.deepEqual(inputs('pose_control').model,['adapter',0]);
+  const contaminated=structuredClone(graph);
+  contaminated.reference_conditioning.inputs['ref_videos.ref_video_0']=['prepare',0];
+  assert.throws(()=>relayDelivery(contaminated,spec),/Graf H3 Relay/);
   const {'490':encode,vast_finished:output,...base}=delivered;
   assert.deepEqual(encode.inputs.segments,['vast_finished',0]);
   assert.equal(encode.inputs.audio,true);
@@ -2005,17 +2037,23 @@ test('photo grid binds only preparation, reference, memory and lossless assembly
   const legacy=relayDelivery(fixture,{...spec,revision:fixedRelayRevision,photoGrid:false});
   assert.deepEqual(legacy.prepare,fixture.prepare);
   assert.equal(base.prepare.class_type,'VantaPhotoRelaySource');
-  assert.deepEqual(base.prepare.inputs,{video:['source',0],photo:['reference',0],width:1080,height:1920,frames:206,audio:true});
+  assert.deepEqual(base.prepare.inputs,{video:['source',0],photo:['reference',0],width:1080,height:1920,frames:206,audio:true,motion_analysis:true});
   assert.equal(base.append.class_type,'VantaAppendRelay');
   assert.deepEqual(base.append.inputs,fixture.append.inputs);
-  fixture.prepare=base.prepare;
+  const {motionBytes,...previous}=spec;
+  const oldSpec={...previous,revision:photoRelayRevision,samBytes:1745546848};
+  fixture.prepare=structuredClone(base.prepare);
+  delete fixture.prepare.inputs.motion_analysis;
   fixture.append.class_type='VantaAppendRelay';
   fixture.reference_conditioning.inputs['ref_images.ref_image_0']=['prepare',2];
-  fixture.sampling_memory.inputs.activation_memory_gib=photoRequirements(spec).activationGiB;
-  assert.deepEqual(base,fixture);
+  fixture.sampling_memory.inputs.activation_memory_gib=photoRequirements(oldSpec).activationGiB;
+  const prev=relayDelivery(fixture,oldSpec);
+  assert.deepEqual(encode,prev[490]);
+  for(const k of ['adapter','turbo','shift','plan','sampler','append','end','finish','decode'])
+    assert.deepEqual(base[k],fixture[k]);
   assert.throws(()=>relayDelivery(graph,{...spec,nativeWidth:1920}),/Ukuran/);
-  assert.equal(graph.subject.inputs.text,'person');
-  assert.equal(graph.select.inputs.selection,'largest');
+  assert.equal(prev.subject.inputs.text,'person');
+  assert.equal(prev.select.inputs.selection,'largest');
   const changed=structuredClone(graph);changed.shift.inputs.shift_video=6;
   assert.throws(()=>relayDelivery(changed,spec),/Graf H3 Relay/);
   assert.equal(offerInfo({...listing,gpu_ram:16384},spec),null);
@@ -2023,7 +2061,7 @@ test('photo grid binds only preparation, reference, memory and lossless assembly
   assert.ok(offerInfo({...listing,gpu_ram:32600},spec));
   const estimate=estimateOffer({...offer,gpuCount:2},spec);
   assert.equal(estimate.estimate.overlap,0);
-  assert.equal(estimate.estimate.coldGB,52.8);
+  assert.equal(estimate.estimate.coldGB,57.6);
   assert.equal(estimate.estimate.renderPixels,1088*1920);
   assert.equal(estimate.estimate.rifePixels,1152*1920);
 });
@@ -2111,8 +2149,8 @@ test('Relay prices a slow model read without serializing it with downloads or do
   const slow=offerInfo({...listing,disk_bw:28.8,inet_down:1071.5,dph_total:.4317},spec);
   const fast=offerInfo({...listing,id:43,machine_id:65,disk_bw:5083,inet_down:919.6,dph_total:.4678},spec);
   const netOnly=estimateOffer({...slow,diskBW:null},spec),cold=estimateOffer(slow,spec);
-  assert.equal(netOnly.setupMinutes.toFixed(1),'14.1');
-  assert.equal(cold.setupMinutes.toFixed(1),'30.9');
+  assert.equal(netOnly.setupMinutes.toFixed(1),'15.0');
+  assert.equal(cold.setupMinutes.toFixed(1),'33.7');
   assert.equal(cold.setupMinutes,4+cold.estimate.diskReadMinutes);
   assert.equal(cold.renderMinutes,netOnly.renderMinutes);
   assert.ok(cold.estimatedCost>netOnly.estimatedCost);
@@ -2123,9 +2161,13 @@ test('Relay prices a slow model read without serializing it with downloads or do
   const rows=[slow,fast];
   const result=await findGpuOptions({search:async()=>rows},spec,.75,60,null,[],undefined,.42);
   assert.equal(result.offer.id,fast.id);
-  assert.equal(result.offer.setupMinutes.toFixed(1),'15.8');
+  assert.equal(result.offer.setupMinutes.toFixed(1),'16.8');
   assert.equal(result.offer.estimate.diskReadMinutes,undefined);
   const past={state:'done',verified:true,spec,offer:slow,phaseMs:{boot:60000,setup:240000,render:600000,rife:60000}};
+  const {motionBytes,...oldSpec}=spec;
+  const stale=estimateOffer(slow,spec,[{...past,spec:{...oldSpec,samBytes:1745546848}}]);
+  assert.equal(stale.estimate.samples,0);
+  assert.equal(stale.setupMinutes,cold.setupMinutes);
   const measured=estimateOffer(slow,spec,[past]);
   assert.equal(measured.setupMinutes,5);
   assert.equal(measured.estimate.diskReadMinutes,undefined);

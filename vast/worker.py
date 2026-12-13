@@ -384,6 +384,8 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     if manifest.get('memoryProfile'):
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
+        if manifest.get('spec', {}).get('motionBytes'):
+            download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
 def prepared_wheels(lock):
     """Fetch pre-resolved wheels concurrently with OS tools and pinned source code."""

@@ -19,6 +19,7 @@ for repo in worker.node_repos(manifest):
 node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
 node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
+shutil.copy('motion_nodes.py', node / 'motion_nodes.py')
 lock = json.loads(Path('deps.json').read_text())
 wheels = worker.prepared_wheels(lock)
 if not wheels or worker.install_packages(lock, wheels) != 'prepared':
@@ -39,7 +40,8 @@ try:
     else:
         raise TimeoutError('ComfyUI did not start')
     missing = ({n['class_type'] for n in graph.values()} |
-               {'VantaPhotoRelaySource','VantaAppendRelay','VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
+               {'VantaMotionMap','VantaMotionPrompt','RTDETR_detect','SDPoseKeypointExtractor',
+                'MiniMaxH3FunControlNetApply','ModelPatchLoader','VantaPhotoRelaySource','VantaAppendRelay','VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing Relay nodes: {missing}')
     for key, node in graph.items():
