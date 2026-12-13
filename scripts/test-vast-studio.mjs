@@ -13,7 +13,7 @@ import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-gri
 import {relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
-import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
+import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions, fitsBudget, rentalWindowMs } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
 import { compare, comparison15s, host, projections, referenceRun, video } from './simulate-vast-cost.mjs';
@@ -1893,6 +1893,50 @@ test('resource samples are strictly limited and never advance a stalled job, sam
   now+=3000;jobs.save(j,{progress:{unit:'bytes',at:now,value:100,max:200}});
   assert.equal(view().forecast.basis,'transfer');assert.equal(view().forecast.finishAt,now+3000);
   jobs.save(j,{verified:{fps:60}});assert.equal(view().forecast,null);
+});
+
+test('15s photo motion accepts a total of $0.30 but requires delivery strictly before 25 minutes',async t=>{
+  const {spec:src,graph}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const limits={maxHour:null,maxMinutes:25,maxBudget:.30};
+  const gpu=(id,bw,rate)=>offerInfo({...listing,id,machine_id:id,gpu_name:'RTX 5090',gpu_ram:32000,
+    gpu_mem_bw:bw,inet_down:4000,disk_bw:5000,dph_total:rate},src,25);
+  const slow=gpu(1,607,.4452),expensive=gpu(2,1100,.75),exact=gpu(3,1084,.5);
+  const fast=gpu(4,1600,.75),quicker=gpu(5,1800,.95);
+  let inventory=[slow,expensive],leases=0;
+  const provider={search:async()=>inventory,rent:async()=>++leases};
+  const run=(hour=null)=>findGpuOptions(provider,src,hour,25,null,[],undefined,.30);
+  const miss=await run();
+  assert.equal(miss.offer,undefined);
+  assert.deepEqual(miss.alternatives,[]);
+  assert.equal(miss.availability.shortestSeconds,39*60+5);
+  assert.equal(miss.availability.shortestTotal,.290);
+  assert.equal(miss.availability.lowestSeconds,1484);
+  assert.equal(miss.availability.lowestTotal,.3092);
+  inventory.push(exact);
+  const edge=await run();
+  assert.equal(edge.offer,undefined);
+  assert.equal(edge.availability.shortestSeconds,1500);
+  assert.equal(edge.availability.lowestTotal,.3092);
+  inventory.push(fast,quicker);
+  const opts=await run();
+  assert.equal(opts.offer.id,fast.id);
+  assert.deepEqual(opts.choices.map(o=>o.id),[4,5]);
+  assert.ok(opts.choices.every(o=>o.estimatedSeconds<1500 && o.estimatedCost<=.30));
+  assert.equal((await run(.40)).offer,undefined);
+  assert.deepEqual((await run(.75)).choices.map(o=>o.id),[4]);
+  assert.equal(rentalWindowMs(fast,25,.30),24*60000);
+  const fits=(time,cost,rate=.72)=>fitsBudget({estimatedSeconds:time,estimatedCost:cost,hour:rate},25,.30);
+  assert.equal(fits(1499,.30),true);
+  assert.equal(fits(1500,.30),false);
+  assert.equal(fits(1440,.30,.75),true);
+  assert.equal(fits(1441,.3001,.75),false);
+  // Re-check just before rental, even when the original offer had qualified.
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org'});
+  const j=jobs.createQuote({...quote(),...limits,...opts,spec:src,graph});
+  inventory=[gpu(4,1084,.50)];
+  await jobs.generate(j);
+  assert.equal(leases,0);assert.equal(j.started,undefined);
+  assert.equal(j.state,'expired');
 });
 
 test('duration budgets consider fast expensive hourly offers without lifting explicit caps',async()=>{
