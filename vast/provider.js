@@ -1,3 +1,4 @@
+import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
 import {bootstrap} from './startup.js';
 import {estimateOffer, MEMORY_PROFILE} from './estimate.js';
 export {estimateOffer, MEMORY_PROFILE};
@@ -20,6 +21,7 @@ export function rentalWindowMs(offer,maxMinutes,maxBudget) {
   return Math.min(requested, Math.floor(maxBudget*3600000/offer.hour));
 }
 export function fitsBudget(offer,maxMinutes,maxBudget) {
+  if(offer.estimate?.photoGrid && !(offer.estimatedSeconds<=maxMinutes*60))return false;
   if(maxBudget==null)return true; // Existing hourly-only quotes.
   return maxBudget>0 && Number.isFinite(maxBudget) && offer.estimatedCost<=maxBudget &&
     offer.estimatedSeconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
@@ -98,8 +100,12 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   });
   if(!unique.length){
     const timely=priced.find(o=>o.estimatedSeconds<=maxMinutes*60);
-    const fastest=priced.filter(o=>o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
-    return {alternatives:[],availability:{checked:priced.length,lowestTotal:timely?.estimatedCost,
+    const fastest=priced.filter(o=>maxBudget==null||o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
+    // If even the least expensive completion exceeds both limits, report
+    // one concrete pair of estimates. Never raise the limits or rent it.
+    const example=spec.photoGrid && priced.length && !timely && !fastest
+      ? {total:priced[0].estimatedCost,seconds:priced[0].estimatedSeconds}:null;
+    return {alternatives:[],availability:{checked:priced.length,...(example?{example}:{}),lowestTotal:timely?.estimatedCost,
       shortestSeconds:fastest?.estimatedSeconds}};
   }
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
@@ -127,7 +133,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
 // Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
   maxHour=hourlyLimit(maxHour,maxBudget);
-  const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
+  const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes,maxBudget);
@@ -152,6 +158,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   console.info('Vanta E v3 GPU no match', JSON.stringify({maxHour,...availability,lowestHour:cheapest?.hour}));
   if(!cheapest)return {availability,alternatives:[]};
   const alternative=estimateOffer(cheapest,spec,provider.jobHistory?.());
+  if(spec.photoGrid && alternative.estimatedSeconds>maxMinutes*60)return {availability,alternatives:[]};
   return {availability,alternatives:[{
     name:alternative.name, gpuCount:alternative.gpuCount, hour:alternative.hour, minutes:alternative.minutes, estimatedCost:alternative.estimatedCost,
     ingress:alternative.ingress, egress:alternative.egress, maxHour:Math.ceil(alternative.hour*10000)/10000, maxMinutes
@@ -161,6 +168,7 @@ const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
 
 export function needs(spec) {
+  if(spec.photoGrid)return photoRequirements(spec);
   // Native frames are spooled to disk. Interpolated frames go straight to FFmpeg.
   const frameBytes=(spec.nativeWidth??spec.width)*(spec.nativeHeight??spec.height)*12;
   // The official Relay sampling node requests a 17 GiB activation workspace.
@@ -191,6 +199,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
       Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
+      (n.ramGiB && !(Number.isFinite(Number(o.cpu_ram)) && Number(o.cpu_ram)>=n.ramGiB*1024)) ||
       ![o.gpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
   const memory = Number(o.cpu_ram);
@@ -238,7 +247,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   function listingFilters(spec,maxHour,minutes) {
     const n = needs(spec);
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{in:[1,2]},
-      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},compute_cap:{gte:890},
+      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},...(n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),compute_cap:{gte:890},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       duration:{gte:minutes*60},limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
   }

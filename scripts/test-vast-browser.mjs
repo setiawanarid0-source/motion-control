@@ -145,6 +145,7 @@ try{
   const cards=page.locator('#workflowList > .workflow-card'),vast=cards.nth(0),rife=cards.nth(1);
   assert.deepEqual((await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.workflow))).slice(0,3),['vastAkatzE3','rife60','motionflyHD']);
   assert.match(await vast.textContent(),/Akatz V1.5 · H3 Relay 2.0/);
+  assert.match(await vast.textContent(),/Tanpa upscale atau refine/);
   assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
   const initial=page.url();
   const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');
@@ -157,7 +158,11 @@ try{
   };
   const clip=seconds=>({name:'driver.webm',mimeType:'video/webm',buffer:Buffer.from(webm[seconds],'base64')});
   await video.setInputFiles(clip(7));
-  await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
+  // A resolution-only SVG would bypass the still-image MIME filter. Use a tiny
+  // browser-local bitmap instead. No owner data or network request.
+  const photoFixture=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=2160;c.height=3840;return c.toDataURL().split(',')[1]});
+  await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from(photoFixture,'base64')});
+  await page.waitForFunction(()=>document.querySelector('#vastPhotoTarget').textContent.includes('2160 × 3840'));
   await vast.click();
   await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.30');
   assert.equal(await minutes.inputValue(),'45');assert.equal(await hour.inputValue(),'');

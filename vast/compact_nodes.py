@@ -55,13 +55,23 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
     # Resize only for delivery, after interpolation. Preserve the unscaled
     # native pixels throughout tracking, conditioning, assembly and RIFE.
     export = os.environ.get('VANTA_RELAY_EXPORT')
-    if export:
+    crop = os.environ.get('VANTA_PHOTO_CROP')
+    pixel_format = 'yuv420p'
+    if crop:
+        w,h = map(int,crop.split('x'))
+        if export or min(w,h)<64 or (w+31)//32*32!=width or (h+31)//32*32!=height:
+            raise ValueError('Ukuran keluaran foto tidak cocok dengan kanvas H3.')
+        if w%2 or h%2:
+            pixel_format = 'yuv444p'
+        if (w,h)!=(width,height):
+            cmd += ['-vf',f'crop={w}:{h}:{(width-w)//2}:{(height-h)//2}:exact=1,setsar=1']
+    elif export:  # Previously started fixed-size leases only.
         w, h = map(int, export.split('x'))
         if min(w, h) != 1080 or w % 2 or h % 2 or abs(w * height - h * width) > max(width, height):
             raise ValueError('Rasio ekspor berbeda dari kanvas H3 Relay.')
         cmd += ['-vf', f'scale={w}:{h}:flags=lanczos,setsar=1']
     threads = os.environ.get('VANTA_FFMPEG_THREADS', '0')
-    cmd += ['-c:v','libx264','-threads:v',threads,'-pix_fmt','yuv420p','-crf',str(crf),'-movflags','+faststart',str(tmp)]
+    cmd += ['-c:v','libx264','-threads:v',threads,'-pix_fmt',pixel_format,'-crf',str(crf),'-movflags','+faststart',str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     written = 0
     try:
@@ -170,6 +180,136 @@ def run_rife(output, progress, guide, models):
     encode_mp4(output, stream, first[3], first[2], target, frames/24, guide if cfg['audio'] else None, cfg['crf'])
 
 
+# A single worker owns exactly one Comfy prompt and one private temp directory.
+def _file_frames(prefix, count, h, w):
+    import folder_paths
+    import torch
+    with tempfile.NamedTemporaryFile(dir=folder_paths.get_temp_directory(), prefix=prefix,
+                                     suffix='.rgbf', delete=False) as f:
+        f.truncate(count*h*w*12)
+        path = f.name
+    return torch.from_file(path, shared=True, size=count*h*w*3, dtype=torch.float32).view(count, h, w, 3)
+
+
+def _photo_guide(path, width, height, count, audio):
+    """Fit the motion guide only. The still and generated pixels never enter this filter."""
+    import numpy as np
+    import torch
+    w, h = (width+31)//32*32, (height+31)//32*32
+    left, top = (w-width)//2, (h-height)//2
+    images = _file_frames('vanta-guide-', count, h, w)
+    # On Linux the mapping remains valid until the last consuming tensor goes away.
+    Path(images.untyped_storage().filename).unlink()
+    base = ['ffmpeg','-v','error','-nostdin','-protocol_whitelist','file','-threads','2',
+            '-filter_threads','2','-i',path]
+    filters = ('setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round,'
+               f"scale=w='max(1,round(min({width},{height}*dar)))':"
+               f"h='max(1,round(min({height},{width}/dar)))':flags=bicubic,"
+               f'format=rgb24,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black')
+    cmd = base+['-map','0:v:0','-an','-vf',filters,'-frames:v',str(count+1),
+                '-threads:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1']
+    buf = bytearray(width*height*3)
+    frame = np.frombuffer(buf, dtype=np.uint8).reshape(height,width,3)
+    with subprocess.Popen(cmd,stdout=subprocess.PIPE) as proc:
+        try:
+            for i in range(count):
+                if proc.stdout.readinto(buf) != len(buf):
+                    raise ValueError('Video gerak lebih pendek dari hasil pemeriksaan awal.')
+                canvas = images[i].numpy()
+                visible = canvas[top:top+height,left:left+width]
+                np.multiply(frame, 1/255, out=visible, dtype=np.float32)
+                canvas[top:top+height,:left] = visible[:,:1]
+                canvas[top:top+height,left+width:] = visible[:,-1:]
+                canvas[:top] = canvas[top:top+1]
+                canvas[top+height:] = canvas[top+height-1:top+height]
+            if proc.stdout.read(1) or proc.wait():
+                raise ValueError('Jumlah frame video gerak tidak cocok.')
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+    # Source audio conditioning at 48 kHz. The encoder separately reads the
+    # original track from guide.mp4 and keeps its duration and timing.
+    wave = torch.zeros((1,2,count*2000),dtype=torch.float32)
+    if audio:
+        pcm = subprocess.run(base+['-map','0:a:0','-vn','-t',str(count/24),'-ac','2','-ar','48000',
+              '-f','f32le','pipe:1'],capture_output=True,timeout=120,check=True).stdout
+        samples = np.frombuffer(pcm,dtype='<f4').reshape(-1,2).T[:,:count*2000]
+        wave[0,:,:samples.shape[1]].numpy()[:] = samples
+    return images, {'waveform':wave,'sample_rate':48000}
+
+
+class VantaPhotoRelaySource:
+    @classmethod
+    def INPUT_TYPES(cls):
+        dim = ('INT', {'min':64, 'max':8192})
+        return {'required':{'video':('VIDEO',), 'photo':('IMAGE',), 'width':dim,'height':dim,
+                            'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)}}
+    RETURN_TYPES = ('IMAGE','AUDIO','IMAGE','INT','INT','INT')
+    FUNCTION = 'prepare'
+    CATEGORY = 'Vanta'
+
+    def prepare(self, video, photo, width, height, frames, audio):
+        import torch.nn.functional as F
+        if tuple(photo.shape) != (1,height,width,3):
+            raise ValueError('Dimensi foto setelah orientasi EXIF berubah.')
+        source = video.get_stream_source()
+        if not isinstance(source, str) or any(video.get_active_trim_window()):
+            raise ValueError('Gunakan file referensi utuh untuk H3 Relay.')
+        dx, dy = (-width)%32, (-height)%32
+        if dx or dy:
+            border = (dx//2,dx-dx//2,dy//2,dy-dy//2)
+            photo = F.pad(photo.movedim(-1,1),border,mode='replicate').movedim(1,-1)
+        guide, track = _photo_guide(source,width,height,frames,audio)
+        return guide, track, photo, width+dx, height+dy, frames
+
+
+class VantaAppendRelay:
+    """Same Relay V2 source-audio timeline, constant additional RAM per window."""
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required':{'frames':('IMAGE',),'window':('H3_RELAY_WINDOW',)},
+                'optional':{'previous':('H3_RELAY_WINDOW_STATE',)}}
+    RETURN_TYPES = ('H3_RELAY_WINDOW_STATE',)
+    FUNCTION = 'append'
+    CATEGORY = 'Vanta'
+
+    def append(self, frames, window, previous=None):
+        start,end,total = (window[k] for k in ('source_start','source_end_exclusive','source_frames'))
+        skip = window['discarded_overlap']
+        used = len(previous['frames']) if previous else 0
+        size,h,w,channels = frames.shape
+        if (window['contract']!='h3-relay-window-v2' or window['initial_history_frames'] or
+                size!=window['window_frames'] or channels!=3 or not 0<=skip<=1 or
+                start+skip!=used or not used<end<=total or end-start>size):
+            raise ValueError('Batas segmen H3 tidak cocok. Tidak ada frame yang diulang.')
+        storage = previous['_buffer'] if previous else _file_frames('vanta-joined-', total, h, w)
+        if tuple(storage.shape)!=(total,h,w,3):
+            raise ValueError('Kanvas berubah di antara segmen H3.')
+        for i in range(used,end):
+            storage[i].copy_(frames[i-start].detach())
+        return ({'contract':window['contract'],'frames':storage[:end], '_buffer':storage,
+                 'source_frames':total,'audio':None,'initial_history_frames':0,'records':[],
+                 'windows':[*previous['windows'],window] if previous else [window]},)
+
+
+def _spool_segment(images, directory):
+    if os.environ.get('VANTA_PHOTO_CROP'):
+        # Relay Finish returns a view of the complete mapped timeline. Reuse
+        # its lossless data for both one-card and two-card RIFE.
+        filename = images.untyped_storage().filename
+        if filename and images.is_contiguous() and not images.storage_offset():
+            p = Path(filename)
+            if (p.parent.resolve()==Path(directory).resolve() and p.name.startswith('vanta-joined-')
+                    and p.stat().st_size==images.numel()*4):
+                return filename
+        raise ValueError('Penyimpanan segmen H3 tidak sesuai dengan ukuran foto.')
+    import torch
+    with tempfile.NamedTemporaryFile(dir=directory,delete=False,suffix='.rgbf') as f:
+        for frame in images:
+            frame.detach().to(device='cpu',dtype=torch.float32).contiguous().numpy().tofile(f)
+    return f.name
+
+
 class VantaStoreSegment:
     @classmethod
     def INPUT_TYPES(cls):
@@ -191,10 +331,7 @@ class VantaStoreSegment:
         count, h, w, channels = images.shape
         if count < 1 or channels != 3:
             raise ValueError('Segmen H3 harus berisi frame RGB.')
-        with tempfile.NamedTemporaryFile(dir=folder_paths.get_temp_directory(), delete=False, suffix='.rgbf') as f:
-            for frame in images:
-                frame.detach().to(device='cpu', dtype=torch.float32).contiguous().numpy().tofile(f)
-        part = (f.name, count, h, w)
+        part = (_spool_segment(images,folder_paths.get_temp_directory()), count, h, w)
         if os.environ.get('VANTA_RIFE_GPU'):
             pipeline = previous or DualRife(folder_paths)
             pipeline.submit(part)
@@ -241,7 +378,8 @@ class VantaRifeEncode:
         return result_ui(output)
 
 
-NODE_CLASS_MAPPINGS = {'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
+NODE_CLASS_MAPPINGS = {'VantaPhotoRelaySource':VantaPhotoRelaySource,
+                       'VantaAppendRelay':VantaAppendRelay,'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
 
 
 if __name__ == '__main__':

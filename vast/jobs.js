@@ -1,3 +1,4 @@
+import {fitsPhotoHardware} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
 import { createPerformanceHistory, deliveryElapsed } from './performance.js';
@@ -200,7 +201,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const selected=offerId===undefined ? j.offer : (j.choices || [j.offer]).find(o=>o.id===offerId);
     if(!selected)throw bad('Pilih GPU dari penawaran terbaru.',409);
     const cap=hourlyLimit(j.maxHour,j.maxBudget);
-    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,cap) ||
+    if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,cap) || !fitsPhotoHardware(selected,j.spec) ||
         !fitsBudget(selected,j.maxMinutes,j.maxBudget))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
@@ -223,6 +224,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     }
     if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat diperiksa.');
     const current=match.offer;
+    if(!fitsPhotoHardware(current,j.spec))
+      return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
     const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
     if(!fitsBudget(offer,j.maxMinutes,j.maxBudget))
       return await replaceOffer(j,'Estimasi terbaru melebihi anggaran atau batas waktu sewa.');
