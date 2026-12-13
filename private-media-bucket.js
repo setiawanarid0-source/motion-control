@@ -7,9 +7,20 @@ import {randomUUID} from 'node:crypto';
 import os from 'node:os';
 import {Transform} from 'node:stream';
 import {pipeline} from 'node:stream/promises';
+import {setTimeout as sleep} from 'node:timers/promises';
 import {S3Client,HeadObjectCommand,GetObjectCommand,PutObjectCommand,CopyObjectCommand,
   DeleteObjectCommand,ListObjectsV2Command} from '@aws-sdk/client-s3';
 import {Upload} from '@aws-sdk/lib-storage';
+
+// Only retry the shared startup check. It reports false on a deferred check
+// and true once the existing queue has resumed, including via an upload.
+export async function retryMediaStartup(check, wait=ms=>sleep(ms,undefined,{ref:false})){
+  let delay=30_000;
+  while(!await check()){
+    await wait(delay);
+    delay=Math.min(300_000,delay*2);
+  }
+}
 
 export const PRIVATE_MEDIA_PREFIX='motion-inputs/v1/';
 export const PRIVATE_MEDIA_RETENTION=3*86400000;
