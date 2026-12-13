@@ -203,6 +203,17 @@ export function liveForecast(job, phases, now) {
         Math.max(measured,(p.baseline.at-job.phaseStarted)/prior) : Math.max(projected,measured);
       left=Math.max(0,stepLeft)+future*pace+tail+handoff;
       basis='steps';
+    } else if(spec.photoGrid && p?.segment>1 && p.segment<=p.segments && p.segments===spec.h3Segments){
+      // The sampler restarts at each Relay window. Until two new steps have
+      // completed, project from finished windows instead of reverting to the
+      // cold quote. Use padded model frames so a short tail is not a full pass.
+      const start=p.baseline?.at;
+      if(p.baseline?.value!==0 || !positive(job.phaseStarted) || !(start>job.phaseStarted && start<=now))return null;
+      const prior=(p.segment-1)*windowFrames;
+      const remaining=(work(spec).modelFrames-prior)*(start-job.phaseStarted)/prior-(now-start);
+      if(remaining<=0)return null;
+      left=remaining+tail+handoff;
+      basis='windows';
     } else {
       const remaining=render-tail-(phases.render||0);
       if(remaining<=0)return null;

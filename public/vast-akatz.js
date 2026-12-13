@@ -831,8 +831,8 @@
   function usageRows(job) {
     const {resources:r,forecast:f}=job,rows=[];
     if(f && !job.releasedAt){
-      const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',rife:'laju RIFE',transfer:'laju unggahan'};
-      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+basis[f.basis]]);
+      const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',windows:'durasi segmen H3 yang selesai',rife:'laju RIFE',transfer:'laju unggahan'};
+      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+(basis[f.basis]||'progres terbaru')]);
       if(f.exceedsLease)rows.push(['Perkiraan lewat batas',Math.ceil((f.finishAt-job.deadline)/60000)+' menit. Sewa tetap berakhir sesuai batas kecuali Anda memperpanjangnya.']);
     }
     if(!r)return rows;

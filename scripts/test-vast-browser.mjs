@@ -388,6 +388,10 @@ try{
   assert.match(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah.*Sisa sewa setelah itu/);
   assert.equal(historyFeeds.size,1);
   // No refresh or navigation between worker progress, stage change and the finished MP4.
+  jobs[0].forecast={basis:'windows',finishAt:deadline+100000,total:.34,exceedsLease:false};
+  jobs[0].progress={segment:4,segments:4,at:Date.now()};announceHistory();
+  await page.locator('#noraViewerMeta').getByText(/durasi segmen H3 yang selesai/).waitFor({timeout:3500});
+  jobs[0].forecast={basis:'steps',finishAt:deadline+100000,total:.34,exceedsLease:false};
   jobs[0].progress={segment:4,segments:4,value:2,max:8,at:Date.now()};announceHistory();
   await page.locator('#noraViewerStatus').getByText('Segmen 4/4 · Langkah 2/8').waitFor({timeout:3500});
   assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah/);

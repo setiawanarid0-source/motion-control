@@ -2145,6 +2145,34 @@ test('a drop in read bandwidth cannot silently exceed the Relay budget at rental
   assert.match(updated.notice,/anggaran/);
 });
 
+test('Relay forecast keeps the completed window pace during a segment transition and respects a padded tail',async t=>{
+  for(const frames of [360,270]){
+    const {spec,graph}=relayPlan({frames,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+    const card=offerInfo({...listing,disk_bw:5083,inet_down:919.6,dph_total:.4678},spec);
+    const offer=estimateOffer(card,spec);
+    let now=1e12;
+    const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[card],rent:async()=>55}};
+    let jobs=createVastJobs(opts);
+    let j=await jobs.generate(jobs.createQuote({spec,graph,offer,photo:{},video:{},maxMinutes:60,maxHour:.75,maxBudget:.42}));
+    const deadline=j.deadline;
+    const view=()=>jobs.publicJob(j).forecast;
+    const step=(segment,value)=>jobs.event(j,'render','',{segment,segments:3,...(value?{value,max:8}:{reset:true})});
+    now+=526000;jobs.event(j,'render');now+=884000;step(3);
+    const f=view();
+    assert.equal(f.basis,'windows');
+    const perFrame=884000/248;
+    const expected=(spec.h3ModelFrames-248)*perFrame+(offer.estimate.rife+offer.deliveryMinutes)*60000;
+    assert.ok(Math.abs(f.finishAt-now-expected)<1);
+    now+=52000;step(3,1);
+    jobs=createVastJobs(opts);j=jobs.get(j.id);
+    assert.equal(view().finishAt,f.finishAt);
+    assert.equal(view().total,f.total);
+    now+=40000;step(3,2);
+    assert.equal(view().basis,'steps');
+    assert.equal(j.deadline,deadline);
+  }
+});
+
 test('a changed RAM allocation fails closed between an adaptive quote and a rental',async t=>{
   const {graph,spec}=relayPlan({frames:360,photoWidth:2160,photoHeight:3840,sourceWidth:1280,sourceHeight:720,hasAudio:true});
   const o=estimateOffer(offerInfo(listing,spec),spec);
