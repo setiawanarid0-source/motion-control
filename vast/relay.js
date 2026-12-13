@@ -1,6 +1,7 @@
 // Akatz HF 96ea3407 and akatz-ai/h3-relay 160187b6 distribute the same API graph.
 // The graph is immutable. Keep its recipe, mask, loops and conditioning independent
 // of the archived RunningHub/Vast recipes. Attach delivery only after finish.
+import { photoLayout,photoRequirements } from './photo-grid.js';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,7 +12,8 @@ import { promisify, isDeepStrictEqual } from 'node:util';
 import { validateH3Probe, prepareH3Reference } from '../minimax-h3-motion.js';
 
 const run = promisify(execFile);
-export const revision = 'akatz-v1.5-relay2-sam31-96ea3407+vast-rife60.1';
+export const revision = 'akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
+export const fixedRelayRevision = 'akatz-v1.5-relay2-sam31-96ea3407+vast-rife60.1';
 const raw = readFileSync(new URL('./relay/H3-Character-Swap-Relay-V2.api.json', import.meta.url));
 export const graphHash='d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476';
 if (createHash('sha256').update(raw).digest('hex')!==graphHash) throw Error('Graf resmi Akatz Relay berubah.');
@@ -42,48 +44,41 @@ export function relayWindows(count) {
   return result;
 }
 
-// Match the official Prepare Source 768 setting including aligned inputs.
-// This is a prediction for quoting only. H3 Relay itself prepares the source.
-export function relayCanvas(w,h) {
-  const cap=1_000_000;
-  if(![w,h].every(x=>Number.isFinite(x)&&x>0))
-    throw Error('Dimensi referensi video tidak valid.');
-  if(w*h<=cap&&w%32===0&&h%32===0)return [w,h];
-  const x=Math.sqrt(cap*(w/h)), y=Math.sqrt(cap/(w/h));
-  let score=Infinity, best;
-  for(let a=32;a<=16384;a+=32){
-    const max=Math.min(16384,Math.floor(cap/a/32)*32);
-    for(const candidate of [Math.floor(y/32)*32,Math.ceil(y/32)*32]){
-      const b=Math.max(32, Math.min(max,candidate));
-      const s=Math.log(a/x)**2+Math.log(b/y)**2;
-      if(s<score||(s===score&&a*b>best[0]*best[1])){
-        score=s; best=[a,b];
-      }
-    }
-  }
-  return best;
-}
-
-export function relayPlan({frames,sourceWidth,sourceHeight,hasAudio}) {
-  const windows=relayWindows(frames);
-  const [nativeWidth,nativeHeight]=relayCanvas(sourceWidth,sourceHeight);
-  // Standard video scaling happens only in the final encoder, after RIFE.
-  const short=Math.min(nativeWidth,nativeHeight);
-  const output=n=>2*Math.round(n*540/short);
-  const spec={revision,frames,hasAudio,duration:frames/24,fps:60,outputFrames:Math.floor(frames*5/2),
-    nativeWidth,nativeHeight,width:output(nativeWidth),height:output(nativeHeight),
-    h3ModelFrames:windows.reduce((sum,w)=>sum+w.size,0),h3Segments:windows.length,
-    h3Padding:windows.at(-1).padding,samBytes:samModel.bytes};
+// Keep the pinned upstream template intact. Bind the new preparation and
+// disk-backed assembly only to the new revision. Old leases keep their graph.
+function boundGraph(spec){
   const graph=structuredClone(official);
   graph.reference.inputs.image='photo.png';
   graph.source.inputs.file='guide.mp4';
-  return {graph,spec};
+  if(spec.revision===fixedRelayRevision)return graph;
+  if(spec.revision!==revision || !spec.photoGrid)throw Error('Revisi foto tidak cocok. Cari GPU lagi.');
+  const layout=photoLayout(spec.width,spec.height);
+  const windows=relayWindows(spec.frames);
+  if(Object.entries(layout).some(([k,v])=>spec[k]!==v) ||
+      spec.peakFrames!==Math.max(...windows.map(w=>w.size)) ||
+      spec.outputFrames!==Math.floor(spec.frames*5/2))
+    throw Error('Ukuran atau durasi H3 berubah. Cari GPU lagi.');
+  graph.prepare={class_type:'VantaPhotoRelaySource',inputs:{
+    video:['source',0],photo:['reference',0],width:spec.width,height:spec.height,
+    frames:spec.frames,audio:spec.hasAudio}};
+  graph.reference_conditioning.inputs['ref_images.ref_image_0']=['prepare',2];
+  graph.append.class_type='VantaAppendRelay';
+  graph.sampling_memory.inputs.activation_memory_gib=Math.min(128,photoRequirements(spec).activationGiB);
+  return graph;
+}
+
+export function relayPlan({frames,photoWidth,photoHeight,sourceWidth,sourceHeight,hasAudio}){
+  const windows=relayWindows(frames);
+  const spec={revision,photoGrid:true,...photoLayout(photoWidth,photoHeight),
+    sourceWidth,sourceHeight,frames,hasAudio,duration:frames/24,fps:60,outputFrames:Math.floor(frames*5/2),
+    peakFrames:Math.max(...windows.map(w=>w.size)),
+    h3ModelFrames:windows.reduce((sum,w)=>sum+w.size,0),h3Segments:windows.length,
+    h3Padding:windows.at(-1).padding,samBytes:samModel.bytes};
+  return {graph:boundGraph(spec),spec};
 }
 
 export function relayDelivery(graph,spec,smallGpu=false) {
-  if(spec.revision!==revision||!isDeepStrictEqual(graph,{...official,
-    source:{...official.source,inputs:{file:'guide.mp4'}},
-    reference:{...official.reference,inputs:{image:'photo.png'}}}))
+  if(!isDeepStrictEqual(graph,boundGraph(spec)))
     throw Error('Graf H3 Relay tidak sesuai dengan versi tersimpan. Cari GPU lagi.');
   return {...graph,
     vast_finished:{class_type:'VantaStoreSegment',inputs:{images:['finish',0],next_start:0}},
@@ -92,7 +87,7 @@ export function relayDelivery(graph,spec,smallGpu=false) {
       batch_size:smallGpu?1:rife.batch_size}}};
 }
 
-async function inspectVideo(path) {
+async function inspectVideo(path,photo) {
   const common=['-v','error','-protocol_whitelist','file'];
   const {stdout}=await run('ffprobe',[...common,'-show_streams','-show_format','-of','json',path],
     {timeout:60000,maxBuffer:1024*1024}).catch(()=>{throw Error('Video referensi tidak dapat dibaca.');});
@@ -114,7 +109,7 @@ async function inspectVideo(path) {
     .catch(()=>{throw Error('Gagal memeriksa durasi video H3 Relay.');});
   const frames=Number([...counted.stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
   if(!Number.isSafeInteger(frames)||frames<6)throw Error('Perlu setidaknya 6 frame video pada 24 FPS.');
-  return relayPlan({frames,hasAudio:src.hasAudio,sourceWidth:rotated?stream.height:stream.width*sar,
+  return relayPlan({frames,photoWidth:photo.width,photoHeight:photo.height,hasAudio:src.hasAudio,sourceWidth:rotated?stream.height:stream.width*sar,
     sourceHeight:rotated?stream.width*sar:stream.height});
 }
 
@@ -125,7 +120,7 @@ export async function prepareMedia(video,image) {
     const photo=await prepareH3Reference(image,join(dir,'reference.png'));
     if(![photo.color.width,photo.color.height].every(n=>n>=64&&n<=8192))
       throw Error('Dimensi foto karakter harus antara 64 dan 8192 piksel.');
-    return {...await inspectVideo(video.path),photo:photo.file.path,video:video.path,release};
+    return {...await inspectVideo(video.path,photo.color),photo:photo.file.path,video:video.path,release};
   } catch(error) {await release();throw error;}
 }
 
@@ -135,8 +130,11 @@ export async function restoreStagedMedia(src,media){
   const dir=await mkdtemp(join(tmpdir(),'vanta-relay-'));
   try{
     const path=join(dir,'guide.mp4');
+    const image=join(dir,'original');
     await media.download(src.video,path);
-    const {graph,spec}=await inspectVideo(path);
+    await media.download(src.photo,image);
+    const photo=await prepareH3Reference({path:image,size:src.photo.size},join(dir,'checked.png'));
+    const {graph,spec}=await inspectVideo(path,photo.color);
     const {inputBytes,photoName,videoName}=src.spec;
     return {graph,spec:{...spec,inputBytes,photoName,videoName}};
   }finally{await rm(dir,{recursive:true,force:true});}

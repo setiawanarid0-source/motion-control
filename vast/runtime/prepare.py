@@ -1,5 +1,6 @@
 """Install the exact E3 wheel lock and smoke-test ComfyUI without any GPU or owner data."""
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -38,7 +39,7 @@ try:
     else:
         raise TimeoutError('ComfyUI did not start')
     missing = ({n['class_type'] for n in graph.values()} |
-               {'VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
+               {'VantaPhotoRelaySource','VantaAppendRelay','VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing Relay nodes: {missing}')
     for key, node in graph.items():
@@ -58,4 +59,7 @@ try:
 finally:
     proc.terminate()
     proc.wait(timeout=20)
+env = dict(os.environ)
+env['PYTHONPATH'] = os.pathsep.join([str(worker.COMFY),str(worker.COMFY/'custom_nodes/h3-relay'),env.get('PYTHONPATH','')])
+subprocess.run([sys.executable,str(Path('check_photo.py').resolve())],env=env,check=True)
 print('ComfyUI CPU startup succeeded, required nodes present')

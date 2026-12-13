@@ -9,7 +9,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
-import {relayPlan,relayWindows,relayDelivery,relayCanvas} from '../vast/relay.js';
+import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-grid.js';
+import {relayPlan,relayWindows,relayDelivery,fixedRelayRevision} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
@@ -792,7 +793,7 @@ test('expired quote, price increase, worker failure and rental deadline',async t
 test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta → release; invalid media never published',async t=>{
   const dir=root(t), ff=(...args)=>execFileSync('ffmpeg',['-hide_banner','-v','error','-y','-filter_threads','1',...args],{stdio:'pipe'});
   const image=path.join(dir,'image.png'), video=path.join(dir,'video.mp4'), final=path.join(dir,'result.mp4');
-  ff('-f','lavfi','-i','color=blue:size=96x96','-frames:v','1','-threads','1',image);
+  ff('-f','lavfi','-i','color=blue:size=1080x1080','-frames:v','1','-threads','1',image);
   ff('-f','lavfi','-i','testsrc2=size=96x96:rate=24','-frames:v','6','-c:v','libx264','-threads','1',video);
   ff('-f','lavfi','-i','testsrc2=size=1080x1080:rate=60','-frames:v','15','-c:v','libx264','-preset','ultrafast','-threads','1',final);
   await assert.rejects(verifyOutput(video,spec));await assert.rejects(verifyOutput(final,{...spec,hasAudio:true}));
@@ -863,11 +864,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.match((await blocked.json()).error,/Cari GPU lagi/);
   let downloads=0;
   media.download=async(file,destination)=>{
-    assert.equal(file.key,staged.video.key);downloads++;
+    assert.ok([staged.video.key,staged.photo.key].includes(file.key));downloads++;
     fs.writeFileSync(destination,blobs.get(file.key));
   };
   const refreshed=await (await again(.50,stale.id)).json();
-  assert.equal(downloads,1);
+  assert.equal(downloads,2);
   assert.equal(creates,0);assert.equal(blobs.size,2);
   assert.deepEqual(refreshed.spec,q.spec);
   assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),studio.jobs.graph(staged));
@@ -906,7 +907,13 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(manifest.revision,revision);
   assert.equal(manifest.spec.samBytes,1745546848);
   assert.equal(manifest.spec.photoEncoderBytes,undefined);
-  assert.deepEqual(manifest.graph.reference_conditioning.inputs['ref_images.ref_image_0'],['reference',0]);
+  assert.deepEqual(manifest.graph.reference_conditioning.inputs['ref_images.ref_image_0'],['prepare',2]);
+  assert.deepEqual(manifest.graph.prepare.inputs.photo,['reference',0]);
+  assert.equal(manifest.graph.prepare.class_type,'VantaPhotoRelaySource');
+  assert.equal(manifest.graph.append.class_type,'VantaAppendRelay');
+  assert.ok(manifest.spec.photoGrid);
+  assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.nativeWidth,manifest.spec.nativeHeight],[1080,1080,1088,1088]);
+  assert.equal(manifest.spec.sourceWidth,96);
   assert.deepEqual(manifest.graph.vast_finished.inputs.images,['finish',0]);
   assert.equal(manifest.graph.shift.inputs.shift_video,12);
   assert.equal(manifest.graph.plan.inputs.history_frames,'18');
@@ -1978,35 +1985,47 @@ test('the release timer fires at the approved deadline without a browser or moni
   assert.deepEqual(destroyed,[42]);assert.equal(resumed.get(j.id).state,'failed');
 });
 
-test('H3 Relay uses the official 45-node Akatz V1.5 graph and 89 connections unchanged through finish',()=>{
+test('photo grid binds only preparation, reference, memory and lossless assembly on the pinned Akatz graph',()=>{
   const raw=fs.readFileSync(new URL('../vast/relay/H3-Character-Swap-Relay-V2.api.json',import.meta.url));
   assert.equal(hash(raw),'d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476');
   const fixture=JSON.parse(raw);
-  const {graph,spec}=relayPlan({sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true});
-  assert.deepEqual([spec.nativeWidth,spec.nativeHeight,spec.width,spec.height],[736,1344,1080,1972]);
+  const {graph,spec}=relayPlan({photoWidth:1080,photoHeight:1920,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true});
+  assert.deepEqual([spec.nativeWidth,spec.nativeHeight,spec.width,spec.height],[1088,1920,1080,1920]);
   assert.equal(spec.outputFrames,515);
   assert.equal(spec.h3Padding,7);
   const delivered=relayDelivery(graph,spec);
   assert.equal(Object.keys(graph).length,45);
-  assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,89);
+  assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,90);
   const {'490':encode,vast_finished:output,...base}=delivered;
   assert.deepEqual(encode.inputs.segments,['vast_finished',0]);
   assert.equal(encode.inputs.audio,true);
   assert.deepEqual(output.inputs.images,['finish',0]);
   fixture.reference.inputs.image='photo.png';
   fixture.source.inputs.file='guide.mp4';
+  const legacy=relayDelivery(fixture,{...spec,revision:fixedRelayRevision,photoGrid:false});
+  assert.deepEqual(legacy.prepare,fixture.prepare);
+  assert.equal(base.prepare.class_type,'VantaPhotoRelaySource');
+  assert.deepEqual(base.prepare.inputs,{video:['source',0],photo:['reference',0],width:1080,height:1920,frames:206,audio:true});
+  assert.equal(base.append.class_type,'VantaAppendRelay');
+  assert.deepEqual(base.append.inputs,fixture.append.inputs);
+  fixture.prepare=base.prepare;
+  fixture.append.class_type='VantaAppendRelay';
+  fixture.reference_conditioning.inputs['ref_images.ref_image_0']=['prepare',2];
+  fixture.sampling_memory.inputs.activation_memory_gib=photoRequirements(spec).activationGiB;
   assert.deepEqual(base,fixture);
+  assert.throws(()=>relayDelivery(graph,{...spec,nativeWidth:1920}),/Ukuran/);
   assert.equal(graph.subject.inputs.text,'person');
   assert.equal(graph.select.inputs.selection,'largest');
   const changed=structuredClone(graph);changed.shift.inputs.shift_video=6;
   assert.throws(()=>relayDelivery(changed,spec),/Graf H3 Relay/);
   assert.equal(offerInfo({...listing,gpu_ram:16384},spec),null);
-  assert.ok(offerInfo({...listing,gpu_ram:24564},spec));
+  assert.equal(offerInfo({...listing,gpu_ram:24564},spec),null);
+  assert.ok(offerInfo({...listing,gpu_ram:32600},spec));
   const estimate=estimateOffer({...offer,gpuCount:2},spec);
   assert.equal(estimate.estimate.overlap,0);
   assert.equal(estimate.estimate.coldGB,52.8);
-  assert.deepEqual(relayCanvas(1088,704),[1088,704]);
-  assert.deepEqual(relayCanvas(1280,720),[1344,736]);
+  assert.equal(estimate.estimate.renderPixels,1088*1920);
+  assert.equal(estimate.estimate.rifePixels,1152*1920);
 });
 
 test('H3 Relay adaptive timeline retains every frame once for full clips and partial tails',()=>{
@@ -2027,8 +2046,84 @@ test('H3 Relay adaptive timeline retains every frame once for full clips and par
   assert.throws(()=>relayWindows(3593));
   for(const [frames,lengths] of [[124,[124]],[125,[124,22]],[168,[124,56]],[206,[124,90]],[247,[124,124]],[360,[124,124,124]],[504,[124,124,124,124,22]]]){
     assert.deepEqual(relayWindows(frames).map(w=>w.size),lengths);
-    const {spec,graph}=relayPlan({frames,sourceWidth:720,sourceHeight:1280,hasAudio:false});
+    const {spec,graph}=relayPlan({frames,photoWidth:720,photoHeight:1280,sourceWidth:720,sourceHeight:1280,hasAudio:false});
     assert.equal(estimateOffer(offer,spec).estimate.segments,lengths.length);
     assert.equal(relayDelivery(graph,spec)[490].inputs.audio,false);
   }
+});
+
+test('photo target handles all alignment remainders and keeps exact resolution independent of the motion video',()=>{
+  for(let width=2048;width<2080;width++)for(let height=1024;height<1056;height++){
+    const p=photoLayout(width,height);
+    assert.equal(p.nativeWidth%32,0);assert.equal(p.nativeHeight%32,0);
+    assert.equal(p.width,width);assert.equal(p.height,height);
+    assert.ok([0,1].includes(p.nativeWidth-2*p.padLeft-width));
+    assert.ok([0,1].includes(p.nativeHeight-2*p.padTop-height));
+    assert.equal(p.pixelFormat,(width%2||height%2)?'yuv444p':'yuv420p');
+  }
+  for(const [width,height,w,h] of [[720,1280,736,1280],[1080,1920,1088,1920],[1440,2560,1440,2560],
+      [2048,2048,2048,2048],[2160,3840,2176,3840],[3840,2160,3840,2176],[4096,2160,4096,2176]]){
+    const {spec,graph}=relayPlan({photoWidth:width,photoHeight:height,frames:360,sourceWidth:640,sourceHeight:480,hasAudio:true});
+    assert.deepEqual([spec.width,spec.height,spec.nativeWidth,spec.nativeHeight],[width,height,w,h]);
+    assert.equal(graph.prepare.inputs.width,width);
+    assert.equal(graph.prepare.inputs.height,height);
+    assert.equal(spec.outputFrames,900);
+    assert.deepEqual(relayDelivery(graph,spec)[490].inputs.segments,['vast_finished',0]);
+    assert.equal(graph.reference_conditioning.inputs.ref_image_size,'match');
+  }
+  assert.throws(()=>photoLayout(8192,8192));assert.throws(()=>photoLayout(0,1080));
+});
+
+test('adaptive GPU search enforces per-card memory, host RAM, disk, price and time at search and refresh',async()=>{
+  const make=(width,height,frames=360)=>relayPlan({photoWidth:width,photoHeight:height,frames,sourceWidth:720,sourceHeight:1280,hasAudio:false}).spec;
+  const a=make(720,1280),b=make(1080,1920),c=make(1440,2560),d=make(2160,3840);
+  const hw=[a,b,c,d].map(needs);
+  for(let i=1;i<hw.length;i++){
+    assert.ok(hw[i].vramMB>hw[i-1].vramMB);
+    assert.ok(hw[i].ramGiB>hw[i-1].ramGiB);
+  }
+  assert.ok(needs(make(2160,3840,720)).diskGB>hw[3].diskGB);
+  const ok=offerInfo(listing,d);
+  assert.ok(ok);
+  assert.ok(fitsPhotoHardware(ok,d));
+  assert.equal(offerInfo({...listing,gpu_ram:49152,num_gpus:2},d),null);
+  for(const bad of [{cpu_ram:8192},{cpu_ram:null},{disk_space:hw[3].diskGB-1},{gpu_ram:hw[3].vramMB-1}])
+    assert.equal(offerInfo({...listing,...bad},d),null);
+  assert.ok(estimateOffer(ok,d).estimatedSeconds>estimateOffer(ok,a).estimatedSeconds);
+  const rows=[{...ok,id:11,ram:1},{...ok,id:12,disk:1},{...ok,id:13,vram:24,gpuCount:2},ok];
+  const provider={search:async()=>rows};
+  assert.equal((await findGpuOptions(provider,d,2,1440)).choices.length,1);
+  assert.equal((await findGpuOptions(provider,d,2,1440,null,[],rows)).offer.id,ok.id);
+  assert.equal((await findGpuOptions(provider,d,2,1)).offer,undefined);
+  assert.equal((await findGpuOptions(provider,d,null,1440,null,[],rows,.01)).offer,undefined);
+  const queries=[];
+  const remote=createVastProvider(()=>'fixture',async(url,opt)=>{
+    queries.push(JSON.parse(opt.body));
+    return Response.json({offers:[listing]});
+  });
+  assert.equal((await remote.search(d,2)).length,1);
+  assert.ok(queries.every(q=>q.gpu_ram.gte===hw[3].vramMB && q.cpu_ram.gte===hw[3].ramGiB*1024 &&
+    q.disk_space.gte===hw[3].diskGB && q.allocated_storage===hw[3].diskGB));
+});
+
+test('a changed RAM allocation fails closed between an adaptive quote and a rental',async t=>{
+  const {graph,spec}=relayPlan({frames:360,photoWidth:2160,photoHeight:3840,sourceWidth:1280,sourceHeight:720,hasAudio:true});
+  const o=estimateOffer(offerInfo(listing,spec),spec);
+  let attempts=0;
+  const provider={search:async()=>[{...o,ram:8}],rent:async()=>{attempts++;throw Error('should never rent')}};
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>1e12});
+  const quote=jobs.createQuote({offer:o,spec,graph,photo:{},video:{},maxMinutes:1440,maxHour:1,maxBudget:20});
+  const updated=await jobs.generate(quote);
+  assert.equal(attempts,0);
+  assert.equal(updated.started,undefined);
+  assert.equal(updated.state,'expired');
+  assert.match(updated.notice,/Memori atau disk/);
+});
+
+test('changing photo resolution cannot borrow a fixed-size Relay measurement',()=>{
+  const {spec}=relayPlan({frames:360,photoWidth:1440,photoHeight:2560,sourceWidth:1280,sourceHeight:720,hasAudio:false});
+  const card=offerInfo(listing,spec);
+  const old={state:'done',verified:true,offer:card,spec:{...spec,photoGrid:false},phaseMs:{render:60000,rife:60000}};
+  assert.equal(estimateOffer(card,spec,[old]).estimate.samples,0);
+  assert.equal(estimateOffer(card,spec,[{...old,spec}]).estimate.samples,1);
 });

@@ -22,7 +22,12 @@ function work(spec) {
   const modelFrames=spec.h3ModelFrames ?? ((segments-1)*windowFrames+Math.max(56,h3ModelFrames(last)));
   const outputFrames=Math.floor(spec.frames*5/2);
   const pixels=spec.width*spec.height;
-  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!spec.samBytes};
+  // Track the generation grid separately from the cropped MP4 and RIFE's
+  // internal 128-pixel alignment. No second-card discount on serial Relay.
+  const grid=!!spec.photoGrid;
+  const w=grid?spec.nativeWidth:spec.width,h=grid?spec.nativeHeight:spec.height;
+  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!spec.samBytes,
+    photoGrid:grid,renderPixels:w*h,rifePixels:grid?Math.ceil(w/128)*Math.ceil(h/128)*16384:pixels};
 }
 
 // Planning anchor from one completed E3 16 GB run (12 Dec 2026). No media,
@@ -37,7 +42,8 @@ function planRender(offer, target, rows) {
     positive(j.phaseMs?.render) && positive(j.phaseMs.rife) &&
     Number.isFinite(j.phaseMs.encode??0) && (j.phaseMs.encode??0)>=0);
   const sameCount=comparable.filter(j=>(j.offer.gpuCount??1)===(offer.gpuCount??1));
-  const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && j.spec.frames===target.frames &&
+  const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && work(j.spec).renderPixels===target.renderPixels &&
+    work(j.spec).rifePixels===target.rifePixels && j.spec.frames===target.frames &&
     work(j.spec).modelFrames===modelFrames);
   const onMachine=rows=>{
     const local=rows.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId));
@@ -63,15 +69,16 @@ function planRender(offer, target, rows) {
   // The per-card bandwidth is a rough proxy only. The listing's aggregate
   // DLPerf and vCPU count are not H3 throughput multipliers.
   const speed=offer.name==='RTX 5080'?1:Math.max(.55,Math.min(2.5,(offer.memoryBandwidth||1000)/1000));
-  const factor=pixels/reference.pixels/speed;
+  const factor=target.renderPixels/reference.renderPixels/speed;
+  const rifeFactor=target.rifePixels/reference.rifePixels/speed;
   const h3=h3Rows.length?median(h3Rows.map(j=>{
     const src=work(j.spec);
-    return j.phaseMs.render/minute*(pixels/src.pixels)*(modelFrames/src.modelFrames);
+    return j.phaseMs.render/minute*(target.renderPixels/src.renderPixels)*(modelFrames/src.modelFrames);
   })):reference.h3*modelFrames/reference.modelFrames*factor/(offer.compact16?1:1.35);
   const rife=measured.length?median(measured.map(j=>{
     const src=work(j.spec);
-    return (j.phaseMs.rife+(j.phaseMs.encode||0))/minute*(pixels/src.pixels)*(outputFrames/src.outputFrames);
-  })):reference.rife*outputFrames/reference.outputFrames*factor;
+    return (j.phaseMs.rife+(j.phaseMs.encode||0))/minute*(target.rifePixels/src.rifePixels)*(outputFrames/src.outputFrames);
+  })):reference.rife*outputFrames/reference.outputFrames*rifeFactor;
   // No second GPU work until the first segment is ready. Reserve the last
   // RIFE pass and limit overlap to time actually available after segment one.
   const overlap=!target.relay && dual && !sameDual && segments>1 ?
@@ -87,7 +94,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const target=work(spec);
   // SAM tracking and a single handoff after the loop are distinct from the
   // previous recipe. Never report old render times as measured Relay samples.
-  history=history.filter(j=>!!j.spec?.samBytes===!!spec.samBytes);
+  history=history.filter(j=>!!j.spec?.samBytes===!!spec.samBytes && !!j.spec?.photoGrid===!!spec.photoGrid);
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
   const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
   const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
@@ -144,7 +151,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const deviation=values=>values.length?Math.round((median(values)-1)*1000)/10:null;
   const performance={successes:successes.length,failures:incidents.length,
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
-  const estimate={...render,hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
+  const estimate={...render,...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
     coldGB,down,missedMinutes,interrupted};
   // Round only once to a second. Never turn a few seconds of delivery into

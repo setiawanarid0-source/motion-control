@@ -724,9 +724,13 @@ def render_env(manifest):
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RELAY_EXPORT', None)
+    env.pop('VANTA_PHOTO_CROP', None)
     if is_relay(manifest):
         spec = manifest['spec']
-        env['VANTA_RELAY_EXPORT'] = f"{spec['width']}x{spec['height']}"
+        if bool(spec.get('photoGrid')) != (manifest['graph'].get('prepare',{}).get('class_type')=='VantaPhotoRelaySource'):
+            raise RuntimeError('Versi persiapan foto dan ekspor tidak sesuai.')
+        key = 'VANTA_PHOTO_CROP' if spec.get('photoGrid') else 'VANTA_RELAY_EXPORT'
+        env[key] = f"{spec['width']}x{spec['height']}"
     env.pop('VANTA_RIFE_GPU', None)
     env.pop('VANTA_RIFE_CONFIG', None)
     # Preserve CPU time for H3 while the second card is interpolating.

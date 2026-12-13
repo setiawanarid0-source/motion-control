@@ -17,7 +17,25 @@ from vast.compact_nodes import frame_blocks, encode_mp4, DualRife, VantaStoreSeg
 
 
 class StreamingTest(unittest.TestCase):
-    def test_relay_delivery_scales_after_rife_only(self):
+    def test_photo_export_crops_only_the_grid_border(self):
+        # No model or media. Exercise the real MP4 encoder with numeric test buffers.
+        with tempfile.TemporaryDirectory() as tmp:
+            output=Path(tmp)/'result.mp4'
+            for w,h in [(720,1280),(1080,1920),(2048,1080),(2160,3840),(4096,2160),(95,103)]:
+                W,H=(w+31)//32*32,(h+31)//32*32
+                with patch.dict(os.environ,{'VANTA_PHOTO_CROP':f'{w}x{h}','VANTA_FFMPEG_THREADS':'2'}):
+                    with patch('subprocess.Popen',wraps=subprocess.Popen) as popen:
+                        encode_mp4(output,[bytes(W*H*3)]*2,W,H,2,2/60,None,12)
+                        cmd=popen.call_args.args[0]
+                        self.assertNotIn('scale=',str(cmd))
+                        self.assertIn(f'crop={w}:{h}:{(W-w)//2}:{(H-h)//2}:exact=1,setsar=1',cmd)
+                    track=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(output)]))['streams'][0]
+                    self.assertEqual((track['width'],track['height'],track['avg_frame_rate'],track['nb_frames']),(w,h,'60/1','2'))
+                    self.assertEqual(track['pix_fmt'],'yuv444p' if (w%2 or h%2) else 'yuv420p')
+                    with self.assertRaises(ValueError):
+                        encode_mp4(output,[],W+32,H,2,2/60,None,12)
+
+    def test_legacy_relay_delivery_scales_after_rife_only(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
                 'VANTA_RELAY_EXPORT':'1080x1972', 'VANTA_FFMPEG_THREADS':'2'}):
             output=Path(tmp)/'relay.mp4'

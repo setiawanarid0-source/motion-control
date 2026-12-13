@@ -11,7 +11,8 @@ import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
-import { relayDelivery } from './relay.js';
+import { photoRequirements } from './photo-grid.js';
+import { relayDelivery,fixedRelayRevision } from './relay.js';
 import { models, relayModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
 
 const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
@@ -139,6 +140,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       const sizes=await Promise.all([fs.promises.stat(source.photo),fs.promises.stat(source.video)]);
       const spec={...source.spec,inputBytes:sizes[0].size+sizes[1].size,
         photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
+      spec.requirements=photoRequirements(spec);
       const receipts=await Promise.allSettled([
         media.putFile(privateMediaKey('staged',id,expiry,'reference.bin'),source.photo,'image/png'),
         media.putFile(privateMediaKey('staged',id,expiry,'driving.bin'),source.video,'video/mp4')
@@ -151,7 +153,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   function receipt(src){
-    return {id:src.id,expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
+    return {id:src.id,...(src.spec.revision===revision?{width:src.spec.width,height:src.spec.height}:{}),expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
       photoName:src.spec.photoName,videoName:src.spec.videoName};
   }
   owner.get('/sources/:id',(req,res)=>res.json(receipt(jobs.source(req.params.id))));
@@ -183,10 +185,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Only a new quote may change recipes. Keep running leases on their saved graph.
     const {spec,graph}=src.spec.revision===revision
       ? {spec:src.spec,graph:jobs.graph(src)} : await restoreStagedMedia(src,media);
+    // Validate the complete saved binding before searching, even if a quote
+    // was restored from a former release. No provider action on a mismatch.
+    relayDelivery(graph,spec);
+    spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
     jobs.source(src.id);
     if(!offer){
-      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxBudget,maxMinutes,alternatives,availability});
+      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxBudget,maxMinutes,alternatives,availability,
+        photoTarget:{width:spec.width,height:spec.height,requirements:spec.requirements}});
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
@@ -195,7 +202,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
     if(!selected.started && selected.spec.revision!==revision)
-      throw bad('Workflow sudah diperbarui ke Akatz H3 Relay. Cari GPU lagi dengan referensi tersimpan.',410);
+      throw bad('Workflow sudah diperbarui ke Akatz H3 Relay sesuai resolusi foto. Cari GPU lagi dengan referensi tersimpan.',410);
+    if(!selected.started)relayDelivery(jobs.graph(selected),selected.spec);
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
@@ -232,7 +240,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment((j.spec.revision===revision?'Vanta-Akatz-Relay-60fps-':j.spec.revision===textureRevision?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment(([revision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':j.spec.revision===textureRevision?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -264,7 +272,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
-    const graph=jobs.graph(j), relay=j.spec.revision===revision;
+    const graph=jobs.graph(j), relay=[revision,fixedRelayRevision].includes(j.spec.revision);
     const toRun=relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay)?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,

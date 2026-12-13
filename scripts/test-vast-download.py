@@ -135,6 +135,16 @@ class RenderProcessTest(unittest.TestCase):
         self.assertNotIn('ComfyUI/custom_nodes/H3-Motion-Context', worker.node_repos(manifest))
         self.assertNotIn('ComfyUI/custom_nodes/h3-relay', worker.node_repos({}))
         self.assertEqual(worker.render_env(manifest)['VANTA_RELAY_EXPORT'],'1080x1972')
+        bound={**manifest,'spec':{'photoGrid':True,'width':2160,'height':3840},'graph':{
+              **graph,'prepare':{'class_type':'VantaPhotoRelaySource'},
+              '490':{'class_type':'VantaRifeEncode','inputs':{}}}}
+        for cards in (1,2):
+            with patch.dict(os.environ,{'VANTA_RELAY_EXPORT':'1080x1920','CUDA_VISIBLE_DEVICES':'0,1'}):
+                env=worker.render_env({**bound,'gpuCount':cards})
+                self.assertEqual(env['VANTA_PHOTO_CROP'],'2160x3840')
+                self.assertNotIn('VANTA_RELAY_EXPORT',env)
+        with self.assertRaises(RuntimeError):
+            worker.render_env({**bound,'graph':graph})
         proc, ws = Mock(), Mock()
         proc.poll.return_value = None
         def packet(k,node,**kw):

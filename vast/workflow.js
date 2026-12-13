@@ -161,6 +161,7 @@ export async function verifyOutput(file, spec) {
   const audio = info.streams.some(s => s.codec_type === 'audio');
   if (!info.format?.format_name?.split(',').includes('mp4') || v?.codec_name !== 'h264' ||
       v.avg_frame_rate !== '60/1' || v.r_frame_rate !== '60/1' ||
+      (spec.photoGrid && (v.pix_fmt!==spec.pixelFormat || (v.sample_aspect_ratio && !['N/A','1:1'].includes(v.sample_aspect_ratio)))) ||
       v.width !== spec.width || v.height !== spec.height || Number(v.nb_frames) !== spec.outputFrames || Number(v.nb_read_packets) !== spec.outputFrames ||
       !Number.isFinite(Number(v.duration)) || Math.abs(Number(v.duration) - spec.duration) > .025 ||
       audio !== spec.hasAudio) throw Error('MP4 gagal pemeriksaan FPS, frame, durasi, ukuran, atau audio.');
