@@ -21,6 +21,17 @@ export function compare(rows,spec,history=[],cap=.4,minutes=60){
   return findGpuOptions({search:async()=>rows,jobHistory:()=>history},spec,cap,minutes);
 }
 
+// Synthetic listing details reproduce the rounded totals and ETAs of the
+// 15 s comparison on Dec 13. No live offer IDs or measured render history.
+export function comparison15s(){
+  return {spec:{...video(360),height:1920},rows:[
+    host(1,.2852,1,{inet_down:445.4}),
+    host(2,.74255,1,{gpu_name:'RTX 5090',gpu_ram:32560,gpu_mem_bw:1460,inet_down:4275}),
+    host(3,.4317,1,{gpu_name:'RTX 4090',gpu_ram:24565,gpu_mem_bw:980,inet_down:829.7}),
+    host(4,.84479,2,{gpu_name:'RTX 4090',gpu_ram:24565,gpu_mem_bw:980,inet_down:841})
+  ]};
+}
+
 export function projections(dualRate=.285){
   const data=[];
   for(const frames of [168,206,480,720,1080,1440]){

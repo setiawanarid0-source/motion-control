@@ -13,7 +13,7 @@ import { compactGraph, nativeGraph, models, verifyOutput } from '../vast/workflo
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
-import { compare, host, projections, referenceRun, video } from './simulate-vast-cost.mjs';
+import { compare, comparison15s, host, projections, referenceRun, video } from './simulate-vast-cost.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 const spec = {frames:6,duration:.25,outputFrames:15,width:1080,height:1080,hasAudio:false};
@@ -1507,9 +1507,11 @@ test('120 combinations preserve both GPU counts, free transfer, hourly caps, spe
         const bestCost=Math.min(...all.map(o=>o.estimatedCost));
         assert.equal(Math.min(...choices.map(o=>o.estimatedCost)),bestCost);
         const baseline=Math.min(...all.filter(o=>o.estimatedCost===bestCost).map(o=>o.estimatedSeconds));
-        const upgrades=all.filter(o=>o.estimatedSeconds<=baseline*.8 && o.estimatedCost<=bestCost*1.05+1e-8);
-        assert.equal(offer.estimatedSeconds,upgrades.length?Math.min(...upgrades.map(o=>o.estimatedSeconds)):baseline);
-        assert.ok(offer.estimatedCost<=bestCost*1.05+1e-8);
+        const score=o=>o.estimatedCost/bestCost + .25*o.estimatedSeconds/baseline;
+        const best=Math.min(...all.map(score));
+        assert.ok(Math.abs(score(offer)-best)<1e-10);
+        assert.equal(offer.estimatedSeconds,Math.min(...all.filter(o=>Math.abs(score(o)-best)<1e-10).map(o=>o.estimatedSeconds)));
+        assert.ok(offer.estimatedCost<=bestCost*(1+(1-offer.estimatedSeconds/baseline)/4)+1e-8);
         assert.ok(choices.every(o=>o.hour<=cap && !fees.some(f=>f.id===o.id)));
         assert.deepEqual(new Set(choices.map(o=>o.gpuCount)),new Set(all.map(o=>o.gpuCount)));
         assert.ok(choices.length<=5);
@@ -1531,11 +1533,41 @@ test('trade time only once against the cheapest full bill, independently of card
     assert.equal(result.offer.recommendation,'speed');
     assert.equal(result.offer.estimatedCost,.201);
     assert.equal(result.choices.find(o=>o.id===101).estimatedCost,.20);
-    for(const [hour,minutes,winner] of [[.21,60,102],[.2101,60,101],[.20,61,101]]){
+    // Break even at +5% for 20% saved. A smaller saving can justify
+    // a smaller premium, and a larger one can justify more than 5%.
+    for(const [hour,minutes,winner] of [[.21,60,102],[.2101,60,101],[.20,61,102],
+      [.208,61,101],[.32,40,102],[.35,40,101],[.4,38,101]]){
       const a=host(101,.16), b=host(102,hour);
       const r=await compare([a,b],source,[timedRun(a,75),timedRun(b,minutes)]);
       assert.equal(r.offer.id,winner);
     }
+  }
+});
+
+test('15s E3 ranks the 5090 above the 5080 at +5.12% but only inside the explicit hourly cap',async()=>{
+  const {spec,rows}=comparison15s();
+  for(const minutes of [20,60,90]){
+    const result=await compare(rows,spec,[],.85,minutes);
+    assert.deepEqual(result.choices.map(o=>[o.id,o.estimatedSeconds,o.estimatedCost]),
+      [[2,1641,.3385],[1,4064,.322],[3,2862,.3433],[4,2752,.6458]]);
+    assert.equal(result.offer.name,'RTX 5090');
+    assert.equal(result.offer.recommendation,'speed');
+    assert.equal(result.offer.estimate.samples,0);
+    assert.deepEqual((await compare(rows.toReversed(),spec,[],.85,minutes)).choices,result.choices);
+    const capped=await compare(rows,spec,[],.4,minutes);
+    assert.deepEqual(capped.choices.map(o=>o.name),['RTX 5080']);
+    assert.equal(capped.offer.recommendation,'cost');
+  }
+});
+
+test('a compromised or short-lived faster host cannot win a speed upgrade',async()=>{
+  const {spec,rows:[base,fast]}=comparison15s();
+  const failed={state:'failed',offer:fast,started:10,spec,error:'CUDA out of memory'};
+  const brief={...fast,availableUntil:Date.now()+21*60000};
+  for(const [candidate,history] of [[fast,[failed]],[brief,[]]]){
+    const result=await compare([base,candidate],spec,history,.8,20);
+    assert.equal(result.offer.id,base.id);
+    assert.equal(result.choices.length,2);
   }
 });
 

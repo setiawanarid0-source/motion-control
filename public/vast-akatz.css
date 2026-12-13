@@ -55,6 +55,15 @@
 #vastHistoryLink { display: block; margin-top: 6px; color: var(--studio-focus,#bbff52); font-weight: 600; }
 #vastChoices { margin: 12px 0; border: 0; padding: 0; min-width: 0; }
 #vastChoices legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 700; }
+#vastPriority { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
+#vastPriority button {
+  min-height: 44px; padding: 6px 2px; border: 1px solid var(--studio-border); border-radius: 8px;
+  background: var(--studio-bg); color: var(--studio-text); font: inherit; font-size: 13px; cursor: pointer;
+}
+#vastPriority button[aria-pressed="true"] { background: var(--studio-focus,#bbff52); border-color: transparent; color: #17200f; font-weight: 700; }
+#vastPriority button:focus-visible { outline: 2px solid var(--studio-focus,#bbff52); outline-offset: 2px; }
+#vastPriorityNote { line-height: 1.5; overflow-wrap: anywhere; }
+#vastPriorityNote strong { display: block; margin-bottom: 2px; color: var(--studio-text); }
 #vastList { display: grid; gap: 6px; }
 #vastList label {
   display: grid; grid-template-columns: 16px minmax(0,1fr); gap: 10px; align-items: center;
