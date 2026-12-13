@@ -36,9 +36,24 @@ try:
     else:
         raise TimeoutError('ComfyUI did not start')
     missing = {'VHS_LoadVideo', 'VHS_VideoCombine', 'MiniMaxH3MotionContext', 'VantaRifeEncode',
-               'VantaReleaseH3Models', 'RIFEInterpolation'} - catalog.keys()
+               'VantaReleaseH3Models', 'RIFEInterpolation', 'MiniMaxH3ReferenceToVideo',
+               'CLIPLoader', 'TextGenerate', 'StringConcatenate'} - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing nodes: {missing}')
+    # Check the photo-only branch against the pinned server without loading
+    # a model or queueing any prompt. The baseline uses the singular image port.
+    for name, port, kind in [('TextGenerate', 'image', 'IMAGE'),
+                             ('TextGenerate', 'clip', 'CLIP'),
+                             ('StringConcatenate', 'string_a', 'STRING'),
+                             ('StringConcatenate', 'string_b', 'STRING'),
+                             ('MiniMaxH3ReferenceToVideo', 'prompt', 'STRING')]:
+        inputs = catalog[name]['input']
+        field = inputs.get('required', {}).get(port) or inputs.get('optional', {}).get(port)
+        if not field or field[0] != kind:
+            raise RuntimeError(f'Incompatible E3 photo input: {name}.{port}')
+    for name in ['TextGenerate', 'StringConcatenate']:
+        if catalog[name]['output'][0] != 'STRING':
+            raise RuntimeError(f'Incompatible E3 photo output: {name}')
 finally:
     proc.terminate()
     proc.wait(timeout=20)

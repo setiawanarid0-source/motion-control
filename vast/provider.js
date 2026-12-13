@@ -137,7 +137,7 @@ export function needs(spec) {
   // Native frames are spooled to disk. Interpolated frames go straight to FFmpeg.
   const frameBytes=spec.width*spec.height*12;
   return {vramMB:nominal16,
-    diskGB:Math.max(DISK_GB, 70+Math.ceil(frameBytes*spec.frames/1e9))};
+    diskGB:Math.max(DISK_GB, 70+Math.ceil((frameBytes*spec.frames+(spec.photoEncoderBytes??0))/1e9))};
 }
 
 // A missing rate cannot be quoted as free.

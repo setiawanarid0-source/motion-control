@@ -9,7 +9,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
-import { compactGraph, nativeGraph, models, verifyOutput } from '../vast/workflow.js';
+import { compactGraph, nativeGraph, models, verifyOutput, withPhotoIdentity, photoEncoderBytes } from '../vast/workflow.js';
+import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
+import { performancePrompt } from '../h3-akatz-turbo8-performance.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
@@ -50,6 +52,73 @@ test('a capped guide avoids a full tensor clone but partial slices still take ef
   assert.deepEqual(compact()[1006],g[1006]);
   g[1006].inputs.length=124;g[1006].inputs.batch_index=1;
   assert.deepEqual(compact()[1006],g[1006]);
+});
+
+test('E v3 reuses one baseline photo caption across all segments without replacing smile and blink timings',()=>{
+  const files={imageName:'photo.png',videoName:'guide.mp4',localModels:true,
+    characterLoraFile:'character.safetensors',turboLoraFile:'turbo.safetensors'};
+  for (const frames of [6,124,125,168,206,243,244,360,362,363,504,720,1440]) {
+    const expressionCues=Array(Math.ceil(frames/2)).fill(0);
+    expressionCues.fill(4,6,14); // smile, first segment
+    expressionCues.fill(8,68,70); // blink, second segment
+    const source={...h3PhotoPlan(768,1366),fps:24,totalFrames:frames,hasAudio:true,expressionCues};
+    const baseline=turbo8GraphForInputs({...files,source:{...source,akatzRecipe:'turbo8'}});
+    const windows=turbo8TemporalPlan({...source,akatzRecipe:'turbo8-calibrated'}).segments;
+    const staged=nativeGraph(source);
+    const legacy=structuredClone(staged);
+    for(const key of [85,86,87])delete legacy[key];
+    for(const window of windows){
+      const ref=legacy[window.base+5].inputs;
+      const [join]=ref.prompt;
+      ref.prompt=performancePrompt(window,expressionCues);
+      delete legacy[join];
+    }
+    const before=structuredClone(legacy);
+    assert.deepEqual(withPhotoIdentity(legacy),staged);
+    assert.deepEqual(legacy,before);
+    assert.deepEqual(withPhotoIdentity(staged),staged);
+    const cfg={frames,outputFrames:Math.floor(frames*2.5)};
+    for(const graph of [staged,compactGraph(staged,cfg,true),compactGraph(staged,cfg,false)]){
+      for(const id of [85,86,87])assert.deepEqual(graph[id],baseline[id]);
+      assert.equal(Object.values(graph).filter(n=>n.class_type==='TextGenerate').length,1);
+      assert.deepEqual(graph[86].inputs.image,['30',0]);
+      assert.equal(graph[86].inputs.video,undefined);
+      assert.deepEqual(graph[87].inputs.string_b,['86',0]);
+      assert.match(graph[87].inputs.string_a,/Do not borrow the video performer identity/);
+      assert.match(graph[87].inputs.string_a,/blinks.*smiles/);
+      for(const window of windows){
+        const {inputs}=graph[window.base+5];
+        const [id,port]=inputs.prompt;
+        assert.equal(port,0);
+        assert.equal(graph[id].class_type,'StringConcatenate');
+        assert.deepEqual(graph[id].inputs.string_a,['87',0]);
+        const timing=graph[id].inputs.string_b;
+        assert.equal(timing,performancePrompt(window,expressionCues));
+        if(frames>=168 && window.base===1000)assert.match(timing,/smiling from 0\.50/);
+        if(frames>=168 && window.base===1040)assert.match(timing,/eyelids narrow around 0\.75 s/);
+        assert.deepEqual(inputs['ref_images.ref_image_1'],['31',0]);
+      }
+    }
+    delete legacy[30];
+    assert.throws(()=>withPhotoIdentity(legacy),/Panduan foto/);
+  }
+});
+
+test('the verified caption model is included once in E v3 setup and disk planning',()=>{
+  const files=models.filter(m=>m.path==='text_encoders/qwen3.5_9b_w4a8_gptq.safetensors');
+  assert.equal(files.length,1);
+  assert.ok(files[0].url.endsWith('/'+files[0].path));
+  assert.equal(files[0].sha256,'4cc6a1543ad2061806da46f35f90cadb4801dcba246c44782cf42ec0feb6407c');
+  assert.equal(photoEncoderBytes,7343591088);
+  const v={...spec,photoEncoderBytes};
+  const planned=estimateOffer(offer,v);
+  assert.equal(planned.estimate.coldGB,58.4);
+  assert.ok(planned.setupMinutes>offer.setupMinutes);
+  assert.equal(planned.renderMinutes,offer.renderMinutes);
+  assert.equal(planned.hour,offer.hour);
+  assert.equal(needs(v).diskGB,needs(spec).diskGB);
+  const long=video(1440);
+  assert.ok(needs({...long,photoEncoderBytes}).diskGB>needs(long).diskGB);
 });
 
 test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
@@ -792,6 +861,10 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
+  assert.equal(manifest.spec.photoEncoderBytes,photoEncoderBytes);
+  assert.deepEqual(manifest.graph[86].inputs.image,['30',0]);
+  assert.deepEqual(manifest.graph[manifest.graph[1005].inputs.prompt[0]].inputs.string_a,['87',0]);
+  assert.ok(manifest.models.some(m=>m.path==='text_encoders/'+manifest.graph[85].inputs.clip_name));
   assert.equal(manifest.hostRamGiB,pair.ram);
   assert.ok(manifest.packages.wheels.length>0);
   for(const [url,sha] of manifest.packages.wheels){

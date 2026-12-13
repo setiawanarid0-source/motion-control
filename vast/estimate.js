@@ -2,7 +2,7 @@ import {failureType} from './performance.js';
 import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-motion.js';
 
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
-const coldGB=51;
+const baseColdGB=51;
 const minute=60000;
 const positive=x=>Number.isFinite(x) && x>0;
 const stride=windowFrames-5;
@@ -80,9 +80,12 @@ function planRender(offer, target, rows) {
 
 export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
+  // Only quotes with the baseline photo encoder include its one-time download.
+  const coldGB=baseColdGB+Math.ceil((spec.photoEncoderBytes??0)/1e8)/10;
   const target=work(spec);
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
   const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
+  const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
   const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup))
     .map(j=>{
       const p=j.phaseMs;
@@ -90,9 +93,11 @@ export function estimateOffer(offer, spec, history=[]) {
       // render, delivery, release or delayed billing time a second time.
       const prep=p.boot+p.setup;
       const complete=positive(j.elapsed) && positive(p.render) && positive(p.rife) && positive(p.transfer);
-      return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute;
+      const missingBytes=Math.max(0,(spec.photoEncoderBytes??0)-(j.spec?.photoEncoderBytes??0));
+      return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute
+        + downloadMinutes(missingBytes/1e9);
     });
-  const setupMinutes=setups.length?median(setups):4+coldGB*8000/Math.max(10,down*.65)/60;
+  const setupMinutes=setups.length?median(setups):4+downloadMinutes(coldGB);
   // Free traffic still takes rented time. Include the upload and MP4 check;
   // never include delays settling a bill or archiving after GPU release.
   const deliveries=host.filter(j=>positive(j.phaseMs?.transfer) && positive(j.spec?.frames) &&

@@ -190,6 +190,13 @@ function editorApi(){
   return graph;
 }
 
+// Reuse the exact photo-only caption and character instructions from the
+// checksum-verified baseline. Each caller receives independent node objects.
+export function turbo8PhotoIdentityNodes(){
+  const graph=editorApi();
+  return {85:graph[85],86:graph[86],87:graph[87]};
+}
+
 export function turbo8GraphForInputs(options){
   const {source}=options;
   const temporal=turbo8TemporalPlan(source);

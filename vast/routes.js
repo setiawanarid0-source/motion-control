@@ -11,7 +11,7 @@ import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
-import { models, prepareMedia, compactGraph, revision, verifyOutput } from './workflow.js';
+import { models, prepareMedia, compactGraph, revision, verifyOutput, withPhotoIdentity, photoEncoderBytes } from './workflow.js';
 
 const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
@@ -165,14 +165,18 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(!validLeaseMinutes(maxMinutes))
       throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
     const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
-    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,src.spec,maxHour,maxMinutes,null,recent);
+    // References outlive a deployment. Check the identity path before quoting
+    // and preserve the source pair and its original expression timings.
+    const spec={...src.spec,photoEncoderBytes};
+    const graph=withPhotoIdentity(jobs.graph(src));
+    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent);
     jobs.source(src.id);
     if(!offer){
       if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives,availability});
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
-    const j=jobs.createQuote({sourceId:src.id,spec:src.spec,photo:src.photo,video:src.video,
-      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph:jobs.graph(src),offer,choices,maxHour,maxMinutes});
+    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxMinutes});
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
@@ -244,7 +248,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
-    const graph=jobs.graph(j);
+    // This also covers a still-valid quote prepared before the update.
+    const graph=withPhotoIdentity(jobs.graph(j));
     res.json({revision,packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:compact?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
       graph:compact?compactGraph(graph,j.spec,j.offer.compact16):graph,models,spec:j.spec,
