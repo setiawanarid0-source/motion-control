@@ -366,7 +366,7 @@ try{
   assert.match(await tile.innerText(),/Pelepasan GPU belum dikonfirmasi/);
   jobs[0].alert=null;
   const result='/api/vast/jobs/offer-2/video';
-  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',deliveredMs:301000,
+  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',deliveredMs:301000,phaseMs:{transfer:2680},
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
   announceHistory();
   await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
@@ -376,11 +376,15 @@ try{
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Menunggu laporan Vast\.ai/);
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/3 detik/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/5 menit 1 detik/);
   const beforeRefresh=rentals.length;
   const player=await page.locator('#noraViewerMedia video').elementHandle();
   await page.getByRole('button',{name:'Perbarui status dan biaya'}).click();
   await page.locator('#noraViewerMeta').getByText(/0,150 ·/).waitFor({timeout:3500});
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/Laporan awal/);
+  Object.assign(jobs[0],{charges:.321,chargesAt:Date.now()+300000});announceHistory();
+  await page.locator('#noraViewerMeta').getByText(/0,321 ·/).waitFor({timeout:3500});
   assert.equal(rentals.length,beforeRefresh);
   assert.ok(await player.evaluate(el=>el.isConnected));
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
