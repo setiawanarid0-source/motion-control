@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { prepareTurbo8Input } from '../h3-akatz-turbo8-adaptive.js';
-import { TURBO8_ASSET, TURBO8_CALIBRATED_REVISION, turbo8GraphForInputs } from '../h3-akatz-turbo8.js';
+import { TURBO8_ASSET, TURBO8_CALIBRATED_REVISION, turbo8GraphForInputs, turbo8PhotoIdentityNodes } from '../h3-akatz-turbo8.js';
 import { AKATZ_ASSET } from '../h3-akatz-v3-motion.js';
 import { withIntegratedRife60, INTEGRATED_RIFE_ID } from '../integrated-rife.js';
 
@@ -25,8 +25,41 @@ const hashes = [
 const adapters = [TURBO8_ASSET, AKATZ_ASSET].map(a => ({
   url: a.url, path: 'loras/' + a.url.split('/').at(-1), sha256: a.sha256, bytes: a.size
 }));
-export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters];
-export const revision = TURBO8_CALIBRATED_REVISION + '+vast-rife60.2';
+const identityNodes = turbo8PhotoIdentityNodes();
+const photoEncoderPath = 'text_encoders/' + identityNodes[85].inputs.clip_name;
+const photoEncoder = {
+  path:photoEncoderPath,
+  url:'https://huggingface.co/Comfy-Org/Qwen3.5/resolve/a3f61d217d07c6936174625ce5d06e6079e9393e/' + photoEncoderPath,
+  sha256:'4cc6a1543ad2061806da46f35f90cadb4801dcba246c44782cf42ec0feb6407c',
+  bytes:7343591088
+};
+export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters, photoEncoder];
+export const revision = TURBO8_CALIBRATED_REVISION + '+vast-rife60.2.photo-identity.1';
+export const photoEncoderBytes = photoEncoder.bytes;
+
+// A single description of the uploaded photo feeds every H3 window. Retain
+// each window's original E v3 motion instructions, including its local times.
+// Older saved sources and quotes contain their prompts as plain strings.
+export function withPhotoIdentity(staged) {
+  const graph = {...staged, ...structuredClone(identityNodes)};
+  let windows = 0;
+  for (const [id,node] of Object.entries(staged)) {
+    if (node.class_type !== 'MiniMaxH3ReferenceToVideo') continue;
+    windows++;
+    const join = 'photo_prompt_' + id;
+    const prompt = node.inputs.prompt;
+    const motion = Array.isArray(prompt) && prompt[0] === join && prompt[1] === 0
+      ? staged[join]?.inputs.string_b : prompt;
+    if (typeof motion !== 'string' || !motion.trim() ||
+        graph[30]?.class_type !== 'LoadImage' || graph[30].inputs.image !== 'photo.png' ||
+        graph[31]?.inputs.image?.[0] !== '30' || node.inputs['ref_images.ref_image_1']?.[0] !== '31')
+      throw Error('Panduan foto atau gerak E v3 tidak lengkap.');
+    graph[join] = {class_type:'StringConcatenate',inputs:{string_a:['87',0],string_b:motion,delimiter:'\n\n'}};
+    graph[id] = {...node, inputs:{...node.inputs, prompt:[join,0]}};
+  }
+  if (!windows) throw Error('Segmen H3 E v3 tidak ditemukan.');
+  return graph;
+}
 
 export function nativeGraph(source) {
   const graph = withIntegratedRife60(turbo8GraphForInputs({
@@ -59,7 +92,7 @@ export function nativeGraph(source) {
     }
   }
   visit('490');
-  return result;
+  return withPhotoIdentity(result);
 }
 
 // Convert a staged E v3 graph (including reference pairs saved before this release).
@@ -138,7 +171,7 @@ export async function prepareMedia(video, image) {
           maxBuffer: 1048576, env: {...process.env, OPENBLAS_NUM_THREADS: '1', OMP_NUM_THREADS: '1'}});
       expressionCues = result.stdout.trim().split(/\s+/).filter(v => /^(?:[0-9]|1[0-2])$/.test(v)).map(Number);
     } catch { /* The full-rate video always supplies the expression reference. */ }
-    const spec = {frames: source.totalFrames, width: source.outputWidth, height: source.outputHeight,
+    const spec = {frames: source.totalFrames, width: source.outputWidth, height: source.outputHeight, photoEncoderBytes,
       duration: source.totalFrames / 24, hasAudio: source.hasAudio, fps: 60,
       outputFrames: Math.floor(source.totalFrames * 5 / 2), cues: expressionCues.length};
     return {spec, graph: nativeGraph({...source, expressionCues, seed: randomInt(2 ** 32)}),
