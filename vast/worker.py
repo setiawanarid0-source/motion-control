@@ -65,11 +65,77 @@ def start_stage(code):
         pass
 
 
+_resources = None
+_cpu_sample = None
+
+
+def cpu_limit(manifest):
+    # Respect both the advertised share and the container's actual CPU quota.
+    limits = [len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count() or 1]
+    share = manifest.get('cpuCores')
+    if isinstance(share, (int, float)) and share > 0:
+        limits.append(share)
+    for group in memory_dirs():
+        try:
+            quota, period = (group / 'cpu.max').read_text().split()
+            if quota != 'max' and int(quota) > 0 and int(period) > 0:
+                limits.append(int(quota)/int(period))
+        except (ValueError, OSError):
+            pass
+    return min(limits)
+
+
+def device_report():
+    global _cpu_sample
+    if _resources is None:
+        return {}
+    count, limit = _resources
+    metrics = {'cpuLimit': limit}
+    try:
+        metrics['freeDiskMiB'] = shutil.disk_usage(WORK).free // 2**20
+    except OSError:
+        pass
+    for group in memory_dirs():
+        try:
+            # Only the container's aggregate usage, never process lists or host IDs.
+            current = int((group / 'memory.current').read_text())
+            metrics['ramMiB'] = current // 2**20
+            counters = dict(line.split() for line in (group / 'cpu.stat').read_text().splitlines())
+            now, used = time.monotonic(), int(counters['usage_usec'])
+            if _cpu_sample:
+                t, prev = _cpu_sample
+                if now > t and used >= prev:
+                    metrics['cpuCores'] = round((used-prev)/(now-t)/1e6, 2)
+            _cpu_sample = now, used
+            break
+        except (KeyError, OSError, ValueError):
+            pass
+    try:
+        out = subprocess.run(['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total',
+                              '--format=csv,noheader,nounits'], capture_output=True, text=True,
+                             check=True, timeout=1.5)
+        cards = []
+        for line in out.stdout.strip().splitlines():
+            use, used, total = map(int, line.split(','))
+            cards.append(dict(use=use,usedMiB=used,totalMiB=total))
+        if len(cards) == count:
+            metrics['gpus'] = cards
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return metrics
+
+
 def report_connection(stop):
     # Keep slow model downloads and long GPU kernels distinct from a dead worker.
     while not stop.is_set():
         try:
-            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=stats(), timeout=(5, 8), allow_redirects=False)
+            report = stats()
+            try:
+                if (usage := device_report()):
+                    report['resources'] = usage
+            except Exception:
+                pass  # Telemetry must never interrupt the lease heartbeat.
+            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=report, timeout=(5, 8), allow_redirects=False)
             if r.status_code in (401, 403, 410):
                 return
         except requests.RequestException:
@@ -445,12 +511,13 @@ def setup(manifest):
             with z.open(entry) as f, target.open('wb') as out:
                 shutil.copyfileobj(f, out)
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    # Small authenticated inputs need not queue behind multi-GB weight files.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
-            jobs.append(pool.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
+            jobs.append(inputs.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
         models_pending = set(jobs[1:-2])
         for j in concurrent.futures.as_completed(jobs):
             try:
@@ -639,6 +706,9 @@ def render_env(manifest):
     env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RIFE_GPU', None)
     env.pop('VANTA_RIFE_CONFIG', None)
+    # Preserve CPU time for H3 while the second card is interpolating.
+    share = cpu_limit(manifest)
+    env['VANTA_FFMPEG_THREADS'] = str(max(1, min(16, int(share * (.5 if manifest.get('gpuCount') == 2 else .8)))))
     if manifest.get('gpuCount', 1) == 2:
         # Keep the CUDA names provided by the container (ordinals or UUIDs).
         visible = env.get('CUDA_VISIBLE_DEVICES', '').strip()
@@ -779,6 +849,7 @@ def main():
 
 
 def run_job():
+    global _resources
     WORK.mkdir(parents=True, exist_ok=True)
     marker = WORK / 'render-started'
     final = WORK / 'final.mp4'
@@ -788,6 +859,7 @@ def run_job():
         resp = requests.get(REMOTE + '/manifest', headers=HEADERS, timeout=60)
         resp.raise_for_status()
         manifest = resp.json()
+        _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
         setup(manifest)
         requests_stats = stats()
         if requests_stats:

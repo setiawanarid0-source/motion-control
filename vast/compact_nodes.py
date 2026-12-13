@@ -11,31 +11,38 @@ def frame_blocks(parts, expected):
     """An even source block aligns the 24→60 timeline; carry one lookahead across every boundary."""
     import numpy as np
     block_size = 8
-    def frames():
-        size, total = None, 0
-        for path, count, h, w in parts:
-            total += count
-            if count < 1 or total > expected:
-                raise ValueError('Jumlah frame H3 berlebih atau segmen kosong.')
-            size = size or (h, w)
-            if (h, w) != size:
-                raise ValueError('Ukuran segmen H3 berubah.')
-            shape = (count, h, w, 3)
-            with open(path, 'rb') as stream:
-                for _ in range(shape[0]):
-                    yield np.fromfile(stream, dtype=np.float32, count=h*w*3).reshape(h,w,3)
-        if total != expected:
-            raise ValueError('Jumlah frame dari segmen H3 berbeda dari video referensi.')
-    source = frames()
-    lookahead = next(source)
-    for start in range(0, expected, block_size):
-        count = min(block_size, expected-start)
-        chunk = [lookahead]
-        chunk.extend(next(source) for _ in range(count-1))
-        lookahead = next(source, None)
-        if lookahead is not None:
-            chunk.append(lookahead)
-        yield np.stack(chunk), count*5//2
+    # Read directly into the RIFE array. A list + np.stack would allocate a
+    # second full copy of up to nine 1080p float frames per block.
+    start = filled = 0
+    size = block = None
+    for path, count, h, w in parts:
+        if count < 1 or start + filled + count > expected:
+            raise ValueError('Jumlah frame H3 berlebih atau segmen kosong.')
+        size = size or (h, w)
+        if size != (h, w):
+            raise ValueError('Ukuran segmen H3 berubah.')
+        with open(path, 'rb') as stream:
+            for _ in range(count):
+                if block is None:
+                    block = np.empty((min(block_size+1,expected-start), h, w, 3), dtype=np.float32)
+                buf = memoryview(block[filled]).cast('B')
+                if stream.readinto(buf) != len(buf):
+                    raise ValueError('Data segmen H3 terpotong.')
+                del buf
+                filled += 1
+                if filled == block_size+1:
+                    carry = block[-1].copy()
+                    yield block, block_size*5//2
+                    start += block_size
+                    block = np.empty((min(block_size+1,expected-start), h, w, 3), dtype=np.float32)
+                    block[0] = carry
+                    del carry
+                    filled = 1
+            if stream.read(1):
+                raise ValueError('Data segmen H3 berlebih.')
+    if not filled or start + filled != expected:
+        raise ValueError('Jumlah frame dari segmen H3 berbeda dari video referensi.')
+    yield block, filled*5//2
 
 
 def encode_mp4(output, pixels, width, height, output_frames, duration, audio_file, crf):
@@ -45,7 +52,8 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
     if audio_file:
         cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
                 '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
-    cmd += ['-c:v','libx264','-pix_fmt','yuv420p','-crf',str(crf),'-movflags','+faststart',str(tmp)]
+    threads = os.environ.get('VANTA_FFMPEG_THREADS', '0')
+    cmd += ['-c:v','libx264','-threads:v',threads,'-pix_fmt','yuv420p','-crf',str(crf),'-movflags','+faststart',str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
     written = 0
     try:

@@ -26,7 +26,7 @@ const adapters = [TURBO8_ASSET, AKATZ_ASSET].map(a => ({
   url: a.url, path: 'loras/' + a.url.split('/').at(-1), sha256: a.sha256, bytes: a.size
 }));
 export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters];
-export const revision = TURBO8_CALIBRATED_REVISION + '+vast-rife60.1';
+export const revision = TURBO8_CALIBRATED_REVISION + '+vast-rife60.2';
 
 export function nativeGraph(source) {
   const graph = withIntegratedRife60(turbo8GraphForInputs({

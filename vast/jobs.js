@@ -1,5 +1,6 @@
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
+import { liveForecast } from './estimate.js';
 import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
@@ -18,6 +19,22 @@ const FIRST_CONTACT_LIMIT = 5 * 60000;
 const PROGRESS_WARNING = 10 * 60000;
 const roundUp = dollars => Math.ceil(dollars * 10000) / 10000;
 const digest = value => createHash('sha256').update(value).digest('hex');
+
+// Never forward arbitrary worker data to the owner or the persisted history.
+function usageSample(raw,count,at) {
+  if(!raw || typeof raw!=='object')return null;
+  const safe={};
+  for(const [key,limit] of Object.entries({cpuCores:4096,cpuLimit:4096,ramMiB:2**26,freeDiskMiB:2**32})){
+    const n=raw[key];
+    if(Number.isFinite(n) && n>=0 && n<=limit && (key!=='cpuLimit' || n>0))
+      safe[key]=Math.round(n*100)/100;
+  }
+  if(Array.isArray(raw.gpus) && [1,2].includes(count) && raw.gpus.length===count &&
+      raw.gpus.every(g=>g && [g.use,g.usedMiB,g.totalMiB].every(Number.isSafeInteger) &&
+        g.use>=0 && g.use<=100 && g.usedMiB>=0 && g.totalMiB>0 && g.usedMiB<=g.totalMiB && g.totalMiB<=2**22))
+    safe.gpus=raw.gpus.map(({use,usedMiB,totalMiB})=>({use,usedMiB,totalMiB}));
+  return Object.keys(safe).length?{at,...safe}:null;
+}
 
 // A host can publish a fresh ask ID. Only renew approval for the same machine,
 // GPU configuration, disk and price ceiling. A different host always needs a new click.
@@ -75,7 +92,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
-    if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.lastProbe)) onChange();
+    if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.resources || patch.lastProbe)) onChange();
     return j;
   }
   function saveGraph(record, graph) {
@@ -222,6 +239,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(!j.started || j.releasedAt || j.verified || j.state==='releasing' || clock()>=j.deadline)return;
     const now=clock(),patch={heartbeatAt:now,lastWorker:now};
     if(['boot','renting','reconcile'].includes(j.state))Object.assign(patch,{state:'setup',startup:'setup'});
+    const usage=usageSample(report?.resources,j.offer?.gpuCount??1,now);
+    if(usage)patch.resources=usage;
     if(report && (j.state==='setup' || patch.state==='setup')){
       const {bytes,cached,done,total}=report;
       if([bytes,cached,done,total].every(n=>Number.isSafeInteger(n) && n>=0) &&
@@ -406,7 +425,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const startup=j.startup?{code:j.startup,label:startupText(j.startup),at:j.startupAt,
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
-    return {id:j.id,state:j.state,startup,alert:alertFor(j),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
+    return {id:j.id,state:j.state,startup,alert:alertFor(j),
+      resources:j.resources,forecast:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,availability:j.availability,
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
