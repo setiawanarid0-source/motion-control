@@ -155,7 +155,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
     incomplete:wider.status==='rejected' || comparison.status==='rejected'
   };
   const cheapest=candidates.sort((a,b)=>a.hour-b.hour || compareOffers(a,b))[0];
-  console.info('Vanta E v3 GPU no match', JSON.stringify({maxHour,...availability,lowestHour:cheapest?.hour}));
+  console.info('Vanta Akatz GPU no match', JSON.stringify({revision:spec.revision,maxHour,...availability,lowestHour:cheapest?.hour}));
   if(!cheapest)return {availability,alternatives:[]};
   const alternative=estimateOffer(cheapest,spec,provider.jobHistory?.());
   if(spec.photoGrid && alternative.estimatedSeconds>maxMinutes*60)return {availability,alternatives:[]};
@@ -208,7 +208,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
     id:o.id, gpuCount, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
     machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
     ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
-    cpu:o.cpu_name || '', disk:n.diskGB, diskBW:Number(o.disk_bw)||null, dlperf:Number(o.dlperf)||null,
+    cpu:o.cpu_name || '', disk:n.diskGB, diskBW:nonnegative(o.disk_bw)&&Number(o.disk_bw)>0?Number(o.disk_bw):null, dlperf:Number(o.dlperf)||null,
     memoryBandwidth:Number(o.gpu_mem_bw)||null, region:o.geolocation || o.country_code || '',
     ingress:0, egress:0, transferEstimate:0, down:Number(o.inet_down), up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:Number(o.search?.diskHour ?? o.storage_total_cost)||0

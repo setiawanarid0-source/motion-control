@@ -82,7 +82,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     job.spec={...job.spec,...spec};
     Object.assign(job,await findGpuOptions({search:async()=>rows},job.spec,job.maxHour,job.maxMinutes,null,[],undefined,job.maxBudget));
   }else if(job.maxHour>=.50){
-    job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
+    job.offer={...job.offer,gpuCount:1,machineId:21,diskBW:28.8,estimate:{interrupted:true,missedMinutes:60,samples:0,down:1000,coldGB:52.8,readGB:46.4,diskReadMinutes:26.85}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
     assert.equal(req.body.recent,undefined,'Recheck all offers on each new search');
   }
@@ -254,7 +254,7 @@ try{
   assert.match(await page.locator('#vastLeaseNote').innerText(),/ComfyUI pernah berhenti sebelum menghasilkan MP4/);
   await page.getByText('Rincian GPU dan biaya').click();
   const details=await page.locator('#vastHardware').innerText();
-  for(const label of ['AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Transfer masuk / keluar'])
+  for(const label of ['AMD64','Perkiraan persiapan','Perkiraan render + RIFE','Transfer masuk / keluar','baca 28,8 MB/detik','26,9 menit'])
     assert.ok(details.includes(label),label);
   assert.equal(uploads.length,2);assert.equal(quotes[1].maxHour,.5);
   assert.equal(rentals.length,0);

@@ -108,7 +108,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(patch.startup && patch.startup!==j.startup){
       patch.startupAt=clock();
       patch.startupLog=[...(j.startupLog || []),{code:patch.startup,at:patch.startupAt}].slice(-24);
-      if(j.started)console.info('Vanta E v3 startup',JSON.stringify({job:j.id.slice(0,8),code:patch.startup}));
+      if(j.started)console.info('Vanta Akatz startup',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,code:patch.startup}));
     }
     Object.assign(j,patch);
     const root = path.join(dir,j.id);
@@ -343,7 +343,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       }
       // Retain only validated counters if the worker disappears during a step.
       if(advanced && (stage!==j.state || stage==='render' || stage==='rife'))
-        console.info('Vanta E v3 progress',JSON.stringify({job:j.id.slice(0,8),stage,
+        console.info('Vanta Akatz progress',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,stage,
           segment:progress?.segment,segments:progress?.segments,value:progress?.value,max:progress?.max}));
       save(j,{state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
       syncAlert(j);
@@ -570,7 +570,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         status=amount==null?'pending':'reported';
       } catch(error) {
         status=[401,403].includes(error?.providerStatus)?'denied':'unavailable';
-        console.warn('Vanta E v3 billing',JSON.stringify({job:j.id.slice(0,8),status,http:error?.providerStatus ?? error?.status,reason:error?.providerIssue}));
+        console.warn('Vanta Akatz billing',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,status,http:error?.providerStatus ?? error?.status,reason:error?.providerIssue}));
       }
       if(jobs.get(j.id)!==j) return j; // History retention can expire during the query.
       const checked=clock();
