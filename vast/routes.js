@@ -44,7 +44,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
-  const provider=override || createVastProvider(getKey,request,()=>jobs.list()), origin=trustedOrigin(env);
+  const provider=override || createVastProvider(getKey,request,()=>jobs.performanceHistory()), origin=trustedOrigin(env);
   const viewers=new Set();
   function notifyHistory() {
     for(const res of viewers){

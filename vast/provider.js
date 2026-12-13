@@ -25,41 +25,48 @@ function compareOffers(a,b) {
     a.hour - b.hour || b.down - a.down || a.id - b.id;
 }
 
-// The full machine rate already includes both cards and disk. Time enters the
-// bill once. Prefer a faster finish at the same projected credit usage.
+// Keep price and ETA in their original units. Historical errors only
+// break ties, so an incomplete bill never turns into a promised discount.
+function stability(o){
+  const p=o.estimate.performance;
+  return (p.successes+1)/(p.successes+p.failures+2);
+}
 function byCompletionCost(a,b) {
+  const x=a.estimate.performance,y=b.estimate.performance;
+  const error=p=>Math.max(0,p.costDeltaPct||0)+Math.max(0,p.timeDeltaPct||0);
   return a.estimatedCost-b.estimatedCost || a.estimatedSeconds-b.estimatedSeconds ||
-    a.setupMinutes-b.setupMinutes || (b.reliability||0)-(a.reliability||0) || compareOffers(a,b);
+    stability(b)-stability(a) || error(x)-error(y) ||
+    (b.reliability||0)-(a.reliability||0) || a.setupMinutes-b.setupMinutes ||
+    (b.diskBW||0)-(a.diskBW||0) || (b.cores||0)-(a.cores||0) ||
+    (b.ram||0)-(a.ram||0) || compareOffers(a,b);
 }
 
-// Value 4% less time like 1% more total cost. Anchor every offer to the
-// same cheapest completion, so several small premiums never compound.
-// Compare with integer billing units and seconds, including MP4 handoff.
-function recommend(pool) {
-  const base=pool[0], now=Date.now();
-  const risk=o=>Boolean(o.estimate.hostFailures ||
-    (o.availableUntil && o.availableUntil<now+o.estimatedSeconds*1000));
+// The lease is a priority, not permission to extend it. Keep over-time
+// options visible, and warn if no offer can finish in the chosen window.
+function recommend(pool,maxMinutes) {
+  const now=Date.now();
+  const available=pool.filter(o=>!o.availableUntil || o.availableUntil>=now+o.estimatedSeconds*1000);
+  const timely=available.filter(o=>o.estimatedSeconds<=maxMinutes*60);
+  const suitable=timely.length?timely:available.length?available:pool;
+  const healthy=suitable.filter(o=>!o.estimate.hostFailures);
+  const candidates=healthy.length?healthy:suitable;
+  // Anchor all comparisons to the same cheapest eligible completion.
+  // 4% less time offsets 1% more cost. Exact ties favor the faster GPU.
+  const base=candidates[0];
   const units=o=>Math.round(o.estimatedCost*10000);
   const cost=units(base), seconds=base.estimatedSeconds;
   let choice=base, bestGain=0;
-  for(const o of pool){
-    if(risk(o) || o.estimatedSeconds>=seconds)continue;
-    // (time saved / base time) - 4 * (extra cost / base cost)
-    // multiplied through by both denominators for exact break-even ties.
+  for(const o of candidates){
+    if(o.estimatedSeconds>=seconds)continue;
     const gain=(seconds-o.estimatedSeconds)*cost-4*(units(o)-cost)*seconds;
     if(gain>bestGain || (gain===bestGain && o.estimatedSeconds<choice.estimatedSeconds)){
       choice=o;
       bestGain=gain;
     }
   }
-  // Keep the existing, separate allowance for avoiding a problematic host
-  // when speed alone does not justify an upgrade. Never add it to the gain.
-  let reason=choice===base?'cost':'speed';
-  if(choice===base && risk(base)){
-    choice=pool.find(o=>!risk(o) && o.estimatedSeconds<=seconds && units(o)*100<=cost*105) || base;
-    if(choice!==base)reason='risk';
-  }
-  choice.recommendation=reason;
+  choice.recommendation=suitable[0]!==base?'risk':choice===pool[0]?'cost':
+    choice===base && timely.length?'lease':'speed';
+  choice.fitsLease=timely.length>0;
   return choice;
 }
 
@@ -83,10 +90,10 @@ function shortlist(rows, recent, spec, history, maxMinutes) {
   // Surface the cheapest way to finish in the initial lease, without
   // rejecting a longer ETA or changing the user's chosen duration.
   const withinLease=pool.find(o=>o.estimatedSeconds<=maxMinutes*60);
-  const recommended=recommend(pool);
+  const recommended=recommend(pool,maxMinutes);
   const picks=new Set([recommended,pool[0],fastest,lowestRate]);
   if(withinLease)picks.add(withinLease);
-  if(other)picks.add(other);
+  if(other && picks.size<5)picks.add(other);
   for(const o of pool){
     if(picks.size>=5)break;
     picks.add(o);

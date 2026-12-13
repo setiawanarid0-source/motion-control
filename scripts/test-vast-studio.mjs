@@ -1479,18 +1479,23 @@ test('unverified, failed, incompatible and malformed samples cannot make a quote
   assert.equal(estimateOffer({...gpu,cores:128},source).renderMinutes,estimateOffer(gpu,source).renderMinutes);
 });
 
-test('the lowest-cost option within the initial lease stays visible without rejecting the best total',async()=>{
+test('prefer an on-time machine but keep the cheaper late alternative visible',async()=>{
   const low=Array.from({length:6},(_,i)=>host(100+i,.1+i/100));
   const within=host(150,.27),fast=host(151,.4,2);
   const rows=[...low,within,fast];
   const history=[...low.map(h=>timedRun(h,80)),timedRun(within,50),timedRun(fast,40)];
   const initial=await compare(rows,video(480),history);
-  assert.equal(initial.offer.minutes,80);
-  assert.equal(initial.choices.find(o=>o.minutes<=60)?.id,150);
+  assert.equal(initial.offer.minutes,50);
+  assert.equal(initial.offer.id,150);
+  assert.equal(initial.offer.fitsLease,true);
+  assert.ok(initial.choices.some(o=>o.id===100 && o.minutes===80));
   assert.equal(initial.choices.length,5);
   const longer=await compare(rows,video(480),history,.4,90);
-  assert.equal(longer.offer.id,initial.offer.id);
-  assert.equal(longer.offer.estimatedCost,initial.offer.estimatedCost);
+  assert.equal(longer.offer.id,100);
+  assert.ok(longer.offer.estimatedCost<initial.offer.estimatedCost);
+  const shorter=await compare(rows,video(480),history,.4,30);
+  assert.equal(shorter.offer.fitsLease,false);
+  assert.equal(shorter.offer.id,100);
 });
 
 test('120 combinations preserve both GPU counts, free transfer, hourly caps, speed and minimum total',async()=>{
@@ -1504,13 +1509,16 @@ test('120 combinations preserve both GPU counts, free transfer, hourly caps, spe
       const all=candidates.filter(o=>o.hour<=cap).map(o=>estimateOffer(o,spec));
       for(const minutes of [15,60,90,180]){
         const {offer,choices}=await findGpuOptions(provider,spec,cap,minutes);
-        const bestCost=Math.min(...all.map(o=>o.estimatedCost));
-        assert.equal(Math.min(...choices.map(o=>o.estimatedCost)),bestCost);
-        const baseline=Math.min(...all.filter(o=>o.estimatedCost===bestCost).map(o=>o.estimatedSeconds));
+        const timely=all.filter(o=>o.estimatedSeconds<=minutes*60);
+        const contenders=timely.length?timely:all;
+        assert.equal(offer.fitsLease,!!timely.length);
+        const bestCost=Math.min(...contenders.map(o=>o.estimatedCost));
+        assert.equal(Math.min(...choices.map(o=>o.estimatedCost)),Math.min(...all.map(o=>o.estimatedCost)));
+        const baseline=Math.min(...contenders.filter(o=>o.estimatedCost===bestCost).map(o=>o.estimatedSeconds));
         const score=o=>o.estimatedCost/bestCost + .25*o.estimatedSeconds/baseline;
-        const best=Math.min(...all.map(score));
+        const best=Math.min(...contenders.map(score));
         assert.ok(Math.abs(score(offer)-best)<1e-10);
-        assert.equal(offer.estimatedSeconds,Math.min(...all.filter(o=>Math.abs(score(o)-best)<1e-10).map(o=>o.estimatedSeconds)));
+        assert.equal(offer.estimatedSeconds,Math.min(...contenders.filter(o=>Math.abs(score(o)-best)<1e-10).map(o=>o.estimatedSeconds)));
         assert.ok(offer.estimatedCost<=bestCost*(1+(1-offer.estimatedSeconds/baseline)/4)+1e-8);
         assert.ok(choices.every(o=>o.hour<=cap && !fees.some(f=>f.id===o.id)));
         assert.deepEqual(new Set(choices.map(o=>o.gpuCount)),new Set(all.map(o=>o.gpuCount)));
@@ -1528,7 +1536,7 @@ test('trade time only once against the cheapest full bill, independently of card
   const source=video(480);
   for(const count of [1,2]){
     const base=host(101,.15,3-count), fast=host(102,.3015,count), premium=host(103,.399,count);
-    const result=await compare([base,fast,premium],source,[timedRun(base,80),timedRun(fast,40),timedRun(premium,32)]);
+    const result=await compare([base,fast,premium],source,[timedRun(base,80),timedRun(fast,40),timedRun(premium,32)],.4,90);
     assert.equal(result.offer.id,102);
     assert.equal(result.offer.recommendation,'speed');
     assert.equal(result.offer.estimatedCost,.201);
@@ -1538,7 +1546,7 @@ test('trade time only once against the cheapest full bill, independently of card
     for(const [hour,minutes,winner] of [[.21,60,102],[.2101,60,101],[.20,61,102],
       [.208,61,101],[.32,40,102],[.35,40,101],[.4,38,101]]){
       const a=host(101,.16), b=host(102,hour);
-      const r=await compare([a,b],source,[timedRun(a,75),timedRun(b,minutes)]);
+      const r=await compare([a,b],source,[timedRun(a,75),timedRun(b,minutes)],.4,90);
       assert.equal(r.offer.id,winner);
     }
   }
@@ -1551,7 +1559,7 @@ test('15s E3 ranks the 5090 above the 5080 at +5.12% but only inside the explici
     assert.deepEqual(result.choices.map(o=>[o.id,o.estimatedSeconds,o.estimatedCost]),
       [[2,1641,.3385],[1,4064,.322],[3,2862,.3433],[4,2752,.6458]]);
     assert.equal(result.offer.name,'RTX 5090');
-    assert.equal(result.offer.recommendation,'speed');
+    assert.equal(result.offer.recommendation,minutes===60?'lease':'speed');
     assert.equal(result.offer.estimate.samples,0);
     assert.deepEqual((await compare(rows.toReversed(),spec,[],.85,minutes)).choices,result.choices);
     const capped=await compare(rows,spec,[],.4,minutes);
@@ -1582,6 +1590,111 @@ test('technical alerts are scoped to the machine and cleared only by a subsequen
   assert.equal((await select([incident,{...rows[0],started:40}])).offer.id,211);
   for(const e of [{leaseExpired:true},{error:'Dihentikan pengguna'},{offer:{...a,gpuCount:2}}])
     assert.equal((await select([{...incident,...e}])).offer.id,211);
+});
+
+test('a quote that now needs an extension is replaced without starting a rental',async t=>{
+  const {spec,rows:[cheap,best,backup]}=comparison15s();
+  const slower={...best,down:100};
+  let rentals=0;
+  const provider={search:async(s,cap,selected)=>selected?[slower]:[slower,cheap,backup],rent:async()=>{rentals++;}};
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',provider});
+  const j=jobs.createQuote({...quote(),offer:estimateOffer(best,spec),spec,maxMinutes:60,maxHour:.75});
+  assert.equal(j.offer.minutes,28);
+  assert.ok(estimateOffer(slower,spec).minutes>60);
+  await jobs.generate(j);
+  assert.equal(j.state,'quoted');
+  assert.match(j.notice,/melewati batas sewa awal/);
+  assert.equal(j.quoteVersion,2);
+  assert.equal(j.offer.id,backup.id);
+  await jobs.generate(j,1);
+  assert.equal(rentals,0);
+  assert.equal(j.started,undefined);
+});
+
+test('a host that cannot remain available through delivery is never rented',async t=>{
+  const {spec,rows:[gpu]}=comparison15s();
+  const row={...gpu,availableUntil:Date.now()+62*60000};
+  let rentals=0;
+  const provider={search:async()=>[row],rent:async()=>{rentals++;}};
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',provider});
+  const j=jobs.createQuote({...quote(),offer:estimateOffer(row,spec),spec,maxMinutes:60,maxHour:.4});
+  await jobs.generate(j);
+  assert.match(j.notice,/Sisa waktu mesin/);
+  assert.equal(j.state,'expired');
+  assert.equal(j.started,undefined);
+  assert.equal(rentals,0);
+});
+
+test('verified timing and late bills survive retention without storing media or counting a job twice',async t=>{
+  const dir=root(t),file=path.join(dir,'performance-v1.json');
+  let now=1800000000000,amount=null;
+  const options={dir,clock:()=>now,provider:{charges:async()=>amount},origin:'https://example.org'};
+  const jobs=createVastJobs(options);
+  const gpu=host(500,.6),source=video(480);
+  const j=jobs.createQuote({...quote(),spec:{...source,photoName:'private.jpg',videoName:'private.mp4'},
+    offer:{...gpu,estimatedSeconds:1200,estimatedCost:.20},photo:{secret:'sensitive'}});
+  const started=now-22*60000;
+  jobs.save(j,{started,instance:123,phaseMs:timedRun(gpu,20).phaseMs,
+    finishedAt:new Date(started+21*60000).toISOString(),verified:{fps:60,private:'sensitive'},state:'done',releasedAt:now});
+  await jobs.refreshCharges(j,true);
+  const estimate=manager=>estimateOffer(gpu,source,manager.performanceHistory());
+  const pending=estimate(jobs);
+  assert.equal(jobs.publicJob(j).deliveredMs,1260000);
+  assert.equal(pending.estimatedSeconds,1260);
+  assert.equal(pending.estimatedCost,.21);
+  assert.deepEqual(pending.estimate.performance,{successes:1,failures:0,timeSamples:1,timeDeltaPct:5,billSamples:0,costDeltaPct:null});
+  now+=6000;amount=.25;
+  await jobs.refreshCharges(j,true);
+  const reported=estimate(jobs);
+  assert.deepEqual(reported.estimate.performance,{...pending.estimate.performance,billSamples:1,costDeltaPct:25});
+  assert.equal(reported.estimatedCost,.21);
+  assert.equal(jobs.performanceHistory().length,1);
+  assert.equal(estimate(createVastJobs(options)).estimate.samples,1);
+  assert.doesNotMatch(fs.readFileSync(file,'utf8'),new RegExp('private|sensitive|'+j.id+'|'+j.taskId));
+  fs.writeFileSync(file,'{');
+  assert.deepEqual(estimate(createVastJobs(options)),reported);
+  now+=73*3600000;await jobs.tick();
+  assert.equal(jobs.get(j.id),undefined);
+  assert.deepEqual(estimate(createVastJobs(options)),reported);
+});
+
+test('save only confirmed failures, keep timeout warnings separate and favor a successful retry',async t=>{
+  let now=1800000000000;
+  const options={dir:root(t),clock:()=>now,provider:{}};
+  const jobs=createVastJobs(options),gpu=host(90,.2),source=video(480);
+  function finish(error,extra={}){
+    const j=jobs.createQuote({...quote(),spec:source,offer:gpu});
+    const started=now;
+    now+=20*60000;
+    jobs.save(j,{started,deadline:now,releasedAt:now,state:'failed',phaseMs:timedRun(gpu,20).phaseMs,error,...extra});
+  }
+  finish('Render dihentikan oleh pemilik.',{startup:'driver'});
+  finish('CUDA out of memory',{definitelyRejected:true});
+  finish('Batas waktu sewa tercapai.');
+  finish('Proses ComfyUI berhenti di mesin. redacted');
+  const history=()=>createVastJobs(options).performanceHistory();
+  assert.equal(history().length,2);
+  assert.doesNotMatch(JSON.stringify(history()),/redacted/);
+  const est=estimateOffer(gpu,source,history()).estimate;
+  assert.equal(est.missedMinutes,20);
+  assert.equal(est.hostFailures,1);
+  assert.equal(est.performance.failures,1);
+  assert.equal(est.samples,0);
+  finish(null,{state:'done',verified:{fps:60}});
+  const recovered=estimateOffer(gpu,source,history()).estimate;
+  assert.equal(recovered.hostFailures,0);
+  assert.equal(recovered.performance.successes,1);
+  assert.equal(recovered.performance.failures,1);
+  finish('Driver mesin tidak mendukung CUDA yang diperlukan. Vanta meminta pelepasan GPU.',{startup:'driver'});
+  assert.equal(estimateOffer(gpu,source,history()).estimate.hostFailures,1);
+});
+
+test('equal cost and time favor proven reliability, then accurate previous estimates',async()=>{
+  const a=host(91,.3),b=host(92,.3),source=video(480);
+  const first={...timedRun(a,20),started:10,elapsed:1200000,charges:.15,offer:{...a,estimatedCost:.10}};
+  const second={...first,offer:{...b,estimatedCost:.10},charges:.10};
+  assert.equal((await compare([a,b],source,[first,second])).offer.id,b.id);
+  assert.equal((await compare([a,b],source,[first,second,{...first,started:20}])).offer.id,a.id);
 });
 
 test('resource samples are strictly limited and never advance a stalled job, sampler based ETA remains advisory',async t=>{

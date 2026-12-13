@@ -76,11 +76,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   }else if(job.maxHour>=.50){
     job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
-    if(req.body.recent?.includes('22:2')){
-      assert.ok(req.body.recent.includes('21:1'));
-      job.offer={...job.offer,id:44,machineId:23,name:'GPU berikutnya'};
-      job.choices=[job.offer];
-    }
+    assert.equal(req.body.recent,undefined,'Recheck all offers on each new search');
   }
   quotes.push(job);
   if(quotes.length===1){receivedOffer();await pause;}
@@ -232,6 +228,9 @@ try{
     const bounds=await page.locator('#vastControls').boundingBox();
     assert.ok(bounds.x>=0 && bounds.x+bounds.width<=width+1,'Inline controls fit at '+width+' px');
   }
+  assert.ok(await page.locator('#vastList').isHidden());
+  assert.equal(await page.locator('#vastSelection').innerText(),'Rekomendasi Vanta');
+  await page.locator('#vastAlternatives summary').click();
   await page.locator('#vastList input[value="43"]').check();
   assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,50/);
@@ -367,7 +366,7 @@ try{
   assert.match(await tile.innerText(),/Pelepasan GPU belum dikonfirmasi/);
   jobs[0].alert=null;
   const result='/api/vast/jobs/offer-2/video';
-  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',
+  Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',deliveredMs:301000,
     output:{url:result,width:1080,height:1920,fps:60,frames:1260,bytes:42e6,audio:true}});
   announceHistory();
   await page.locator('#noraViewerMedia video').waitFor({timeout:3500});
@@ -377,6 +376,7 @@ try{
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Menunggu laporan Vast\.ai/);
+  assert.match(await page.locator('#noraViewerMeta').innerText(),/5 menit 1 detik/);
   const beforeRefresh=rentals.length;
   const player=await page.locator('#noraViewerMedia video').elementHandle();
   await page.getByRole('button',{name:'Perbarui status dan biaya'}).click();
@@ -406,6 +406,9 @@ try{
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
   assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,90);
   assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 90 menit/);
+  assert.ok(await page.locator('#vastList').isHidden());
+  assert.equal(await page.locator('#vastSelection').innerText(),'Rekomendasi Vanta');
+  await page.locator('#vastAlternatives summary').click();
   await page.locator('#vastList input[value="43"]').check();
   await page.reload();
   await page.locator('#vastGenerate:enabled').waitFor();
@@ -413,8 +416,12 @@ try{
   assert.equal(await minutes.inputValue(),'90');
   assert.equal(await page.locator('#vastList input:checked').inputValue(),'43');
   assert.match(await page.locator('#vastGpuName').innerText(),/2× GPU ganda/);
-  await page.getByRole('button',{name:'Cari GPU lain'}).click();
-  await page.getByRole('heading',{name:/GPU berikutnya/}).waitFor();
+  assert.equal(await page.locator('#vastSelection').innerText(),'Pilihan Anda');
+  await page.getByRole('button',{name:'Perbarui penawaran'}).click();
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.equal(await page.locator('#vastList input:checked').inputValue(),'42');
+  assert.equal(await page.locator('#vastSelection').innerText(),'Rekomendasi Vanta');
+  assert.ok(await page.locator('#vastList').isHidden());
   assert.equal(uploads.length,2);assert.equal(rentals.length,1);
   assert.equal(quotes.at(-1).maxHour,.55);
   assert.equal(quotes.at(-1).maxMinutes,90);
@@ -427,6 +434,7 @@ try{
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(quotes.at(-1).maxHour,.4);
+  assert.ok(await page.locator('#vastAlternatives').isHidden());
   const previous=quotes.at(-1);
   previous.pricing='hourly';
   previous.offer.ingress=.025;
@@ -445,10 +453,13 @@ try{
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);
   assert.equal(await page.locator('#vastList input:checked').inputValue(),'2');
+  assert.ok(await page.locator('#vastList').isHidden());
+  assert.match(await page.locator('#vastSelection').innerText(),/Belum ada GPU/);
+  await page.locator('#vastAlternatives summary').click();
   assert.match(await page.locator('#vastList label').first().innerText(),/Paling hemat · Tercepat/);
-  assert.ok(await page.locator('#vastPriority').isHidden());
+  assert.equal(await page.locator('#vastPriority').count(),0);
   assert.match(await page.locator('#vastComparison').innerText(),/lebih hemat dan .*lebih cepat/);
-  assert.match(await page.locator('#vastSpecs').innerText(),/Proyeksi dari 1 render 1× GPU/);
+  assert.match(await page.locator('#vastHardware').textContent(),/Proyeksi dari 1 render 1× GPU/);
   assert.match(await page.locator('#vastLeaseNote').innerText(),/110 menit.*sudah dihitung dalam total/);
   const hardware=page.locator('#vastHardware');
   assert.match(await hardware.textContent(),/13 segmen H3.*1.544 frame diproses.*3.600 frame akhir/);
@@ -463,6 +474,7 @@ try{
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);
+  await page.locator('#vastAlternatives summary').click();
   await page.locator('#vastList input[value="1"]').check();
   assert.match(await page.locator('#vastComparison').innerText(),/lebih mahal dan .*lebih lambat/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,8253/);
@@ -474,34 +486,40 @@ try{
   await page.locator('#vastGenerate:enabled').waitFor();
   const searches=quotes.length;
   const selectedId=()=>page.locator('#vastList input:checked').inputValue();
-  const active=page.locator('#vastPriority [aria-pressed=true]');
-  assert.equal(await active.innerText(),'Seimbang');
+  const selection=page.locator('#vastSelection');
+  const alternatives=page.locator('#vastAlternatives summary');
+  assert.equal(await page.locator('#vastControls').getByRole('button',{name:/^(Hemat|Seimbang|Cepat)$/}).count(),0);
+  assert.equal(await page.locator('#vastPriority,#vastPriorityNote').count(),0);
+  assert.equal(await selection.innerText(),'Rekomendasi Vanta');
   assert.equal(await selectedId(),'2');
   assert.match(await page.locator('#vastSpecs').innerText(),/27 menit 21 detik/);
   assert.match(await page.locator('#vastComparison').innerText(),/RTX 5080.*40 menit 23 detik.*59,6%.*0,0165.*5,1%/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/lebih murah.*melewati batas sewa/);
   for(const width of [360,800,1280]){
     await page.setViewportSize({width,height:900});
-    for(const id of ['#vastPriority','#vastPriorityNote','#vastList','#vastComparison']){
+    assert.ok(await page.locator('#vastList').isHidden());
+    assert.ok(await page.locator('#vastReturn').isHidden());
+    assert.equal(await selectedId(),'2');
+    assert.match(await page.locator('#vastSpecs').innerText(),/0,3385/);
+    for(const id of ['#vastSelected','#vastSpecs','#vastComparison','#vastAlternatives']){
       assert.ok(await page.locator(id).evaluate(n=>n.scrollWidth<=n.clientWidth+1),id+' overflows at '+width);
     }
-    for(const [label,id,cost] of [['Hemat','1','0,322'],['Cepat','5','0,3797'],['Seimbang','2','0,3385']]){
-      await page.getByRole('button',{name:label,exact:true}).click();
-      assert.equal(await active.innerText(),label);
-      assert.equal(await selectedId(),id);
-      assert.ok((await page.locator('#vastSpecs').innerText()).includes(cost));
-      assert.equal(await minutes.inputValue(),'60');
-      assert.equal(await page.locator('#vastHour').inputValue(),'0.85');
-    }
+    await alternatives.click();
+    await page.locator('#vastList input[value="1"]').check();
+    assert.equal(await selection.innerText(),'Pilihan Anda');
+    assert.match(await page.locator('#vastSpecs').innerText(),/0,322/);
+    assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit.*persetujuan/);
+    assert.equal(await minutes.inputValue(),'60');
+    assert.equal(await page.locator('#vastHour').inputValue(),'0.85');
+    await page.getByRole('button',{name:'Kembali ke rekomendasi'}).click();
+    assert.equal(await selection.innerText(),'Rekomendasi Vanta');
+    assert.equal(await selectedId(),'2');
   }
-  await page.locator('#vastList input[value="3"]').check();
-  assert.equal(await active.count(),0);
-  assert.match(await page.locator('#vastPriorityNote').innerText(),/memilih GPU sendiri/);
-  await page.getByRole('button',{name:'Hemat',exact:true}).click();
-  assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit.*persetujuan/);
   await page.reload();
   await page.locator('#vastGenerate:enabled').waitFor();
-  assert.equal(await selectedId(),'1');
-  assert.equal(await active.innerText(),'Hemat');
+  assert.equal(await selectedId(),'2');
+  assert.ok(await page.locator('#vastList').isHidden());
+  assert.equal(await selection.innerText(),'Rekomendasi Vanta');
   assert.equal(quotes.length,searches);
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,beforeComparison);
