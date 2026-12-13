@@ -122,6 +122,19 @@
     return hasFreeTransfer(job) && job.offer.cpuArch==='amd64' && job.offer.hour>0 && job.offer.hour<=job.maxHour;
   }
   const seconds=o=>o.estimatedSeconds ?? o.minutes*60;
+  function durationLabel(s) {
+    const m=Math.floor(s/60), rest=s%60;
+    return [m?m+' menit':'',rest?rest+' detik':''].filter(Boolean).join(' ');
+  }
+  // The server reserves all three picks in the same quote. Break ties
+  // on the other metric, even if a different offer is selected manually.
+  function priorityOffers(choices) {
+    const cost=choices.reduce((a,b)=>b.estimatedCost<a.estimatedCost ||
+      (b.estimatedCost===a.estimatedCost && seconds(b)<seconds(a))?b:a);
+    const speed=choices.reduce((a,b)=>seconds(b)<seconds(a) ||
+      (seconds(b)===seconds(a) && b.estimatedCost<a.estimatedCost)?b:a);
+    return {balanced:choices[0],cost,speed};
+  }
   function renderBasis(e) {
     if(e.samples)return 'Median '+e.samples+' render selesai dengan GPU, jumlah kartu, jumlah frame dan ukuran setara.';
     if(e.scaledSamples)return 'Proyeksi dari '+e.scaledSamples+' render '+(e.fromSingle?'1× GPU':'dengan konfigurasi serupa')+
@@ -134,17 +147,24 @@
     info.hidden=true;
     info.textContent='';
     if(choices.length<2)return;
-    const cheapest=choices.reduce((a,b)=>b.estimatedCost<a.estimatedCost?b:a);
-    const fastest=choices.reduce((a,b)=>seconds(b)<seconds(a)?b:a);
+    const {cost:cheapest,speed:fastest,balanced}=priorityOffers(choices);
     const lowestRate=choices.reduce((a,b)=>b.hour<a.hour?b:a);
-    const other=[cheapest,lowestRate,fastest,choices.find(c=>c.gpuCount!==o.gpuCount),...choices]
+    const other=[cheapest,balanced,fastest,lowestRate,choices.find(c=>c.gpuCount!==o.gpuCount),...choices]
       .find(c=>c && c.id!==o.id);
     if(!other)return;
     const deltaCost=Math.round((o.estimatedCost-other.estimatedCost)*10000)/10000;
     const deltaSeconds=seconds(o)-seconds(other);
+    if(deltaCost>0 && deltaSeconds<0 && other.estimatedCost>0 && o.recommendation==='speed'){
+      const pct=value=>value<.05?'<0,1%':number(value)+'%';
+      info.textContent='Dibanding '+gpuName(other)+', perkiraan waktu berkurang '+durationLabel(-deltaSeconds)+
+        ' ('+pct(-deltaSeconds*100/seconds(other))+') dengan tambahan '+usd(deltaCost)+
+        ' ('+pct(deltaCost*100/other.estimatedCost)+').';
+      info.hidden=false;
+      return;
+    }
     const price=usd(Math.abs(deltaCost))+(deltaCost<0?' lebih hemat':' lebih mahal');
-    const time=deltaSeconds===0?'waktunya sama':(Math.abs(deltaSeconds)<60?'kurang dari 1':number(Math.abs(deltaSeconds)/60))+
-      ' menit lebih '+(deltaSeconds<0?'cepat':'lambat');
+    const time=deltaSeconds===0?'waktunya sama':durationLabel(Math.abs(deltaSeconds))+
+      ' lebih '+(deltaSeconds<0?'cepat':'lambat');
     const difference=deltaCost===0?(deltaSeconds===0?'sama cepat dan sama hemat':time+' dengan biaya yang sama'):
       deltaSeconds===0?price+' untuk waktu yang sama':price+' dan '+time;
     info.textContent='Dibanding '+gpuName(other)+' ('+rate(other.hour)+'/jam), pilihan ini diperkirakan '+difference+'.';
@@ -156,30 +176,58 @@
     const list=el('List');
     list.replaceChildren();
     if(choices.length<2)return;
-    const cheapest=Math.min(...choices.map(o=>o.estimatedCost));
-    const quickest=Math.min(...choices.map(seconds));
+    const picks=priorityOffers(choices);
+    const cheapest=picks.cost.estimatedCost, quickest=seconds(picks.speed);
+    const group=el('Priority');
+    group.hidden=new Set(Object.values(picks).map(o=>o.id)).size<2;
+    const buttons=group.querySelectorAll('button');
+    function indicate(o,priority=Object.keys(picks).find(key=>picks[key].id===o.id)){
+      for(const button of buttons)button.setAttribute('aria-pressed',String(button.dataset.priority===priority));
+      const note=el('PriorityNote');
+      if(group.hidden){
+        note.textContent='GPU dengan estimasi biaya terendah juga paling cepat.';
+        return;
+      }
+      const notes={
+        cost:'Estimasi biaya total terendah hingga MP4 diterima.',
+        balanced:o.recommendation==='risk'?'Vanta memilih mesin dengan risiko lebih rendah.':
+          'Dibanding opsi termurah, tiap tambahan biaya 1% perlu menghemat setidaknya 4% waktu.',
+        speed:'Estimasi waktu tersingkat hingga MP4 diterima.'
+      };
+      note.replaceChildren(elem('strong',gpuName(o)+' · ≈ '+durationLabel(seconds(o))+' · '+usd(o.estimatedCost)),
+        notes[priority] || 'Anda memilih GPU sendiri.');
+    }
+    function selectOffer(o,priority){
+      if(busy || quote?.id!==job.id || el('Choices').disabled)return;
+      for(const radio of list.querySelectorAll('input'))radio.checked=radio.value===String(o.id);
+      indicate(o,priority);
+      showQuote({...job,offer:o},null,true);
+    }
+    indicate(job.offer);
+    for(const button of buttons)button.onclick=()=>{
+      const key=button.dataset.priority;
+      selectOffer(picks[key],key);
+    };
     for(const o of choices){
       const row=elem('label'), radio=elem('input'), info=elem('span');
       radio.type='radio';radio.name='vastOffer';radio.value=String(o.id);
       radio.checked=o.id===job.offer.id;
-      radio.onchange=()=>{
-        if(!busy && radio.checked && quote?.id===job.id)showQuote({...job,offer:o},null,true);
-      };
+      radio.onchange=()=>{if(radio.checked)selectOffer(o);};
       info.append(elem('strong',gpuName(o)),elem('b','≈ '+usd(o.estimatedCost)+' total'),
-        elem('small','±'+o.minutes+' menit'+(o.setupMinutes>0?' termasuk ±'+number(o.setupMinutes)+' menit persiapan':'')+' · '+rate(o.hour)+'/jam'),
+        elem('small','≈ '+durationLabel(seconds(o))+(o.setupMinutes>0?' termasuk ±'+number(o.setupMinutes)+' menit persiapan':'')+' · '+rate(o.hour)+'/jam'),
         elem('small',number(o.vram)+' GB per GPU · '+(o.region || 'Mesin #'+o.machineId)));
       if(o.minutes>job.maxMinutes){
         const late=elem('small','Sekitar '+(o.minutes-job.maxMinutes)+' menit melebihi sewa awal');
         late.className='vast-late';info.append(late);
       }
-      const badges=[o.recommendation==='speed'?'Hemat waktu':o.recommendation==='risk'?'Risiko lebih rendah':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
+      const badges=[o.recommendation==='speed'?'Rekomendasi Vanta':o.recommendation==='risk'?'Risiko lebih rendah':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
       if(o.estimate?.hostFailures || o.estimate?.interrupted || o.estimate?.missedMinutes){
         const risk=elem('small',o.estimate.hostFailures?'Mesin ini pernah bermasalah pada '+o.estimate.hostFailures+' tugas':o.estimate.interrupted?'Render serupa pernah berhenti sebelum MP4 selesai':
           'Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit');
         risk.className='vast-late';info.append(risk);
       }
       if(badges.length && choices.some(x=>seconds(x)!==seconds(o) || x.estimatedCost!==o.estimatedCost))
-        info.append(elem('em',badges.join(' · ')+' menurut estimasi'));
+        info.append(elem('em',badges.join(' · ')));
       row.append(radio,info);list.append(row);
     }
   }
@@ -206,7 +254,7 @@
       const withinLease=extraMinutes>0 && job.choices?.find(c=>c.minutes<=job.maxMinutes);
       const tooShort=o.availableUntil && o.availableUntil<Date.now()+seconds(o)*1000;
       pairs(el('Specs'),[['Tarif mesin + disk',rate(o.hour)+'/jam'],
-        ['Perkiraan selesai',o.minutes+' menit termasuk persiapan dan pengiriman MP4'],
+        ['Perkiraan selesai',durationLabel(seconds(o))+' termasuk persiapan dan pengiriman MP4'],
         ...(o.estimate?[['Dasar waktu render',renderBasis(o.estimate)]]:[]),
         ['Transfer masuk dan keluar','Gratis'],
         ['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh'],

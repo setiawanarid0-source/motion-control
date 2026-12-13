@@ -32,18 +32,34 @@ function byCompletionCost(a,b) {
     a.setupMinutes-b.setupMinutes || (b.reliability||0)-(a.reliability||0) || compareOffers(a,b);
 }
 
-// Evaluate the trade-off once against the absolute cheapest total. Do
-// not let a succession of small upgrades compound into a large premium.
+// Value 4% less time like 1% more total cost. Anchor every offer to the
+// same cheapest completion, so several small premiums never compound.
+// Compare with integer billing units and seconds, including MP4 handoff.
 function recommend(pool) {
   const base=pool[0], now=Date.now();
   const risk=o=>Boolean(o.estimate.hostFailures ||
     (o.availableUntil && o.availableUntil<now+o.estimatedSeconds*1000));
-  const budget=Math.round(base.estimatedCost*10000)*105;
-  const candidates=pool.filter(o=>Math.round(o.estimatedCost*10000)*100<=budget && !risk(o));
-  const quicker=candidates.filter(o=>o.estimatedSeconds*5<=base.estimatedSeconds*4);
-  const choice=quicker.reduce((a,b)=>!a || b.estimatedSeconds<a.estimatedSeconds?b:a,null)
-    || (risk(base) && candidates.find(o=>o.estimatedSeconds<=base.estimatedSeconds)) || base;
-  choice.recommendation=choice===base?'cost':quicker.length?'speed':'risk';
+  const units=o=>Math.round(o.estimatedCost*10000);
+  const cost=units(base), seconds=base.estimatedSeconds;
+  let choice=base, bestGain=0;
+  for(const o of pool){
+    if(risk(o) || o.estimatedSeconds>=seconds)continue;
+    // (time saved / base time) - 4 * (extra cost / base cost)
+    // multiplied through by both denominators for exact break-even ties.
+    const gain=(seconds-o.estimatedSeconds)*cost-4*(units(o)-cost)*seconds;
+    if(gain>bestGain || (gain===bestGain && o.estimatedSeconds<choice.estimatedSeconds)){
+      choice=o;
+      bestGain=gain;
+    }
+  }
+  // Keep the existing, separate allowance for avoiding a problematic host
+  // when speed alone does not justify an upgrade. Never add it to the gain.
+  let reason=choice===base?'cost':'speed';
+  if(choice===base && risk(base)){
+    choice=pool.find(o=>!risk(o) && o.estimatedSeconds<=seconds && units(o)*100<=cost*105) || base;
+    if(choice!==base)reason='risk';
+  }
+  choice.recommendation=reason;
   return choice;
 }
 
