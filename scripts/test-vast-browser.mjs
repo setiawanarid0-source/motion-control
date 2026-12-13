@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {execFileSync} from 'node:child_process';
 import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
@@ -148,8 +147,13 @@ try{
   const initial=page.url();
   const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');
   const budget=page.locator('#vastBudget'),minutes=page.locator('#vastMinutes'),hour=page.locator('#vastHour');
-  const clip=seconds=>({name:'driver.mp4',mimeType:'video/mp4',buffer:execFileSync('ffmpeg',
-    ['-v','error','-f','lavfi','-i','color=s=32x32:r=1:d='+seconds,'-c:v','libx264','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'])});
+  // Single black VP8 frames. Chrome reads the real container duration even on
+  // runners without FFmpeg. Rebuild with one frame at 1/7 or 1/21 fps.
+  const webm={
+    7:'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAGrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEUTbuMU6uEHFO7a1OsggGV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEC7WAAAAAAAFlSua8muAQAAAAAAAEDXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhQGhO4YA4JCwgRC6gRCagQJVsIRVuYEBElTDZ9Bzc81jwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDcuMDAwMDAwMDAwAB9DtnWn54EAo6KBAACAEAIAnQEqEAAQAAvHCIWFiJmEiD+CAAwNYAD+5rUAHFO7a5G7j7OBALeK94EB8YIBafCBAw==',
+    21:'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAGsEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEUTbuMU6uEHFO7a1OsggGW7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEDUggAAAAAAFlSua8muAQAAAAAAAEDXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhQTjspIA4JCwgRC6gRCagQJVsIRVuYEBElTDZ9Bzc81jwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MjEuMDAwMDAwMDAwAB9DtnWo54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiJmEiAICAAwNYAD+/6tQgBxTu2uRu4+zgQC3iveBAfGCAWnwgQM='
+  };
+  const clip=seconds=>({name:'driver.webm',mimeType:'video/webm',buffer:Buffer.from(webm[seconds],'base64')});
   await video.setInputFiles(clip(7));
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
   await vast.click();
@@ -234,7 +238,7 @@ try{
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   miss=false;await page.getByRole('button',{name:/Cari dengan batas.*0,50/}).click();
   await page.locator('#vastGenerate:enabled').waitFor();
-  assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
+  assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.webm'],['photo2.png','driver.webm']]);
   assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi biaya sewa/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Gratis/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,2296/);
