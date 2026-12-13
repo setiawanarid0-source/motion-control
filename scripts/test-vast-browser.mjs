@@ -171,6 +171,16 @@ try{
   assert.equal(await budget.inputValue(),'0,22');assert.equal(await minutes.inputValue(),'38');
   await page.locator('#vastAuto').click();
   assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'45');
+  // A 15 s visual track can have a longer container duration (AAC padding).
+  // The number on screen and the automatic limits must use the same precision.
+  const previewDuration=seconds=>video.evaluate((input,t)=>window.vantaVast.videoReady(input.files[0],t),seconds);
+  await previewDuration(15.04644);
+  assert.match(await page.locator('#vastDuration').innerText(),/Video 15 detik/);
+  assert.equal(await budget.inputValue(),'0.45');assert.equal(await minutes.inputValue(),'60');
+  await previewDuration(15.12);
+  assert.equal(await budget.inputValue(),'0.50');assert.equal(await minutes.inputValue(),'65');
+  await previewDuration(7.501);
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'45');
   await video.setInputFiles(clip(21));
   await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='75');
   assert.equal(await budget.inputValue(),'0.60');
@@ -214,8 +224,13 @@ try{
   await page.locator('#vastFeedback').getByText(/menit bulat/).waitFor();
   assert.equal(uploads.length,0);assert.equal(quotes.length,0);
   await minutes.fill('90');assert.ok(await minutes.evaluate(input=>input.checkValidity()));
+  // A browser preview can disagree with Vanta's measured duration. A corrected
+  // duration must not reset either of the manually entered caps.
+  await previewDuration(21.1);
+  assert.match(await page.locator('#vastDuration').innerText(),/21,1 detik/);
   await page.locator('#vastSearch').click();
   await firstRequest;
+  assert.match(await page.locator('#vastDuration').innerText(),/Video 21 detik/);
   assert.equal(quotes[0].maxHour,null);assert.equal(quotes[0].maxMinutes,90);assert.equal(quotes[0].maxBudget,.6);
   // Drag/drop updates the common source state even if input.files still holds the earlier photo.
   await page.locator('#imageDrop').evaluate(drop=>{
@@ -229,6 +244,8 @@ try{
   assert.equal(await minutes.inputValue(),'90','Replacing only a photo keeps the video settings');
   await budget.fill('0.20');miss='budget';await page.locator('#vastSearch').click();
   await page.locator('#vastOptions').getByText(/0,2096/).waitFor();
+  assert.match(await page.locator('#vastOptions').innerText(),/3 penawaran/);
+  assert.match(await page.locator('#vastOptions').innerText(),/0,0096/);
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(await hour.inputValue(),'');
   await budget.fill('0,60');await hour.fill('0.40');
@@ -580,6 +597,21 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,beforeComparison);
   assert.equal(rentals.length,1);
+  // Upgrade old receipts with an inaccurate preview duration and retain a
+  // manual budget. Restore the confirmed length before showing automatic time.
+  await page.evaluate(()=>{
+    sessionStorage.removeItem('vanta.vast.selectedQuote');
+    const key='vanta.vast.savedSource';
+    const {id,expires,photoName,videoName}=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.setItem(key,JSON.stringify({id,expires,photoName,videoName,
+      duration:22.85,budget:'0.18',minutes:'80',edited:['Budget']}));
+  });
+  await page.reload();
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='75');
+  assert.equal(await budget.inputValue(),'0.18');
+  assert.match(await page.locator('#vastDuration').innerText(),/Video 21 detik/);
+  assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
+  assert.equal(generationRequests,beforeComparison);
   // A staged input from the hourly-only version has no saved duration or budget.
   await page.evaluate(()=>{
     sessionStorage.removeItem('vanta.vast.selectedQuote');

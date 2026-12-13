@@ -70,10 +70,18 @@
   function fillDefaults(){
     const {photo,video}=sources();
     if(!(savedSource || (photo && video)) || !videoDuration)return;
-    // Use only the selected clip. GPU and price changes never rewrite user inputs.
-    if(!edited.has('Budget'))el('Budget').value=(Math.ceil((15+2*videoDuration)/5)*5/100).toFixed(2);
-    if(!edited.has('Minutes'))el('Minutes').value=String(Math.ceil((30+2*videoDuration)/5)*5);
+    // Match the 0.1 s duration shown to the user. A short AAC tail in the
+    // preview must not move a displayed 15 s video into the next price tier.
+    // The full video frame count still determines GPU estimates and output.
+    const seconds=Math.round(videoDuration*10)/10;
+    if(!edited.has('Budget'))el('Budget').value=(Math.ceil((15+2*seconds)/5)*5/100).toFixed(2);
+    if(!edited.has('Minutes'))el('Minutes').value=String(Math.ceil((30+2*seconds)/5)*5);
     rememberLimits();
+  }
+  function useMeasuredDuration(duration){
+    if(!Number.isFinite(duration) || duration<=0)return;
+    videoDuration=duration;
+    if(savedSource)rememberSource({...savedSource,duration,durationFromFrames:true});
   }
   let previewSize=null;
   function photoReady(file,width,height){
@@ -87,14 +95,14 @@
     fillDefaults();
     controls();
   }
-  // Receipts issued before duration-based defaults have no duration field.
+  // Older receipts may contain the preview's container duration, or none.
   async function restoreDuration(){
-    if(!savedSource || videoDuration)return;
+    if(!savedSource || (videoDuration && savedSource.durationFromFrames))return;
     const id=savedSource.id;
     try{
       const record=await api('sources/'+encodeURIComponent(id));
-      if(savedSource?.id!==id || !(record.duration>0))return;
-      videoDuration=record.duration;
+      if(savedSource?.id!==id || savedSource.durationFromFrames || !(record.duration>0))return;
+      useMeasuredDuration(record.duration);
       fillDefaults();
       controls();
     }catch(error){
@@ -383,7 +391,9 @@
         const example=result.availability.example;
         area.append(elem('p','Di luar batas Anda, perkiraan termurah adalah '+usd(example.total)+' untuk '+durationLabel(example.seconds)+'. Batas tetap sama.'));
       }
-      if(lowestTotal)area.append(elem('p','Estimasi terendah yang cukup cepat adalah '+usd(lowestTotal)+' total.'));
+      if(checked>0)area.append(elem('p',checked+' penawaran diperiksa. Belum ada biaya sewa untuk pencarian ini.'));
+      if(lowestTotal)area.append(elem('p','Estimasi terendah dalam batas waktu adalah '+usd(lowestTotal)+
+        (lowestTotal>result.maxBudget?', melebihi anggaran sebesar '+usd(lowestTotal-result.maxBudget):'')+'.'));
       if(shortestSeconds)area.append(elem('p','Waktu tercepat dalam anggaran sekitar '+durationLabel(shortestSeconds)+'.'));
       if(transfer?.checked && transfer.checked===transfer.paid+transfer.missing)
         area.append(elem('p','Tidak ada transfer gratis yang terkonfirmasi dari '+transfer.checked+' penawaran yang diperiksa.'));
@@ -578,8 +588,8 @@
         const receipt=await api('sources','POST',form);
         const current=sources();
         if(current.photo!==photo || current.video!==video)return;
-        if(!videoDuration && receipt.duration>0)videoDuration=receipt.duration;
         rememberSource(receipt);
+        useMeasuredDuration(receipt.duration);
         fillDefaults();
         controls();
       }
@@ -946,7 +956,7 @@
       if(!quote && !sources().photo && !sources().video){
         if(!savedSource && found.sourceId && found.mediaExpires>Date.now())
           rememberSource({id:found.sourceId,...(found.spec.photoGrid?{width:found.spec.width,height:found.spec.height}:{}),expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
-        if(!videoDuration && found.spec.duration>0)videoDuration=found.spec.duration;
+        if(!savedSource || savedSource.id===found.sourceId)useMeasuredDuration(found.spec.duration);
         fillDefaults();
         if(!motionJob(found)){
           showQuote(null,'Motion Control sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
