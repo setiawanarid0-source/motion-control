@@ -9,6 +9,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
+import {relayPlan,relayWindows,relayDelivery,relayCanvas} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
@@ -848,8 +849,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.revision,revision);
-  assert.equal(q.spec.h3ModelFrames,124);
-  assert.equal(q.offer.estimate.modelFrames,124);
+  assert.equal(q.spec.h3ModelFrames,22);
+  assert.equal(q.offer.estimate.modelFrames,22);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   // A quoted E v3 graph must not run under a new label or its shorter estimate.
   const staged=studio.jobs.source(receipt.id);
@@ -862,7 +863,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.match((await blocked.json()).error,/Cari GPU lagi/);
   let downloads=0;
   media.download=async(file,destination)=>{
-    assert.equal(file.key,staged.photo.key);downloads++;
+    assert.equal(file.key,staged.video.key);downloads++;
     fs.writeFileSync(destination,blobs.get(file.key));
   };
   const refreshed=await (await again(.50,stale.id)).json();
@@ -902,13 +903,17 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
-  assert.equal(manifest.spec.photoEncoderBytes,photoEncoderBytes);
-  assert.deepEqual(manifest.graph[86].inputs.image,['30',0]);
   assert.equal(manifest.revision,revision);
-  assert.deepEqual(manifest.graph[1005].inputs.prompt,['87',0]);
-  assert.equal(manifest.graph[8].inputs.shift_video,6);
-  assert.equal(manifest.graph[1005].inputs.length,124);
-  assert.ok(manifest.models.some(m=>m.path==='text_encoders/'+manifest.graph[85].inputs.clip_name));
+  assert.equal(manifest.spec.samBytes,1745546848);
+  assert.equal(manifest.spec.photoEncoderBytes,undefined);
+  assert.deepEqual(manifest.graph.reference_conditioning.inputs['ref_images.ref_image_0'],['reference',0]);
+  assert.deepEqual(manifest.graph.vast_finished.inputs.images,['finish',0]);
+  assert.equal(manifest.graph.shift.inputs.shift_video,12);
+  assert.equal(manifest.graph.plan.inputs.history_frames,'18');
+  assert.equal(manifest.graph[86],undefined);
+  assert.ok(manifest.models.some(m=>m.path==='checkpoints/'+manifest.graph.sam.inputs.ckpt_name));
+  assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph.adapter.inputs.lora_name));
+  assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),false);
   assert.equal(manifest.hostRamGiB,pair.ram);
   assert.ok(manifest.packages.wheels.length>0);
   for(const [url,sha] of manifest.packages.wheels){
@@ -1971,4 +1976,59 @@ test('the release timer fires at the approved deadline without a browser or moni
   const resumed=createVastJobs({...base,watch:true});
   for(let i=0;i<100 && !destroyed.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
   assert.deepEqual(destroyed,[42]);assert.equal(resumed.get(j.id).state,'failed');
+});
+
+test('H3 Relay uses the official 45-node Akatz V1.5 graph and 89 connections unchanged through finish',()=>{
+  const raw=fs.readFileSync(new URL('../vast/relay/H3-Character-Swap-Relay-V2.api.json',import.meta.url));
+  assert.equal(hash(raw),'d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476');
+  const fixture=JSON.parse(raw);
+  const {graph,spec}=relayPlan({sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true});
+  assert.deepEqual([spec.nativeWidth,spec.nativeHeight,spec.width,spec.height],[736,1344,1080,1972]);
+  assert.equal(spec.outputFrames,515);
+  assert.equal(spec.h3Padding,7);
+  const delivered=relayDelivery(graph,spec);
+  assert.equal(Object.keys(graph).length,45);
+  assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,89);
+  const {'490':encode,vast_finished:output,...base}=delivered;
+  assert.deepEqual(encode.inputs.segments,['vast_finished',0]);
+  assert.equal(encode.inputs.audio,true);
+  assert.deepEqual(output.inputs.images,['finish',0]);
+  fixture.reference.inputs.image='photo.png';
+  fixture.source.inputs.file='guide.mp4';
+  assert.deepEqual(base,fixture);
+  assert.equal(graph.subject.inputs.text,'person');
+  assert.equal(graph.select.inputs.selection,'largest');
+  const changed=structuredClone(graph);changed.shift.inputs.shift_video=6;
+  assert.throws(()=>relayDelivery(changed,spec),/Graf H3 Relay/);
+  assert.equal(offerInfo({...listing,gpu_ram:16384},spec),null);
+  assert.ok(offerInfo({...listing,gpu_ram:24564},spec));
+  const estimate=estimateOffer({...offer,gpuCount:2},spec);
+  assert.equal(estimate.estimate.overlap,0);
+  assert.equal(estimate.estimate.coldGB,52.8);
+  assert.deepEqual(relayCanvas(1088,704),[1088,704]);
+  assert.deepEqual(relayCanvas(1280,720),[1344,736]);
+});
+
+test('H3 Relay adaptive timeline retains every frame once for full clips and partial tails',()=>{
+  for(let frames=6;frames<=3592;frames++){
+    const windows=relayWindows(frames);
+    let done=0;
+    for(const w of windows){
+      assert.equal(w.start,done-(done?1:0));
+      assert.equal(w.history,done?18:0);
+      assert.equal(w.size%17,5);
+      assert.ok(w.size>=22&&w.size<=124);
+      assert.equal(w.kept,w.end-done);
+      assert.equal(w.size,w.kept+(done?1:0)+w.padding);
+      done+=w.kept;
+    }
+    assert.equal(done,frames);
+  }
+  assert.throws(()=>relayWindows(3593));
+  for(const [frames,lengths] of [[124,[124]],[125,[124,22]],[168,[124,56]],[206,[124,90]],[247,[124,124]],[360,[124,124,124]],[504,[124,124,124,124,22]]]){
+    assert.deepEqual(relayWindows(frames).map(w=>w.size),lengths);
+    const {spec,graph}=relayPlan({frames,sourceWidth:720,sourceHeight:1280,hasAudio:false});
+    assert.equal(estimateOffer(offer,spec).estimate.segments,lengths.length);
+    assert.equal(relayDelivery(graph,spec)[490].inputs.audio,false);
+  }
 });

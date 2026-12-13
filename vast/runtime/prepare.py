@@ -10,8 +10,10 @@ from pathlib import Path
 import worker
 
 # Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
-worker.prepare_tools({})
-for repo in list(worker.REPOS)[1:]:
+graph = json.loads(Path('H3-Character-Swap-Relay-V2.api.json').read_text())
+manifest = {'graph': graph}
+worker.prepare_tools(manifest)
+for repo in worker.node_repos(manifest):
     worker.clone(repo)
 node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
 node.mkdir(exist_ok=True)
@@ -35,25 +37,24 @@ try:
             time.sleep(1)
     else:
         raise TimeoutError('ComfyUI did not start')
-    missing = {'VHS_LoadVideo', 'VHS_VideoCombine', 'MiniMaxH3MotionContext', 'VantaRifeEncode',
-               'VantaReleaseH3Models', 'RIFEInterpolation', 'MiniMaxH3ReferenceToVideo',
-               'CLIPLoader', 'TextGenerate', 'StringConcatenate'} - catalog.keys()
+    missing = ({n['class_type'] for n in graph.values()} |
+               {'VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
     if missing:
-        raise RuntimeError(f'Missing nodes: {missing}')
-    # Check the photo-only branch against the pinned server without loading
-    # a model or queueing any prompt. The baseline uses the singular image port.
-    for name, port, kind in [('TextGenerate', 'image', 'IMAGE'),
-                             ('TextGenerate', 'clip', 'CLIP'),
-                             ('StringConcatenate', 'string_a', 'STRING'),
-                             ('StringConcatenate', 'string_b', 'STRING'),
-                             ('MiniMaxH3ReferenceToVideo', 'prompt', 'STRING')]:
-        inputs = catalog[name]['input']
-        field = inputs.get('required', {}).get(port) or inputs.get('optional', {}).get(port)
-        if not field or field[0] != kind:
-            raise RuntimeError(f'Incompatible E3 photo input: {name}.{port}')
-    for name in ['TextGenerate', 'StringConcatenate']:
-        if catalog[name]['output'][0] != 'STRING':
-            raise RuntimeError(f'Incompatible E3 photo output: {name}')
+        raise RuntimeError(f'Missing Relay nodes: {missing}')
+    for key, node in graph.items():
+        for name, value in node['inputs'].items():
+            if not isinstance(value, list):
+                continue
+            parent, slot = value
+            ports = catalog[graph[parent]['class_type']]['output']
+            assert 0 <= slot < len(ports), (parent, slot, key, name)
+    # No prompt submission, weights or owner inputs. Exercise the history
+    # layout guard on the exact ComfyUI checkout installed on the worker.
+    subprocess.run([sys.executable, '-c',
+        'import sys;sys.path.insert(0,"custom_nodes/h3-relay");'
+        'import comfy.options;comfy.options.enable_args_parsing();'
+        'from h3_relay.vendor.context_loop.sliding_context import require_sliding_history_support;'
+        'require_sliding_history_support()', '--cpu'],cwd=worker.COMFY,check=True)
 finally:
     proc.terminate()
     proc.wait(timeout=20)

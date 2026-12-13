@@ -17,6 +17,19 @@ from vast.compact_nodes import frame_blocks, encode_mp4, DualRife, VantaStoreSeg
 
 
 class StreamingTest(unittest.TestCase):
+    def test_relay_delivery_scales_after_rife_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                'VANTA_RELAY_EXPORT':'1080x1972', 'VANTA_FFMPEG_THREADS':'2'}):
+            output=Path(tmp)/'relay.mp4'
+            # Use synthetic RGB buffers, no image model or GPU execution.
+            encode_mp4(output, [bytes(736*1344*3)]*3,736,1344,3,3/60,None,12)
+            info=json.loads(subprocess.check_output(['ffprobe','-v','error','-show_streams','-of','json',str(output)]))
+            stream=info['streams'][0]
+            self.assertEqual((stream['width'],stream['height'],stream['nb_frames'],stream['avg_frame_rate']),
+                             (1080,1972,'3','60/1'))
+            with self.assertRaises(ValueError):
+                encode_mp4(output,[],1024,768,3,3/60,None,12)
+
     def test_writer_slices_decoded_frames_without_full_copy(self):
         class Frames(np.ndarray):
             def detach(self): return self

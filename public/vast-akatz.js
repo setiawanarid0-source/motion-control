@@ -4,9 +4,10 @@
   const usd = value => new Intl.NumberFormat('id-ID', {style:'currency',currency:'USD',minimumFractionDigits:3,maximumFractionDigits:4}).format(value);
   const number = value => new Intl.NumberFormat('id-ID', {maximumFractionDigits:1}).format(value);
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
-  // Old history entries belong to E v3 even after the workflow card changes.
+  // Keep the original labels on historical jobs and reject stale quotes.
+  const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
-  const workflow=job=>textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
+  const workflow=job=>relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
     boot:'Menunggu konfirmasi mesin',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
@@ -311,9 +312,11 @@
         extraMinutes>0 || o.estimate?.missedMinutes?'Tanpa persetujuan perpanjangan, GPU dilepas saat batas sewa tercapai.':''
       ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),
-        ...(o.estimate?[['Dasar waktu render',renderBasis(o.estimate)]]:[]),
+        ...(o.estimate?[['Dasar waktu render',relayJob(job)&&!o.estimate.samples&&!o.estimate.h3Samples?'Proyeksi awal. Waktu pelacakan SAM dan H3 Relay belum terukur pada mesin ini.':renderBasis(o.estimate)]]:[]),
         ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
-        ['Pembagian tugas',o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
+        ...(relayJob(job)&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS · disesuaikan ke 1080p saat ekspor'],
+          ['Subjek','SAM 3.1 · orang terbesar pada frame pertama']]:[]),
+        ['Pembagian tugas',relayJob(job)&&o.gpuCount===2?'GPU 1 menyelesaikan H3, lalu GPU 2 menjalankan RIFE. CPU menyandikan MP4.':o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
           'GPU menjalankan H3 lalu RIFE. CPU menyandikan MP4.'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ...(o.setupMinutes!=null?[['Perkiraan persiapan',number(o.setupMinutes)+' menit'],['Perkiraan render + RIFE',number(o.renderMinutes)+' menit']]:[]),
@@ -327,7 +330,7 @@
             'Asumsi mesin baru, 4 menit + sekitar '+o.estimate.coldGB+' GB pada 65% dari '+number(o.estimate.down)+' Mbps. Cache dapat mempercepat persiapan.']]:[]),
         ...(o.estimate?.h3!=null?[['Perkiraan H3',number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'],
           [o.estimate.sameDual?'Sisa RIFE dan MP4':'Perkiraan RIFE dan MP4',number(o.estimate.rife)+' menit'],
-          ...(o.gpuCount===2 && !o.estimate.sameDual?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),
+          ...(!relayJob(job) && o.gpuCount===2 && !o.estimate.sameDual?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),
         ['Batas sewa',job.maxMinutes+' menit termasuk persiapan']]);
       el('QuoteAge').textContent=job.state==='expired' || job.expires<=Date.now()?
         'Penawaran sebelumnya sudah tidak aktif. Referensi masih tersimpan.':
@@ -370,7 +373,7 @@
     const limit=rate(result.maxHour)+'/jam untuk '+result.maxMinutes+' menit';
     let summary='Belum ada GPU dengan transfer gratis hingga '+limit+'.';
     if(transfer?.checked===0){
-      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Turbo8 tekstur E hingga '+limit+'.';
+      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Akatz H3 Relay (GPU 24 GB ke atas) hingga '+limit+'.';
     }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
       const reasons=[];
       if(transfer.paid)reasons.push(transfer.paid+' mengenakan biaya transfer');
@@ -916,8 +919,8 @@
           rememberSource({id:found.sourceId,expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
         if(!videoDuration && found.spec.duration>0)videoDuration=found.spec.duration;
         fillDefaults();
-        if(!textureE(found)){
-          showQuote(null,'Turbo8 tekstur E sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
+        if(!relayJob(found)){
+          showQuote(null,'Akatz H3 Relay sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
           return;
         }
         if(!validMinutes(found.maxMinutes) || found.maxBudget==null){

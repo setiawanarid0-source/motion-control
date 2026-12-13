@@ -128,6 +128,30 @@ class RenderProcessTest(unittest.TestCase):
         (self.work / 'comfy.log').write_text("SECRET DefaultCPUAllocator: can't allocate memory")
         self.assertIn('alokasi RAM gagal', str(worker.process_error(1, old)))
 
+    def test_relay_loops_use_scoped_nodes_and_distinct_progress(self):
+        graph = {'sample': {'class_type':'SamplerCustomAdvanced'},'plan':{'class_type':'H3RelayWindowPlan'}}
+        manifest={'spec':{'width':1080,'height':1972},'memoryProfile':'disk','graph':graph}
+        self.assertIn('h3-relay',worker.memory_flags(manifest))
+        self.assertNotIn('ComfyUI/custom_nodes/H3-Motion-Context', worker.node_repos(manifest))
+        self.assertNotIn('ComfyUI/custom_nodes/h3-relay', worker.node_repos({}))
+        self.assertEqual(worker.render_env(manifest)['VANTA_RELAY_EXPORT'],'1080x1972')
+        proc, ws = Mock(), Mock()
+        proc.poll.return_value = None
+        def packet(k,node,**kw):
+            return worker.json.dumps({'type':k,'data':dict(prompt_id='abc',node=node,**kw)})
+        ws.recv.side_effect=[
+            packet('executing','start.0.sample',display_node='sample'),
+            packet('progress','start.0.sample',value=8,max=8),
+            packet('executing','start.1.sample',display_node='sample'),
+            packet('progress','start.1.sample',value=8,max=8),
+            StopIteration()
+        ]
+        with patch.dict(sys.modules,{'websocket':Mock(WebSocketTimeoutException=TimeoutError,WebSocketException=ConnectionError)}),patch.object(worker,'local',return_value={}),patch.object(worker,'event') as emit:
+            with self.assertRaises(StopIteration):
+                worker.await_output('abc',graph,'client',proc,ws,relay_segments=2)
+            data=[c.kwargs['progress'] for c in emit.call_args_list]
+            self.assertEqual([(p['segment'],p['segments']) for p in data],[(1,2),(1,2),(2,2),(2,2)])
+
     def test_exited_process_in_sampler_preserves_node_but_never_exposes_log(self):
         with patch.dict(os.environ, {'VANTA_JOB_TOKEN': 'SECRET', 'VANTA_JOB_URL': 'PRIVATE'}):
             env = worker.render_env({})

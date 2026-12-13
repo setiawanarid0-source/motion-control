@@ -1,13 +1,11 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { h3PhotoPlan, prepareH3Reference } from '../minimax-h3-motion.js';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { prepareTurbo8Input } from '../h3-akatz-turbo8-adaptive.js';
 import { TURBO8_ASSET, turbo8GraphForInputs, turbo8PhotoIdentityNodes } from '../h3-akatz-turbo8.js';
 import { AKATZ_ASSET } from '../h3-akatz-v3-motion.js';
 import { withIntegratedRife60, INTEGRATED_RIFE_ID } from '../integrated-rife.js';
+
+import { adapterPath, samModel } from './relay.js';
+export { revision, prepareMedia, restoreStagedMedia } from './relay.js';
 
 const run = promisify(execFile);
 const base = 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/692fad86c2884d799044955bfdcd9a5bdccd98a9/';
@@ -35,7 +33,9 @@ const photoEncoder = {
   bytes:7343591088
 };
 export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters, photoEncoder];
-export const revision = 'akatz-native-1080-turbo8-motion-calibration-v1+vast-rife60.2';
+// Only legacy jobs use the still-photo caption model. Relay uses SAM 3.1.
+export const relayModels = [...models.slice(0,4), adapters[0], {...adapters[1],path:adapterPath}, samModel];
+export const textureRevision = 'akatz-native-1080-turbo8-motion-calibration-v1+vast-rife60.2';
 export const photoEncoderBytes = photoEncoder.bytes;
 
 // 4970111b (10 Dec 2026, #135) defined texture E as the aligned texture C
@@ -151,42 +151,6 @@ export function compactGraph(staged, spec, smallGpu=false) {
   }
   visit('490');
   return keep;
-}
-
-function plan(source) {
-  const graph=nativeGraph(source);
-  // Quote the work the sampler will actually perform, including padding.
-  const h3ModelFrames=Object.values(graph).reduce((sum,n)=>
-    sum+(n.class_type==='MiniMaxH3ReferenceToVideo'?n.inputs.length:0),0);
-  const spec={revision,h3ModelFrames,frames:source.totalFrames,width:source.outputWidth,height:source.outputHeight,
-    photoEncoderBytes,duration:source.totalFrames/24,hasAudio:source.hasAudio,fps:60,
-    outputFrames:Math.floor(source.totalFrames*5/2)};
-  return {spec,graph};
-}
-
-export async function prepareMedia(video, image) {
-  const source = await prepareTurbo8Input(video, 'standard', image);
-  try {
-    return {...plan(source),photo:source.referenceFile.path,video:source.file.path,release:source.release};
-  } catch (err) { await source.release(); throw err; }
-}
-
-// Previously staged photos can be untagged JPEGs with EXIF orientation. Read
-// their true dimensions with the same preflight as a fresh upload. Reuse the
-// unchanged normalized video and receipts, never the old conditioning graph.
-export async function restoreStagedMedia(src,media) {
-  const dir=await mkdtemp(join(tmpdir(),'vanta-texture-e-'));
-  try {
-    const path=join(dir,'reference');
-    await media.download(src.photo,path);
-    const {color}=await prepareH3Reference({path,size:src.photo.size},join(dir,'checked.png'));
-    const source={...h3PhotoPlan(color.width,color.height),fps:24,totalFrames:src.spec.frames,hasAudio:src.spec.hasAudio};
-    if(source.outputWidth!==src.spec.width || source.outputHeight!==src.spec.height)
-      throw Error('Ukuran foto tersimpan berubah. Pilih kembali foto dan video.');
-    const {inputBytes,photoName,videoName}=src.spec;
-    const {spec,graph}=plan(source);
-    return {spec:{...spec,inputBytes,photoName,videoName},graph};
-  } finally { await rm(dir,{recursive:true,force:true}); }
 }
 
 export async function verifyOutput(file, spec) {

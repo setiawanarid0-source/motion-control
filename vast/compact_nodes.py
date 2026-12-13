@@ -52,6 +52,14 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
     if audio_file:
         cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
                 '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
+    # Resize only for delivery, after interpolation. Preserve the unscaled
+    # native pixels throughout tracking, conditioning, assembly and RIFE.
+    export = os.environ.get('VANTA_RELAY_EXPORT')
+    if export:
+        w, h = map(int, export.split('x'))
+        if min(w, h) != 1080 or w % 2 or h % 2 or abs(w * height - h * width) > max(width, height):
+            raise ValueError('Rasio ekspor berbeda dari kanvas H3 Relay.')
+        cmd += ['-vf', f'scale={w}:{h}:flags=lanczos,setsar=1']
     threads = os.environ.get('VANTA_FFMPEG_THREADS', '0')
     cmd += ['-c:v','libx264','-threads:v',threads,'-pix_fmt','yuv420p','-crf',str(crf),'-movflags','+faststart',str(tmp)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE)
