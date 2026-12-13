@@ -55,15 +55,14 @@
 #vastHistoryLink { display: block; margin-top: 6px; color: var(--studio-focus,#bbff52); font-weight: 600; }
 #vastChoices { margin: 12px 0; border: 0; padding: 0; min-width: 0; }
 #vastChoices legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 700; }
-#vastPriority { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 4px; }
-#vastPriority button {
-  min-height: 44px; padding: 6px 2px; border: 1px solid var(--studio-border); border-radius: 8px;
-  background: var(--studio-bg); color: var(--studio-text); font: inherit; font-size: 13px; cursor: pointer;
-}
-#vastPriority button[aria-pressed="true"] { background: var(--studio-focus,#bbff52); border-color: transparent; color: #17200f; font-weight: 700; }
-#vastPriority button:focus-visible { outline: 2px solid var(--studio-focus,#bbff52); outline-offset: 2px; }
-#vastPriorityNote { line-height: 1.5; overflow-wrap: anywhere; }
-#vastPriorityNote strong { display: block; margin-bottom: 2px; color: var(--studio-text); }
+#vastSelected { font-variant-numeric: tabular-nums; }
+#vastSelection { margin: 0 0 4px; font-weight: 700; color: var(--studio-focus,#bbff52); }
+#vastSelection[data-warning], #vastLeaseNote { color: #ffcf85; }
+#vastSpecs { margin: 10px 0; align-items: baseline; }
+#vastSpecs dd:nth-of-type(-n+2) { color: var(--studio-text); font-size: 14px; font-weight: 700; }
+#vastReturn { width: 100%; min-height: 44px; }
+#vastSelected details { border-top: 1px solid var(--studio-border); }
+#vastSelected #vastQuoteAge { margin-bottom: 0; font-size: 12px; }
 #vastList { display: grid; gap: 6px; }
 #vastList label {
   display: grid; grid-template-columns: 16px minmax(0,1fr); gap: 10px; align-items: center;
@@ -83,7 +82,7 @@
 #vastOptions { margin: 10px 0 16px; }
 #vastOptions article { padding: 10px 0; border-top: 1px solid var(--studio-border); }
 #vastOptions button { max-width: 100%; min-height: 44px; white-space: normal; }
-#vastSelected summary { cursor: pointer; padding: 8px 0; }
+#vastSelected summary { cursor: pointer; padding: 12px 0; font-size: 13px; line-height: 20px; }
 .vast-controls dl, .vast-task dl { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.45fr); gap: 6px 12px; font-size: 13px; }
 .vast-controls dt, .vast-task dt { color: var(--studio-muted); }
 .vast-controls dd, .vast-task dd { margin: 0; overflow-wrap: anywhere; }

@@ -21,8 +21,6 @@
   const quoteKey = 'vanta.vast.selectedQuote';
   const choiceKey='vanta.vast.selectedOffer';
   const gpuName=o=>o.gpuCount?o.gpuCount+'× '+o.name:o.name;
-  const machineKey=o=>o.machineId+':'+(o.gpuCount ?? 1);
-  let recent=[];
   const sourceKey='vanta.vast.savedSource';
   const minuteKey='vanta.vast.maxMinutes';
   function validMinutes(value) {
@@ -97,8 +95,8 @@
     el('Generate').dataset.action=refreshOffer?'refresh':'rent';
     el('Generate').setAttribute('aria-busy',String(checkingGpu));
     el('Generate').querySelector('span').textContent=checkingGpu?'Memeriksa GPU…':refreshOffer?'Cari pengganti':'Generate · sewa GPU';
-    el('Search').textContent=busy?'Sedang diproses…':noMatch?'Cari lagi dengan batas yang sama':quote?'Cari GPU lain':'Cari & pilih GPU';
-    el('Choices').disabled=busy || !!refreshOffer;
+    el('Search').textContent=busy?'Sedang diproses…':noMatch?'Cari lagi dengan batas yang sama':quote?'Perbarui penawaran':'Cari & pilih GPU';
+    el('Choices').disabled=el('Return').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote;
     el('Generate').disabled=!selected || !ready || busy || !quote;
     for(const id of ['Hour','Minutes'])el(id).disabled=busy;
@@ -126,14 +124,12 @@
     const m=Math.floor(s/60), rest=s%60;
     return [m?m+' menit':'',rest?rest+' detik':''].filter(Boolean).join(' ');
   }
-  // The server reserves all three picks in the same quote. Break ties
-  // on the other metric, even if a different offer is selected manually.
-  function priorityOffers(choices) {
-    const cost=choices.reduce((a,b)=>b.estimatedCost<a.estimatedCost ||
-      (b.estimatedCost===a.estimatedCost && seconds(b)<seconds(a))?b:a);
-    const speed=choices.reduce((a,b)=>seconds(b)<seconds(a) ||
-      (seconds(b)===seconds(a) && b.estimatedCost<a.estimatedCost)?b:a);
-    return {balanced:choices[0],cost,speed};
+  function performanceRows(p){
+    if(!p || !(p.successes+p.failures))return [];
+    const change=value=>value===0?'sesuai estimasi':number(Math.abs(value))+'% '+(value>0?'di atas':'di bawah')+' estimasi';
+    return [['Riwayat mesin',p.successes+' berhasil · '+p.failures+' gagal secara teknis'],
+      ...(p.timeSamples?[['Waktu aktual',change(p.timeDeltaPct)+' · median '+p.timeSamples+' tugas serupa']]:[]),
+      ...(p.billSamples?[['Tagihan aktual',change(p.costDeltaPct)+' · median '+p.billSamples+' tugas serupa']]:[])];
   }
   function renderBasis(e) {
     if(e.samples)return 'Median '+e.samples+' render selesai dengan GPU, jumlah kartu, jumlah frame dan ukuran setara.';
@@ -147,14 +143,18 @@
     info.hidden=true;
     info.textContent='';
     if(choices.length<2)return;
-    const {cost:cheapest,speed:fastest,balanced}=priorityOffers(choices);
-    const lowestRate=choices.reduce((a,b)=>b.hour<a.hour?b:a);
-    const other=[cheapest,balanced,fastest,lowestRate,choices.find(c=>c.gpuCount!==o.gpuCount),...choices]
-      .find(c=>c && c.id!==o.id);
+    const cheapest=choices.reduce((a,b)=>b.estimatedCost<a.estimatedCost?b:a);
+    const fastest=choices.reduce((a,b)=>seconds(b)<seconds(a)?b:a);
+    const other=[choices[0],cheapest,fastest,...choices].find(c=>c.id!==o.id);
     if(!other)return;
     const deltaCost=Math.round((o.estimatedCost-other.estimatedCost)*10000)/10000;
     const deltaSeconds=seconds(o)-seconds(other);
-    if(deltaCost>0 && deltaSeconds<0 && other.estimatedCost>0 && o.recommendation==='speed'){
+    if(o.id===choices[0].id && o.recommendation==='risk'){
+      info.textContent='Vanta mengutamakan mesin tanpa kegagalan teknis terbaru untuk konfigurasi ini.';
+      info.hidden=false;
+      return;
+    }
+    if(deltaCost>0 && deltaSeconds<0 && other.estimatedCost>0 && o.id===choices[0].id){
       const pct=value=>value<.05?'<0,1%':number(value)+'%';
       info.textContent='Dibanding '+gpuName(other)+', perkiraan waktu berkurang '+durationLabel(-deltaSeconds)+
         ' ('+pct(-deltaSeconds*100/seconds(other))+') dengan tambahan '+usd(deltaCost)+
@@ -172,41 +172,23 @@
   }
   function showChoices(job) {
     const choices=job?.choices || [];
-    el('Choices').hidden=choices.length<2;
-    const list=el('List');
+    const alternatives=el('Alternatives'),list=el('List');
+    alternatives.hidden=choices.length<2;
+    alternatives.open=false;
+    el('Return').onclick=null;
     list.replaceChildren();
     if(choices.length<2)return;
-    const picks=priorityOffers(choices);
-    const cheapest=picks.cost.estimatedCost, quickest=seconds(picks.speed);
-    const group=el('Priority');
-    group.hidden=new Set(Object.values(picks).map(o=>o.id)).size<2;
-    const buttons=group.querySelectorAll('button');
-    function indicate(o,priority=Object.keys(picks).find(key=>picks[key].id===o.id)){
-      for(const button of buttons)button.setAttribute('aria-pressed',String(button.dataset.priority===priority));
-      const note=el('PriorityNote');
-      if(group.hidden){
-        note.textContent='GPU dengan estimasi biaya terendah juga paling cepat.';
-        return;
-      }
-      const notes={
-        cost:'Estimasi biaya total terendah hingga MP4 diterima.',
-        balanced:o.recommendation==='risk'?'Vanta memilih mesin dengan risiko lebih rendah.':
-          'Dibanding opsi termurah, tiap tambahan biaya 1% perlu menghemat setidaknya 4% waktu.',
-        speed:'Estimasi waktu tersingkat hingga MP4 diterima.'
-      };
-      note.replaceChildren(elem('strong',gpuName(o)+' · ≈ '+durationLabel(seconds(o))+' · '+usd(o.estimatedCost)),
-        notes[priority] || 'Anda memilih GPU sendiri.');
-    }
-    function selectOffer(o,priority){
+    const cheapest=Math.min(...choices.map(o=>o.estimatedCost));
+    const quickest=Math.min(...choices.map(seconds));
+    function selectOffer(o){
       if(busy || quote?.id!==job.id || el('Choices').disabled)return;
       for(const radio of list.querySelectorAll('input'))radio.checked=radio.value===String(o.id);
-      indicate(o,priority);
       showQuote({...job,offer:o},null,true);
     }
-    indicate(job.offer);
-    for(const button of buttons)button.onclick=()=>{
-      const key=button.dataset.priority;
-      selectOffer(picks[key],key);
+    el('Return').onclick=()=>{
+      selectOffer(choices[0]);
+      alternatives.open=false;
+      alternatives.querySelector('summary').focus();
     };
     for(const o of choices){
       const row=elem('label'), radio=elem('input'), info=elem('span');
@@ -220,7 +202,7 @@
         const late=elem('small','Sekitar '+(o.minutes-job.maxMinutes)+' menit melebihi sewa awal');
         late.className='vast-late';info.append(late);
       }
-      const badges=[o.recommendation==='speed'?'Rekomendasi Vanta':o.recommendation==='risk'?'Risiko lebih rendah':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
+      const badges=[o===choices[0]?'Pilihan Vanta':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
       if(o.estimate?.hostFailures || o.estimate?.interrupted || o.estimate?.missedMinutes){
         const risk=elem('small',o.estimate.hostFailures?'Mesin ini pernah bermasalah pada '+o.estimate.hostFailures+' tugas':o.estimate.interrupted?'Render serupa pernah berhenti sebelum MP4 selesai':
           'Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit');
@@ -244,22 +226,25 @@
       sessionStorage.setItem(quoteKey,job.id);
       const o=job.offer;el('GpuName').textContent=gpuName(o);
       sessionStorage.setItem(choiceKey,String(o.id));
-      if(!choiceOnly){
-        if(job.repeated)recent=[];
-        const keys=(job.choices || [o]).filter(c=>c.machineId).map(machineKey);
-        recent=[...new Set([...recent,...keys])].slice(-300);
-      }
+      const manual=job.choices?.length>1 && job.choices[0].id!==o.id;
+      el('Return').hidden=!manual;
       showComparison(job);
       const extraMinutes=o.minutes-job.maxMinutes;
       const withinLease=extraMinutes>0 && job.choices?.find(c=>c.minutes<=job.maxMinutes);
       const tooShort=o.availableUntil && o.availableUntil<Date.now()+seconds(o)*1000;
-      pairs(el('Specs'),[['Tarif mesin + disk',rate(o.hour)+'/jam'],
-        ['Perkiraan selesai',durationLabel(seconds(o))+' termasuk persiapan dan pengiriman MP4'],
-        ...(o.estimate?[['Dasar waktu render',renderBasis(o.estimate)]]:[]),
+      const warning=extraMinutes>0 || !!tooShort || !!o.estimate?.hostFailures;
+      el('Selection').toggleAttribute('data-warning',warning);
+      el('Selection').textContent=manual?'Pilihan Anda':tooShort?'Waktu mesin tidak cukup':
+        extraMinutes>0?'Belum ada GPU yang diperkirakan selesai dalam batas sewa':
+        o.estimate?.hostFailures?'Periksa riwayat kegagalan mesin':'Rekomendasi Vanta';
+      pairs(el('Specs'),[['Perkiraan selesai',durationLabel(seconds(o))],
+        ['Estimasi biaya sewa',usd(o.estimatedCost)+' total'],
+        ['Tarif mesin + disk',rate(o.hour)+'/jam'],
         ['Transfer masuk dan keluar','Gratis'],
-        ['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh'],
-        ['Estimasi biaya sewa hingga selesai',usd(o.estimatedCost)]]);
+        ['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh']]);
       el('LeaseNote').textContent=[
+        !manual && extraMinutes<=0 && job.choices?.some(c=>c.estimatedCost<o.estimatedCost && c.minutes>job.maxMinutes)?
+          'Pilihan yang lebih murah diperkirakan melewati batas sewa.':'',
         o.estimate?.hostFailures?'Mesin ini pernah gagal secara teknis. Belum ada render sukses berikutnya pada konfigurasi ini.':'',
         o.estimate?.interrupted?'Pada GPU sejenis, ComfyUI pernah berhenti sebelum menghasilkan MP4 untuk tugas serupa.':'',
         o.estimate?.missedMinutes?'Pada GPU sejenis, tugas serupa pernah kehabisan waktu setelah '+o.estimate.missedMinutes+' menit.':'',
@@ -271,7 +256,9 @@
           'Sisa waktu mesin ini terbatas. Perpanjangan 10 menit mungkin tidak tersedia.':'',
         extraMinutes>0 || o.estimate?.missedMinutes?'Tanpa persetujuan perpanjangan, GPU dilepas saat batas sewa tercapai.':''
       ].filter(Boolean).join(' ');
-      pairs(el('Hardware'),[...offerRows(o).slice(1),['Foto',job.spec.photoName],['Video',job.spec.videoName],
+      pairs(el('Hardware'),[...offerRows(o).slice(1),
+        ...(o.estimate?[['Dasar waktu render',renderBasis(o.estimate)]]:[]),
+        ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ['Pembagian tugas',o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
           'GPU menjalankan H3 lalu RIFE. CPU menyandikan MP4.'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
@@ -338,9 +325,8 @@
     area.hidden=false;
     controls();
   }
-  function clearQuote(resetRecent=true) {
+  function clearQuote() {
     generateStatus();
-    if(resetRecent)recent=[];
     noMatch=false;el('Options').hidden=true;el('Options').replaceChildren();
     inputVersion++;
     showQuote(null);
@@ -472,7 +458,7 @@
       return message('Feedback','Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.',true);
     }
     const previous=quote;
-    clearQuote(false);const version=inputVersion;busy=true;controls();
+    clearQuote();const version=inputVersion;busy=true;controls();
     try{
       if(!savedSource){
         message('Feedback','Mengunggah dan menyiapkan referensi…');
@@ -484,13 +470,10 @@
       }
       if(version!==inputVersion || !selected)return;
       message('Feedback','Mencari GPU dengan referensi tersimpan…');
-      const job=await api('quotes','POST',{includeAlternatives:true,recent,sourceId:savedSource.id,maxHour,maxMinutes:Number(minutes)});
+      const job=await api('quotes','POST',{includeAlternatives:true,sourceId:savedSource.id,maxHour,maxMinutes:Number(minutes)});
       if(version!==inputVersion || !selected)return;
       if(job.state==='no_match'){showNoMatch(job);return;}
-      const note=job.repeated?'Belum ada mesin lain. Daftar ini sudah diperbarui.':'Sewa baru dimulai setelah Anda menekan Generate.';
-      const manual=previous?.choices?.length && previous.offer.id!==previous.choices[0].id;
-      const same=job.repeated && manual && job.choices?.find(o=>machineKey(o)===machineKey(previous.offer));
-      showQuote(same?{...job,offer:same}:job,note);
+      showQuote(job,'Sewa baru dimulai setelah Anda menekan Generate.');
     }catch(error){
       if(version===inputVersion){
         if(error.status===410)rememberSource(null);
@@ -501,7 +484,7 @@
     finally{busy=false;controls();}
   };
   function receivedJob(job) {
-    if(quote?.id===job.id){showQuote(null);if(job.started){resetLease();recent=[];}}
+    if(quote?.id===job.id){showQuote(null);if(job.started)resetLease();}
     acceptJob(job);
     if(job.error)generateStatus(job.error,'error',true);
     else if(job.instance)generateStatus('Sewa dikonfirmasi. '+gpuName(job.offer)+' · #'+job.instance+'. Pantau progres di Motion History.','normal',true,job.id);
@@ -746,7 +729,8 @@
     const timing=segmentTime(job);
     const last=job.lastRenderProgress;
     return [['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
-      ['Estimasi awal',job.offer.minutes+' menit · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
+      ['Estimasi awal',durationLabel(seconds(job.offer))+' · '+usd(job.offer.estimatedCost)+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')],
+      ...(job.output && job.deliveredMs>0?[['Waktu sampai MP4 diterima',durationLabel(Math.ceil(job.deliveredMs/1000))]]:[]),
       ...usageRows(job),
       ...(timing?[['Berdasarkan langkah yang selesai',timing]]:[]),
       ...(last?[['Progres terakhir','Segmen '+last.segment+'/'+last.segments+

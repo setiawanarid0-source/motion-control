@@ -1,5 +1,6 @@
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
+import { createPerformanceHistory, deliveryElapsed } from './performance.js';
 import { liveForecast } from './estimate.js';
 import { estimateOffer, findGpuOptions, fitsLimits, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
 import path from 'node:path';
@@ -66,6 +67,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       jobs.set(j.id,j);
     }
   }
+  const performance=createPerformanceHistory(dir,jobs.values());
   function save(j, patch={}) {
     if (patch.state && patch.state!==j.state) {
       const now=clock();
@@ -92,6 +94,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
+    if(j.releasedAt && (patch.state || patch.releasedAt || patch.chargesAt))performance.record(j);
     if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.resources || patch.lastProbe)) onChange();
     return j;
   }
@@ -206,6 +209,12 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     const started=clock(), deadline=started+j.maxMinutes*60000;
     if(offer.availableUntil!=null && offer.availableUntil<deadline)
       return await replaceOffer(j,'Sisa waktu mesin sudah kurang dari batas sewa yang dipilih.');
+    if(offer.availableUntil!=null && offer.availableUntil<started+offer.estimatedSeconds*1000)
+      return await replaceOffer(j,'Sisa waktu mesin lebih pendek dari estimasi sampai MP4 diterima.',offer.id);
+    // Do not silently turn a within-lease quote into a likely extension
+    // when a refreshed listing or new performance sample changes its ETA.
+    if(selected.estimatedSeconds<=j.maxMinutes*60 && offer.estimatedSeconds>j.maxMinutes*60)
+      return await replaceOffer(j,'Estimasi terbaru melewati batas sewa awal.');
     // A lost response must reconcile this intent. It must never start a second lease.
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
       budgetDeadline:false,monitorWorker:true,pendingFirstStart:true});
@@ -431,7 +440,7 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       rentalWindowMs:j.started?j.deadline-j.started:j.maxMinutes*60000,phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
-      chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,
+      chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,deliveredMs:deliveryElapsed(j),
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
   }
   async function reconcile(j) {
@@ -556,5 +565,6 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     }));
   }
   return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,refreshCharges,
+    performanceHistory:performance.list,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

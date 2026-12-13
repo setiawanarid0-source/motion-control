@@ -1,3 +1,4 @@
+import {failureType} from './performance.js';
 import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-motion.js';
 
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
@@ -37,7 +38,7 @@ function planRender(offer, target, rows) {
   const sameCount=comparable.filter(j=>(j.offer.gpuCount??1)===(offer.gpuCount??1));
   const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && j.spec.frames===target.frames);
   const onMachine=rows=>{
-    const local=rows.filter(j=>offer.machineId && j.offer.machineId===offer.machineId);
+    const local=rows.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId));
     return local.length?local:rows;
   };
   const exact=onMachine(sameSize);
@@ -81,9 +82,16 @@ export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
   const target=work(spec);
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
-  const host=prior.filter(j=>offer.machineId && j.offer.machineId===offer.machineId && j.offer.name===offer.name);
+  const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
   const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup))
-    .map(j=>(j.phaseMs.boot+j.phaseMs.setup)/minute);
+    .map(j=>{
+      const p=j.phaseMs;
+      // Include measured time from the rent request to boot. Do not add
+      // render, delivery, release or delayed billing time a second time.
+      const prep=p.boot+p.setup;
+      const complete=positive(j.elapsed) && positive(p.render) && positive(p.rife) && positive(p.transfer);
+      return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute;
+    });
   const setupMinutes=setups.length?median(setups):4+coldGB*8000/Math.max(10,down*.65)/60;
   // Free traffic still takes rented time. Include the upload and MP4 check;
   // never include delays settling a bill or archiving after GPU release.
@@ -102,18 +110,31 @@ export function estimateOffer(offer, spec, history=[]) {
     segmentsFor(j.spec.frames)===target.segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
   // Interrupted renders contribute warnings only, never a time to completion.
   const failed=history.filter(j=>j.state==='failed' && !j.verified && j.phaseMs?.render>0 && comparable(j));
-  const missedMinutes=failed.filter(j=>(j.leaseExpired || j.error==='Batas waktu sewa tercapai.') &&
+  const missedMinutes=failed.filter(j=>failureType(j)==='timeout' &&
     j.started && j.deadline>j.started).reduce((m,j)=>Math.max(m,Math.round((j.deadline-j.started)/minute)),0);
-  const interrupted=failed.some(j=>/^Proses ComfyUI berhenti\b/.test(j.error||''));
+  const interrupted=failed.some(j=>failureType(j)==='interrupted');
   // A failure on a different machine, manual cancellation, insufficient
   // balance or a lease timeout does not establish a hardware problem here.
-  const sameHost=j=>offer.machineId && j.offer?.machineId===offer.machineId &&
+  const sameHost=j=>offer.machineId && String(j.offer?.machineId)===String(offer.machineId) &&
     (j.offer.gpuCount??1)===(offer.gpuCount??1) && j.offer.name===offer.name;
-  const lastGood=host.filter(sameHost).reduce((at,j)=>Math.max(at,j.started||0),0);
-  const hostFailures=history.filter(j=>j.state==='failed' && !j.verified && !j.leaseExpired &&
-    j.started>lastGood && j.offer?.memoryProfile===MEMORY_PROFILE && sameHost(j) &&
-    /^(Proses ComfyUI berhenti|Gagal saat (instalasi|unduhan model)|GPU kedua tidak tersedia|CUDA out of memory)/i.test(j.error||'')).length;
-  const estimate={...render,hostFailures,setupSamples:setups.length,deliverySamples:deliveries.length,
+  const successes=host.filter(j=>sameHost(j) && positive(j.spec?.frames) && positive(j.spec?.width) &&
+    positive(j.spec?.height) && positive(j.phaseMs?.render) && positive(j.phaseMs.rife));
+  const lastGood=successes.reduce((at,j)=>Math.max(at,j.started||0),0);
+  const incidents=history.filter(j=>j.offer?.memoryProfile===MEMORY_PROFILE && sameHost(j) &&
+    ['technical','interrupted'].includes(failureType(j)));
+  const hostFailures=incidents.filter(j=>j.started>lastGood).length;
+  // Only compare like-for-like outcomes with their own original prediction.
+  // Historical charges may arrive late. Never substitute a missing bill
+  // with zero or multiply a new offer's rate by an old job's price.
+  const similar=successes.filter(comparable);
+  const times=similar.filter(j=>positive(j.elapsed) && positive(j.offer.estimatedSeconds))
+    .map(j=>j.elapsed/(1000*j.offer.estimatedSeconds));
+  const bills=similar.filter(j=>Number.isFinite(j.charges) && j.charges>=0 && positive(j.offer.estimatedCost))
+    .map(j=>j.charges/j.offer.estimatedCost);
+  const deviation=values=>values.length?Math.round((median(values)-1)*1000)/10:null;
+  const performance={successes:successes.length,failures:incidents.length,
+    timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
+  const estimate={...render,hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
     coldGB,down,missedMinutes,interrupted};
   // Round only once to a second. Never turn a few seconds of delivery into
