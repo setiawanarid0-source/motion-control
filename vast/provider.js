@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
 import {bootstrap} from './startup.js';
 import {estimateOffer, MEMORY_PROFILE} from './estimate.js';
@@ -18,7 +19,9 @@ export function hourlyLimit(maxHour,maxBudget) {
 export function rentalWindowMs(offer,maxMinutes,maxBudget) {
   const requested=maxMinutes*60000;
   if(maxBudget==null)return requested;
-  return Math.min(requested, Math.floor(maxBudget*3600000/offer.hour));
+  // Request release early enough for the provider to close the lease.
+  const closeMs=(offer.estimate?.safety?.releaseSeconds??0)*1000;
+  return Math.max(0,Math.min(requested,Math.floor(maxBudget*3600000/offer.hour)-closeMs));
 }
 // For a total budget, delivery must precede the cutoff. Preserve the
 // inclusive time comparison on older hourly-only photo quotes.
@@ -28,9 +31,11 @@ function beforeCutoff(offer,maxMinutes,maxBudget) {
 }
 export function fitsBudget(offer,maxMinutes,maxBudget) {
   if(maxBudget==null)return !offer.estimate?.photoGrid || beforeCutoff(offer,maxMinutes,maxBudget);
+  const guard=offer.estimate?.safety;
+  const seconds=guard?.guardedSeconds??offer.estimatedSeconds;
   return maxBudget>0 && Number.isFinite(maxBudget) && offer.estimatedCost<=maxBudget &&
-    beforeCutoff(offer,maxMinutes,maxBudget) &&
-    offer.estimatedSeconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
+    beforeCutoff(offer,maxMinutes,maxBudget) && (!guard || guard.guardedCost<=maxBudget) &&
+    seconds<maxMinutes*60 && seconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
 }
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
 
@@ -93,6 +98,37 @@ function recommend(pool,maxMinutes) {
   return choice;
 }
 
+// Compare only admissible offers. Minimize the larger relative penalty vs
+// the lowest cost and shortest ETA. Break ties by total cost then speed.
+function balancedOffer(pool){
+  const healthy=pool.filter(o=>!o.estimate.hostFailures);
+  const candidates=healthy.length?healthy:pool;
+  const cost=Math.min(...candidates.map(o=>o.estimate.safety.guardedCost));
+  const time=Math.min(...candidates.map(o=>o.estimate.safety.guardedSeconds));
+  const penalty=({estimate:{safety:s}})=>Math.max(s.guardedCost/cost,s.guardedSeconds/time);
+  const choice=candidates.reduce((a,b)=>penalty(b)<penalty(a)?b:a);
+  choice.recommendation=choice===pool[0]?'cost':pool[0].estimate.hostFailures?'risk':'balanced';
+  choice.fitsLease=true;
+  return choice;
+}
+
+// Compare successive free searches without exposing host identifiers or
+// treating a new ask ID, ordering, or a duplicate API page as new inventory.
+function marketSnapshot(rows) {
+  const digest=values=>createHash('sha256').update(JSON.stringify([...new Set(values)].sort())).digest('hex').slice(0,20);
+  const host=o=>[o.machineId,o.gpuCount??1,o.name,o.vram].join(':');
+  return {hosts:digest(rows.map(host)),prices:digest(rows.map(o=>[host(o),o.hour].join(':'))),
+    speeds:digest(rows.map(o=>[host(o),o.memoryBandwidth,o.down,o.up,o.diskBW].join(':')))};
+}
+function compareOutsideLimits(priced){
+  const fastest=priced.reduce((a,b)=>b.estimatedSeconds<a.estimatedSeconds?b:a);
+  const balanced=balancedOffer(priced);
+  return [...new Set([priced[0],balanced,fastest])].map(o=>({
+    labels:[o===priced[0]?'Paling hemat':'',o===balanced?'Seimbang':'',o===fastest?'Tercepat':''].filter(Boolean),
+    name:o.name,gpuCount:o.gpuCount,seconds:o.estimatedSeconds,total:o.estimatedCost
+  }));
+}
+
 // Keep each host / card-count combination once, even if Vast changes its listing ID.
 function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   const keys=new Set(), seen=new Set(recent);
@@ -105,13 +141,20 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
     return true;
   });
   if(!unique.length){
+    const comparisons=spec.motionBytes && maxBudget!=null && priced.length>1?compareOutsideLimits(priced):undefined;
+    const close=priced.find(o=>o.estimate.safety && o.estimatedCost<=maxBudget && beforeCutoff(o,maxMinutes,maxBudget));
+    if(close){
+      const g=close.estimate.safety;
+      return {alternatives:[],availability:{checked:priced.length,comparisons,near:{total:close.estimatedCost,
+        seconds:close.estimatedSeconds,guardedSeconds:g.guardedSeconds,guardedCost:g.guardedCost}}};
+    }
     const timely=priced.find(o=>beforeCutoff(o,maxMinutes,maxBudget));
     const fastest=priced.filter(o=>maxBudget==null||o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
     // If even the least expensive completion exceeds both limits, report
     // one concrete pair of estimates. Never raise the limits or rent it.
     const example=spec.photoGrid && priced.length && !timely && !fastest
       ? {total:priced[0].estimatedCost,seconds:priced[0].estimatedSeconds}:null;
-    return {alternatives:[],availability:{checked:priced.length,...(example?{example}:{}),lowestTotal:timely?.estimatedCost,
+    return {alternatives:[],availability:{checked:priced.length,comparisons,...(example?{example}:{}),lowestTotal:timely?.estimatedCost,
       lowestSeconds:timely?.estimatedSeconds,shortestSeconds:fastest?.estimatedSeconds,shortestTotal:fastest?.estimatedCost}};
   }
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
@@ -124,7 +167,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   // Surface the cheapest way to finish in the initial lease, without
   // rejecting a longer ETA or changing the user's chosen duration.
   const withinLease=pool.find(o=>o.estimatedSeconds<=maxMinutes*60);
-  const recommended=recommend(pool,maxMinutes);
+  const recommended=spec.motionBytes && maxBudget!=null?balancedOffer(pool):recommend(pool,maxMinutes);
   const picks=new Set([recommended,pool[0],fastest,lowestRate]);
   if(withinLease)picks.add(withinLease);
   if(other && picks.size<5)picks.add(other);
@@ -140,12 +183,16 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
   maxHour=hourlyLimit(maxHour,maxBudget);
   const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
-  const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes),cap);
+  const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes,maxBudget),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
-  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes,maxBudget);
+  if(selected.length){
+    const result=shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes,maxBudget);
+    if(result.availability && maxBudget!=null)result.availability.market=marketSnapshot(selected);
+    return result;
+  }
   if(maxBudget!=null){
     const transfer=await provider.transferSummary?.(spec,maxHour,excludedId,maxMinutes).catch(()=>null);
-    return {availability:{checked:0,transfer},alternatives:[]};
+    return {availability:{checked:0,transfer,market:marketSnapshot([])},alternatives:[]};
   }
 
   const [wider,comparison]=await Promise.allSettled([
@@ -202,6 +249,9 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   // totalHour already covers every card and the requested disk for this offer.
   const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = Number(o.search?.totalHour ?? o.dph_total);
+  if(spec.motionBytes && (o.rented===true || o.rentable===false || o.verified===false ||
+      (o.reliability2!=null && !(Number(o.reliability2)>=.97)) || !(Number(o.inet_down)>0) ||
+      !(Number(o.cpu_cores_effective ?? o.cpu_cores)>0) || !String(o.gpu_name??'').trim()))return null;
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
       Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
@@ -276,7 +326,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return {checked,paid,missing};
   }
-  async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES) {
+  async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES, maxBudget) {
     maxHour ??= DEFAULT_MAX_HOUR;
     const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
@@ -291,18 +341,26 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     // Network-heavy cold starts can favor hosts absent from the price and compute pages.
     if(!target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
+    // At higher rates the budget can shorten the effective lease. Look for
+    // those listings too, requiring explicit proof of remaining availability.
+    const shorter=spec.motionBytes && maxBudget>0 && maxHour*minutes/60>maxBudget;
+    if(shorter && (!target || target.hour*minutes/60>maxBudget)){
+      queries.push({...body,duration:{gte:1,lt:minutes*60},order:[['gpu_mem_bw','desc'],['inet_down','desc']]});
+    }
     const batches = await Promise.allSettled(queries.map(listings));
     const offers = new Map(), now=Date.now();
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
-    for (const batch of batches) {
+    for (const [index,batch] of batches.entries()) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
-        const offer = offerInfo(row,spec,minutes,now);
+        const short=queries[index].duration.lt!=null;
+        const offer = offerInfo(row,spec,short?0:minutes,now);
+        if(short && (!offer?.availableUntil || offer.availableUntil<now+rentalWindowMs(offer,minutes,maxBudget)))continue;
         if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
       }
     }
-    const failed=batches.find(batch=>batch.status==='rejected');
+    const failed=batches.find((batch,i)=>batch.status==='rejected' && queries[i].duration.lt==null);
     if(!offers.size && failed)throw failed.reason;
     return [...offers.values()].sort(compareOffers);
   }

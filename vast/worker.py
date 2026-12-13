@@ -341,7 +341,15 @@ def clone(name):
         if rev.stdout.strip() == ref:
             return
     run(['git', 'init', '-q', path])
-    run(['git', '-C', path, 'fetch', '--quiet', '--depth=1', 'https://github.com/' + repo + '.git', ref])
+    for attempt in range(3):
+        try:
+            run(['git', '-C', path, 'fetch', '--quiet', '--depth=1', 'https://github.com/' + repo + '.git', ref],
+                timeout=90)
+            break
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            if attempt == 2:
+                raise
+            time.sleep(2 ** attempt)
     run(['git', '-C', path, 'checkout', '--quiet', '--detach', ref])
 
 
@@ -692,7 +700,7 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         last_progress = time.monotonic()
         except websocket.WebSocketTimeoutException:
             pass
-        except (OSError, websocket.WebSocketException):
+        except (OSError, websocket.WebSocketException, json.JSONDecodeError):
             if ws:
                 ws.close()
             ws = None
@@ -702,7 +710,7 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
         next_history = time.monotonic() + 3
         try:
             history = local('/history/' + prompt_id).get(prompt_id)
-        except requests.RequestException:
+        except (requests.RequestException, json.JSONDecodeError):
             continue
         if not history:
             continue
@@ -885,6 +893,23 @@ def main():
         stop.set()
 
 
+def fetch_manifest():
+    # Only retry a read on the current lease. Never replay a prompt or a
+    # rental. A revoked token or an invalid workflow must stop immediately.
+    for attempt in range(3):
+        try:
+            resp = requests.get(REMOTE + '/manifest', headers=HEADERS, timeout=(5, 12), allow_redirects=False)
+            if resp.status_code == 200:
+                return resp.json()
+            if resp.status_code not in (408, 429, 500, 502, 503, 504):
+                raise RuntimeError(f'Vanta menolak konfigurasi render (HTTP {resp.status_code}).')
+        except (requests.RequestException, ValueError):
+            pass
+        if attempt < 2:
+            time.sleep(2 ** attempt)
+    raise RuntimeError('Konfigurasi render belum dapat dibaca dari Vanta.')
+
+
 def run_job():
     global _resources
     WORK.mkdir(parents=True, exist_ok=True)
@@ -893,9 +918,7 @@ def run_job():
     if not final.is_file():
         if marker.exists():
             raise RuntimeError('Worker sempat terputus saat render. GPU akan dilepas.')
-        resp = requests.get(REMOTE + '/manifest', headers=HEADERS, timeout=60)
-        resp.raise_for_status()
-        manifest = resp.json()
+        manifest = fetch_manifest()
         _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
         setup(manifest)
         requests_stats = stats()

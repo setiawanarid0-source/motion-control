@@ -29,6 +29,12 @@ function space(folder,size) {
   const {bavail,bsize}=fs.statfsSync(folder);
   return bavail*bsize>size+32*1024**2;
 }
+// Use the same 12 Mb/s at 1080p planning basis as the transfer estimate.
+// The receiver still checks the real MP4 size on each write.
+export function canReceiveOutput(dir,spec) {
+  const size=Math.ceil(spec.outputFrames/60*1500000*spec.width*spec.height/(1080*1920));
+  return size>0 && size<=limit && (space(dir,size) || space(os.tmpdir(),size));
+}
 function interval(req) {
   const sha=req.get('x-content-sha256'), length=Number(req.get('content-length'));
   if(!digestPattern.test(sha))throw bad('Checksum MP4 wajib diisi.');

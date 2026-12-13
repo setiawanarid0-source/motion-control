@@ -639,6 +639,62 @@ try{
   assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.30,25]);
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,beforeComparison);
+  // Simulate time passing on quote searches only. Each scan must use the
+  // same references and full limits, including when a price changes.
+  await page.clock.install();
+  const scans=[];
+  let mode='unchanged',round=0;
+  const market={hosts:'same',prices:'same',speeds:'same'};
+  const watchQuotes=async route=>{
+    const terms=route.request().postDataJSON();
+    scans.push(terms);round++;
+    const change=mode==='price' && round>1;
+    if(change && round===3){
+      const guard={samples:0,reserveSeconds:60,releaseSeconds:5,guardedSeconds:1260,guardedCost:.2636};
+      const offer={...quotes.at(-1).offer,id:10001,estimatedSeconds:1200,minutes:20,hour:.75,estimatedCost:.25,
+        estimate:{...quotes.at(-1).offer.estimate,safety:guard}};
+      return route.fulfill({json:{...quotes.at(-1),...terms,offer,choices:[offer],state:'quoted',expires:Date.now()+300000}});
+    }
+    return route.fulfill({json:{...terms,state:'no_match',alternatives:[],availability:{checked:1,
+      market:{...market,prices:change?'new':'same'},near:{total:.298,seconds:1430,guardedSeconds:1502,guardedCost:.314},
+      comparisons:[{labels:['Paling hemat','Tercepat'],name:'GPU A',gpuCount:1,total:.298,seconds:1430}]}}});
+  };
+  await page.route('**/api/vast/quotes',watchQuotes);
+  const watchStatus=page.locator('#vastRounds');
+  const scanAgain=async()=>{
+    await page.locator('#vastSearch').click();
+    await watchStatus.getByText(/Pencarian 2\/3/).waitFor();
+  };
+  await scanAgain();
+  await page.locator('#vastOptions summary').click();
+  assert.match(await page.locator('#vastOptions').innerText(),/GPU A.*0,298/);
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  await page.clock.fastForward(30500);
+  await watchStatus.getByText(/masih sama/).waitFor();
+  await page.clock.fastForward(31000);
+  assert.equal(scans.length,2);
+  await scanAgain();
+  await page.locator('#vastStopSearch').click();
+  await page.clock.fastForward(31000);
+  assert.equal(scans.length,3);
+  await scanAgain();
+  await minutes.fill('24');
+  await page.clock.fastForward(31000);
+  assert.equal(scans.length,4);
+  await page.locator('#vastAuto').click();
+  mode='price';round=0;
+  await scanAgain();
+  await page.clock.fastForward(31000);
+  await watchStatus.getByText(/Tarif berubah.*Pencarian 3\/3/).waitFor();
+  await page.clock.fastForward(31000);
+  await page.locator('#vastGenerate:enabled').waitFor();
+  assert.match(await page.locator('#vastSpecs').innerText(),/Dengan cadangan.*21 menit.*0,2636/s);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/melepas GPU/);
+  assert.equal(scans.length,7);
+  for(const item of scans)assert.deepEqual(item,submitted);
+  assert.equal(generationRequests,beforeComparison);
+  assert.equal(uploads.length,2);
+  await page.unroute('**/api/vast/quotes',watchQuotes);
   await hour.fill('0.85');
   // Upgrade old receipts with an inaccurate preview duration and retain a
   // manual budget. Restore the confirmed length before showing automatic time.
