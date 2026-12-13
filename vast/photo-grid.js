@@ -8,16 +8,21 @@ export function photoLayout(width,height){
 }
 
 // Planning estimates, not hardware guarantees. H3 uses one card even on
-// two-card listings. Its reference video stays around 1 MP internally.
+// two-card listings. Photo motion replaces the old reference with pose maps.
 // Scale the 17 GiB reference workspace by target and reference token areas
 // at the largest active window, not by the number of windows in the clip.
 export function photoRequirements(spec){
   const {nativeWidth:w,nativeHeight:h,frames,peakFrames}=spec;
   const pixels=w*h,mp=pixels/1e6,step=Math.min(1,peakFrames/124);
-  const activationGiB=Math.max(17,Math.ceil(17*(mp+1)*step/2));
+  const motion=!!spec.motionBytes;
+  // No full RGB video tokens remain in photo motion. Reallocate up to
+  // 2 GiB of the old video allowance to the ControlNet stream/prefetch.
+  // Never go below the original 17 GiB activation floor or 24 GiB card.
+  const oldWindowGiB=17*(mp+1)*step/2;
+  const activationGiB=Math.max(17,Math.ceil(oldWindowGiB-(motion?2*step:0)));
   // Leave room for resident layers, CUDA and RIFE. A short high-resolution
   // window still needs spatial decode buffers even at low frame counts.
-  const vramGiB=Math.max(24,activationGiB+5,Math.ceil(12+mp*4));
+  const vramGiB=Math.max(24,activationGiB+(motion?7:5),Math.ceil(12+mp*4));
   // Nominal 24/32/48/80/96 GB cards expose slightly less usable memory.
   const vramMB=Math.ceil(vramGiB*1024*0.97);
   // The guide and assembled float32 frames are file-backed. Allow headroom
@@ -25,7 +30,9 @@ export function photoRequirements(spec){
   const rgb=pixels*12;
   const ramGiB=32+Math.ceil((pixels*frames*4*4+rgb*Math.max(peakFrames*3,48))/2**30);
   // Two float32 spools plus model files, runtime, and MP4 staging.
-  const diskGB=Math.max(100,74+Math.ceil((rgb*frames*2+spec.samBytes+(spec.inputBytes||0))/1e9));
+  const analysisBytes=motion?Math.min(pixels,1024*1024)*12*frames:0;
+  const diskGB=Math.max(100,74+Math.ceil((rgb*frames*2+analysisBytes+
+    (spec.motionBytes??spec.samBytes??0)+(spec.inputBytes||0))/1e9));
   return {activationGiB,vramGiB,vramMB,ramGiB,diskGB};
 }
 export function fitsPhotoHardware(offer,spec){

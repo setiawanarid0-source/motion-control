@@ -45,6 +45,7 @@ function sample(j) {
     spec:{width:s.width,height:s.height,frames:s.frames,
       ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
       ...(s.photoGrid?{photoGrid:true,nativeWidth:s.nativeWidth,nativeHeight:s.nativeHeight}:{}),
+      ...(positive(s.motionBytes)?{motionBytes:s.motionBytes,h3Segments:s.h3Segments}:{}),
       ...(positive(s.samBytes)?{samBytes:s.samBytes,h3Segments:s.h3Segments}:{}),
       ...(positive(s.photoEncoderBytes)?{photoEncoderBytes:s.photoEncoderBytes}:{})},
     offer:{machineId:o.machineId,name:o.name.slice(0,100),gpuCount:o.gpuCount??1,

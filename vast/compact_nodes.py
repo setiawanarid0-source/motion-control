@@ -243,12 +243,13 @@ class VantaPhotoRelaySource:
     def INPUT_TYPES(cls):
         dim = ('INT', {'min':64, 'max':8192})
         return {'required':{'video':('VIDEO',), 'photo':('IMAGE',), 'width':dim,'height':dim,
-                            'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)}}
+                            'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)},
+                'optional':{'motion_analysis':('BOOLEAN',{'default':False})}}
     RETURN_TYPES = ('IMAGE','AUDIO','IMAGE','INT','INT','INT')
     FUNCTION = 'prepare'
     CATEGORY = 'Vanta'
 
-    def prepare(self, video, photo, width, height, frames, audio):
+    def prepare(self, video, photo, width, height, frames, audio, motion_analysis=False):
         import torch.nn.functional as F
         if tuple(photo.shape) != (1,height,width,3):
             raise ValueError('Dimensi foto setelah orientasi EXIF berubah.')
@@ -259,7 +260,13 @@ class VantaPhotoRelaySource:
         if dx or dy:
             border = (dx//2,dx-dx//2,dy//2,dy-dy//2)
             photo = F.pad(photo.movedim(-1,1),border,mode='replicate').movedim(1,-1)
-        guide, track = _photo_guide(source,width,height,frames,audio)
+        # Only pose/camera analysis uses a bounded working copy. Never rescale
+        # the reference photo or video output. Keep the same axes as the photo.
+        aw, ah = width, height
+        if motion_analysis:
+            scale = min(1., 1024 / max(width+dx, height+dy))
+            aw, ah = [max(32, round(side*scale/32)*32) for side in (width+dx,height+dy)]
+        guide, track = _photo_guide(source,aw,ah,frames,audio)
         return guide, track, photo, width+dx, height+dy, frames
 
 
@@ -380,6 +387,11 @@ class VantaRifeEncode:
 
 NODE_CLASS_MAPPINGS = {'VantaPhotoRelaySource':VantaPhotoRelaySource,
                        'VantaAppendRelay':VantaAppendRelay,'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
+
+
+if __package__ and Path(__file__).with_name('motion_nodes.py').is_file():
+    from .motion_nodes import VantaMotionMap, VantaMotionPrompt
+    NODE_CLASS_MAPPINGS.update(VantaMotionMap=VantaMotionMap,VantaMotionPrompt=VantaMotionPrompt)
 
 
 if __name__ == '__main__':

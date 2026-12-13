@@ -144,7 +144,7 @@ try{
   await page.goto(base);
   const cards=page.locator('#workflowList > .workflow-card'),vast=cards.nth(0),rife=cards.nth(1);
   assert.deepEqual((await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.workflow))).slice(0,3),['vastAkatzE3','rife60','motionflyHD']);
-  assert.match(await vast.textContent(),/Akatz V1.5 · H3 Relay 2.0/);
+  assert.match(await vast.textContent(),/Akatz V1.5 · Motion Control/);
   assert.match(await vast.textContent(),/Tanpa upscale atau refine/);
   assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
   const initial=page.url();
@@ -605,5 +605,5 @@ try{
   await page.getByText('Kunci ini dikelola di Railway.').waitFor();
   assert.ok(await page.locator('#vastKeyForm').isHidden());
   assert.equal(saves,1);assert.deepEqual(errors,[]);
-  console.log('PASS: Akatz H3 Relay above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
+  console.log('PASS: Akatz Motion Control above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
 }finally{releaseOffer();await browser.close();server.close();}
