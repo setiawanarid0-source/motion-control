@@ -120,9 +120,9 @@
   let lastCard = '', connected = null, statusVersion = 0;
   const elem = (tag, text) => {const node=document.createElement(tag);if(text!=null)node.textContent=text;return node;};
 
-  async function api(path, method='GET', body) {
+  async function api(path, method='GET', body, signal) {
     const headers = {'X-Vanta-Action':'vast'};
-    const options = {method,headers,credentials:'same-origin',cache:'no-store'};
+    const options = {method,headers,credentials:'same-origin',cache:'no-store',signal};
     if(body instanceof FormData)options.body=body;
     else if(body){headers['Content-Type']='application/json';options.body=JSON.stringify(body);}
     const response=await fetch('/api/vast/'+path,options);
@@ -192,10 +192,12 @@
     return job?.pricing==='hourly-free-transfer' && o?.ingress===0 && o.egress===0 && o.transferEstimate===0;
   }
   function withinBudget(job) {
-    const o=job.offer;
+    const o=job.offer, guard=o.estimate?.safety;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
+      (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
       (job.maxHour==null ? job.maxBudget>0 : o.hour<=job.maxHour) &&
-      (job.maxBudget==null || (o.estimatedCost<=job.maxBudget && seconds(o)<job.maxMinutes*60));
+      (job.maxBudget==null || ((guard?.guardedCost??o.estimatedCost)<=job.maxBudget &&
+        (guard?.guardedSeconds??seconds(o))<job.maxMinutes*60));
   }
   const seconds=o=>o.estimatedSeconds ?? o.minutes*60;
   function durationLabel(s) {
@@ -280,7 +282,8 @@
         const late=elem('small','Sekitar '+(o.minutes-job.maxMinutes)+' menit melebihi sewa awal');
         late.className='vast-late';info.append(late);
       }
-      const badges=[o===choices[0]?'Pilihan Vanta':'',o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
+      const badges=[o===choices[0]?(o.recommendation==='balanced'?'Seimbang':'Pilihan Vanta'):'',
+        o.estimatedCost===cheapest?'Paling hemat':'',seconds(o)===quickest?'Tercepat':''].filter(Boolean);
       if(o.estimate?.hostFailures || o.estimate?.interrupted || o.estimate?.missedMinutes){
         const risk=elem('small',o.estimate.hostFailures?'Mesin ini pernah bermasalah pada '+o.estimate.hostFailures+' tugas':o.estimate.interrupted?'Render serupa pernah berhenti sebelum MP4 selesai':
           'Tugas serupa pernah kehabisan waktu pada '+o.estimate.missedMinutes+' menit');
@@ -315,17 +318,22 @@
       el('Selection').textContent=manual?'Pilihan Anda':tooShort?'Waktu mesin tidak cukup':
         extraMinutes>0?'Belum ada GPU yang diperkirakan selesai dalam batas sewa':
         o.estimate?.hostFailures?'Periksa riwayat kegagalan mesin':'Rekomendasi Vanta';
-      const budgetSeconds=job.maxBudget!=null?Math.floor(job.maxBudget*3600/o.hour):Infinity;
+      const guard=job.maxBudget!=null?o.estimate?.safety:null;
+      const budgetSeconds=job.maxBudget!=null?Math.floor(job.maxBudget*3600/o.hour)-(guard?.releaseSeconds??0):Infinity;
       const windowSeconds=Math.min(job.maxMinutes*60,budgetSeconds);
       pairs(el('Specs'),[['Perkiraan selesai',durationLabel(seconds(o))],
         ['Estimasi biaya sewa',usd(o.estimatedCost)+' total'],
+        ...(guard?[['Dengan cadangan',durationLabel(guard.guardedSeconds)+' hingga MP4 · '+usd(guard.guardedCost)+' hingga GPU dilepas']]:[]),
         ['Tarif mesin + disk',rate(o.hour)+'/jam'],
         ['Transfer masuk dan keluar','Gratis'],
         ...(job.maxBudget!=null?[['Anggaran per video',rate(job.maxBudget)],
           ['Batas efektif',durationLabel(windowSeconds)+(budgetSeconds<job.maxMinutes*60?' · anggaran':' · waktu')]]:
           [['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh']])]);
       el('LeaseNote').textContent=[
-        budgetSeconds<job.maxMinutes*60?'Pada tarif ini, anggaran tercapai sebelum '+job.maxMinutes+' menit. Perpanjangan memerlukan persetujuan Anda.':'',
+        guard?'Cadangan waktu '+durationLabel(guard.reserveSeconds)+' untuk proses dan '+durationLabel(guard.releaseSeconds)+
+          ' untuk melepas GPU. '+(guard.samples>=3?'Berdasarkan '+guard.samples+' pekerjaan sebanding di mesin ini.':'Perkiraan awal, riwayat mesin masih terbatas.'):'',
+        budgetSeconds<job.maxMinutes*60?(guard?'Agar cukup untuk pelepasan GPU, batas efektif lebih pendek dari '+job.maxMinutes+
+          ' menit. Perpanjangan memerlukan persetujuan Anda.':'Pada tarif ini, anggaran tercapai sebelum '+job.maxMinutes+' menit. Perpanjangan memerlukan persetujuan Anda.'):'',
         !manual && extraMinutes<=0 && job.choices?.some(c=>c.estimatedCost<o.estimatedCost && c.minutes>job.maxMinutes)?
           'Pilihan yang lebih murah diperkirakan melewati batas sewa.':'',
         o.estimate?.hostFailures?'Mesin ini pernah gagal secara teknis. Belum ada render sukses berikutnya pada konfigurasi ini.':'',
@@ -388,10 +396,13 @@
       area.append(elem('p','Target '+t.width+' × '+t.height+' · '+hardwareText(t.requirements)+'. Resolusi tetap. GPU belum disewa.'));
     }
     if(result.maxBudget!=null){
-      const {lowestTotal,lowestSeconds,shortestSeconds,shortestTotal,checked,transfer}=result.availability || {};
+      const {lowestTotal,lowestSeconds,shortestSeconds,shortestTotal,checked,transfer,near}=result.availability || {};
       const hourly=result.maxHour?' dan tarif hingga '+rate(result.maxHour)+'/jam':'';
-      message('Feedback','Belum ada GPU dengan transfer gratis yang sesuai anggaran '+rate(result.maxBudget)+
+      message('Feedback',near?'Belum ada GPU dengan cadangan waktu dan biaya yang cukup.':
+        'Belum ada GPU dengan transfer gratis yang sesuai anggaran '+rate(result.maxBudget)+
         ' dengan estimasi selesai sebelum '+result.maxMinutes+' menit'+hourly+'.');
+      if(near)area.append(elem('p','Perkiraan awal '+usd(near.total)+' untuk '+durationLabel(near.seconds)+
+        '. Dengan cadangan, MP4 perlu sekitar '+durationLabel(near.guardedSeconds)+' dan biaya hingga GPU dilepas sekitar '+usd(near.guardedCost)+'.'));
       if(result.availability?.example){
         const example=result.availability.example;
         area.append(elem('p','Di luar batas Anda, perkiraan termurah adalah '+usd(example.total)+' untuk '+durationLabel(example.seconds)+'. Batas tetap sama.'));
@@ -402,6 +413,14 @@
         (lowestTotal>result.maxBudget?', melebihi anggaran sebesar '+usd(lowestTotal-result.maxBudget):'')+'.'));
       if(shortestSeconds)area.append(elem('p','Waktu tercepat dalam anggaran sekitar '+durationLabel(shortestSeconds)+
         (shortestTotal?' dengan biaya '+usd(shortestTotal):'')+'.'));
+      if(result.availability?.comparisons?.length){
+        const detail=elem('details');
+        detail.append(elem('summary','Bandingkan GPU di luar batas sewa'));
+        for(const row of result.availability.comparisons){
+          detail.append(elem('p',row.labels.join(' · ')+' — '+gpuName(row)+' · '+durationLabel(row.seconds)+' · '+usd(row.total)));
+        }
+        area.append(detail);
+      }
       if(transfer?.checked && transfer.checked===transfer.paid+transfer.missing)
         area.append(elem('p','Tidak ada transfer gratis yang terkonfirmasi dari '+transfer.checked+' penawaran yang diperiksa.'));
       if(checked===0 && result.maxHour)area.append(elem('p','Kosongkan tarif maksimum untuk mencari di semua harga.'));
@@ -446,6 +465,7 @@
     controls();
   }
   function clearQuote() {
+    stopScan();
     generateStatus();
     noMatch=false;el('Options').hidden=true;el('Options').replaceChildren();
     inputVersion++;
@@ -569,6 +589,56 @@
     else sessionStorage.removeItem(hourKey);
     clearQuote();
   });
+  let scan=null;
+  function stopScan(text=''){
+    if(scan){clearTimeout(scan.timer);scan.controller.abort();scan=null;}
+    el('StopSearch').hidden=true;
+    el('Rounds').hidden=!text;
+    el('Rounds').textContent=text;
+  }
+  el('StopSearch').onclick=()=>stopScan('Pencarian otomatis dihentikan. GPU belum disewa.');
+  window.addEventListener('pagehide',()=>stopScan());
+  // Only scan the quote endpoint. The original source and all three limits
+  // stay fixed, and no attempt can transition into a paid request.
+  function followMarket(first,terms,version){
+    let previous=first.availability?.market;
+    if(!previous || !savedSource || document.hidden)return;
+    const current={controller:new AbortController(),timer:null};
+    scan=current;
+    const schedule=(round,change='')=>{
+      el('Rounds').hidden=el('StopSearch').hidden=false;
+      el('Rounds').textContent=change+'Pencarian '+round+'/3 dalam 30 detik. Batas tetap sama. GPU belum disewa.';
+      current.timer=setTimeout(async()=>{
+        if(scan!==current)return;
+        if(!selected || document.hidden || busy || !ready || version!==inputVersion ||
+           savedSource?.id!==terms.sourceId || savedSource.expires<=Date.now())return stopScan();
+        el('Rounds').textContent='Memeriksa penawaran '+round+'/3…';
+        try{
+          const job=await api('quotes','POST',terms,current.controller.signal);
+          if(scan!==current || version!==inputVersion || !selected)return;
+          if(job.state==='quoted'){
+            stopScan('Pencarian '+round+'/3 selesai.');
+            noMatch=false;el('Options').hidden=true;
+            showQuote(job,'Penawaran tersedia. Periksa rincian sebelum menekan Generate.');
+            return;
+          }
+          if(job.state!=='no_match')return stopScan('Pencarian berhenti. Periksa kembali penawaran.');
+          showNoMatch(job);
+          const next=job.availability?.market;
+          if(!next)return stopScan();
+          const change=next.hosts!==previous.hosts?'Ketersediaan GPU berubah. ':
+            next.prices!==previous.prices?'Tarif berubah. ':next.speeds!==previous.speeds?'Kecepatan mesin berubah. ':'';
+          if(!change)return stopScan('Penawaran masih sama setelah '+round+' pencarian. GPU belum disewa.');
+          if(round>=3)return stopScan(change+'Tiga pencarian selesai. GPU belum disewa.');
+          previous=next;
+          schedule(round+1,change);
+        }catch(error){
+          if(scan===current)stopScan('Pencarian otomatis berhenti. '+error.message);
+        }
+      },30000);
+    };
+    schedule(2);
+  }
   el('Search').onclick=async()=>{
     const {photo,video}=sources();
     if(!selected || busy || !ready || (!savedSource && (!photo || !video)))return;
@@ -604,12 +674,13 @@
       const maxBudget=budgetInput(), minutes=el('Minutes').value;
       if(!maxBudget || !validMinutes(minutes))throw Error('Durasi belum terbaca. Isi anggaran dan batas sewa atau pilih kembali video.');
       message('Feedback','Mencari GPU dengan referensi tersimpan…');
-      const job=await api('quotes','POST',{includeAlternatives:true,sourceId:savedSource.id,maxHour,maxBudget,maxMinutes:Number(minutes)});
+      const terms={includeAlternatives:true,sourceId:savedSource.id,maxHour,maxBudget,maxMinutes:Number(minutes)};
+      const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
       const target=job.photoTarget || job.spec;
       if(savedSource && target?.width && target?.height)
         rememberSource({...savedSource,width:target.width,height:target.height});
-      if(job.state==='no_match'){showNoMatch(job);return;}
+      if(job.state==='no_match'){showNoMatch(job);followMarket(job,terms,version);return;}
       showQuote(job,'Sewa baru dimulai setelah Anda menekan Generate.');
     }catch(error){
       if(version===inputVersion){
@@ -642,7 +713,7 @@
     const refreshOnly=el('Generate').dataset.action==='refresh';
     const id=quote.id,version=inputVersion;
     busy=checkingGpu=true;controls();message('Feedback','');
-    generateStatus(refreshOnly?'Mencari penawaran terbaru…':'Memeriksa '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
+    generateStatus(refreshOnly?'Mencari penawaran terbaru…':'Memeriksa referensi, penyimpanan, '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1,refreshOnly,offerId:quote.offer.id});
       if(job.existingRental && job.started && job.id && job.offer){
@@ -997,6 +1068,7 @@
   }
   function select(value) {
     if(selected===value)return;
+    stopScan();
     selected=value;inputVersion++;
     if(selected && savedSource && !quote)fillDefaults();
     controls();displayLatest();
@@ -1041,6 +1113,7 @@
   const report=error=>message('Feedback',error.message,true);
   let lastBillRead=0;
   document.addEventListener('visibilitychange',()=>{
+    if(document.hidden && scan)stopScan('Pencarian otomatis berhenti saat tab tidak aktif.');
     watchHistory(historyVisible);
     if(!document.hidden && (historyVisible || selected || jobs.some(j=>!j.releasedAt)))refresh().catch(report);
   });

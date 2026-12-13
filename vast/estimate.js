@@ -101,9 +101,11 @@ export function estimateOffer(offer, spec, history=[]) {
   const readGB=spec.motionBytes ? Math.ceil((relayWeightsGB+(spec.motionBytes-1745546848)/1e9)*10)/10 : relayWeightsGB;
   const target=work(spec);
   // Do not treat measurements from RGB editing as pose-control measurements.
-  history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes && !!j.spec?.photoGrid===!!spec.photoGrid);
+  history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes &&
+    !!j.spec?.photoGrid===!!spec.photoGrid && (!spec.motionBytes || j.spec?.revision===spec.revision));
   const prior=history.filter(j=>j.state==='done' && j.verified && j.offer?.memoryProfile===MEMORY_PROFILE);
-  const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name);
+  const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name &&
+    (!spec.motionBytes || ((j.offer.gpuCount??1)===(offer.gpuCount??1) && j.offer.compact16===offer.compact16)));
   const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
   const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup))
     .map(j=>{
@@ -113,8 +115,14 @@ export function estimateOffer(offer, spec, history=[]) {
       const prep=p.boot+p.setup;
       const complete=positive(j.elapsed) && positive(p.render) && positive(p.rife) && positive(p.transfer);
       const missingBytes=Math.max(0,extraBytes(spec)-extraBytes(j.spec));
-      return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute
-        + downloadMinutes(missingBytes/1e9);
+      const observed=(complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute;
+      // A fast historical setup must not conceal slower storage or networking
+      // on the same host today. Count the slower of the two concurrent steps.
+      const slowerLink=spec.motionBytes && positive(j.offer.down) && down<j.offer.down
+        ? downloadMinutes(coldGB)-coldGB*8000/Math.max(10,j.offer.down*.65)/60:0;
+      const slowerDisk=spec.motionBytes && positive(offer.diskBW) && j.offer.diskBW>offer.diskBW
+        ? readGB*1000*(1/offer.diskBW-1/j.offer.diskBW)/60:0;
+      return observed+downloadMinutes(missingBytes/1e9)+Math.max(0,slowerLink,slowerDisk);
     });
   // Initial Relay planning only. Ranged weights are read for SHA-256 checks
   // and again for loading. Model a single pass (cache may serve later reads).
@@ -172,6 +180,18 @@ export function estimateOffer(offer, spec, history=[]) {
   // a full extra minute of credit, or charge twice for a two-card host.
   const estimatedSeconds=Math.ceil((setupMinutes+renderMinutes+deliveryMinutes)*60-1e-8);
   const minutes=Math.ceil(estimatedSeconds/60);
+  if(spec.motionBytes){
+    // Keep the central ETA intact. Compare completed runs to today's ETA,
+    // not to a stale forecast whose error may already have been corrected.
+    const exact=similar.filter(j=>j.spec.frames===spec.frames && positive(j.elapsed));
+    const p90=values=>values.sort((a,b)=>a-b)[Math.ceil(values.length*.9)-1] || 0;
+    const lead=exact.length<3?Math.max(30,Math.ceil(estimatedSeconds*.05)):15;
+    const reserveSeconds=Math.max(lead,Math.ceil(p90(exact.map(j=>j.elapsed))/1000)-estimatedSeconds);
+    const releaseSeconds=Math.max(5,Math.ceil(p90(exact.map(j=>j.releaseMs).filter(positive))/1000));
+    const guardedSeconds=estimatedSeconds+reserveSeconds;
+    const guardedCost=Math.ceil((guardedSeconds+releaseSeconds)*hour/3600*10000-1e-8)/10000;
+    estimate.safety={samples:exact.length,reserveSeconds,releaseSeconds,guardedSeconds,guardedCost};
+  }
   return {...offer,estimate,setupMinutes,renderMinutes,deliveryMinutes,estimatedSeconds,minutes,
     estimatedCost:Math.ceil(estimatedSeconds*hour/3600*10000-1e-8)/10000};
 }

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { confirmed, createDelivery } from './delivery.js';
+import { confirmed, createDelivery, canReceiveOutput } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
@@ -56,7 +56,31 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   const notifications=createRentalNotifications(dir,origin);
-  const jobs=createVastJobs({dir,provider,origin,watch,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
+  async function preflight(j) {
+    ready();
+    if(!canReceiveOutput(dir,j.spec))
+      throw bad('GPU belum disewa. Ruang penerimaan MP4 di Vanta tidak cukup untuk estimasi video ini.',409);
+    // Check both object receipts again without downloading the user's media.
+    // The worker independently hashes the downloaded bytes before generation.
+    try{
+      await Promise.all([j.photo,j.video].map(file=>{
+        if(!(file?.size>0) || !/^[a-f0-9]{64}$/.test(file.sha256))throw Error();
+        return media.verify(file);
+      }));
+    }catch{
+      throw bad('GPU belum disewa. Vanta belum bisa memverifikasi foto dan video tersimpan. Coba lagi atau unggah ulang referensi.',409);
+    }
+    // Some API keys cannot read billing. A known insufficient balance, unlike
+    // missing read permission, must stop the order before incurring any cost.
+    if(provider.accountCredit){
+      try{return (await provider.accountCredit()).amount;}
+      catch(error){
+        if(error.providerStatus===401)throw bad('GPU belum disewa. Periksa kunci Vast.ai.',409);
+        if(error.providerStatus===402)throw bad('GPU belum disewa. Saldo Vast.ai tidak cukup.',409);
+      }
+    }
+  }
+  const jobs=createVastJobs({dir,provider,origin,watch,preflight,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
     onAlert:(j,alert)=>{if(watch)void notifications.warn(j,alert).catch(()=>{});}});
   const owner=express.Router(),worker=express.Router();
   const delivery=createDelivery({dir,jobs,results,verify,updateLease});

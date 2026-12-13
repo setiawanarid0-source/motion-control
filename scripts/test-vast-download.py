@@ -40,6 +40,34 @@ class Reply:
 
 
 class DispatchTest(unittest.TestCase):
+    def test_manifest_recovers_without_replaying_render_or_accepting_redirect(self):
+        good = Mock(status_code=200)
+        good.json.return_value = {'graph': {}}
+        with patch.object(worker.time, 'sleep') as wait, patch.object(http, 'post') as post:
+            with patch.object(http, 'get', side_effect=[ConnectionError(), Reply(503, []), good]) as get:
+                self.assertEqual(worker.fetch_manifest(), {'graph': {}})
+                self.assertEqual(get.call_count, 3)
+                self.assertFalse(get.call_args.kwargs['allow_redirects'])
+                self.assertEqual(wait.call_count, 2)
+            for code in [302, 403, 410, 422]:
+                with patch.object(http, 'get', return_value=Reply(code, [])) as get:
+                    self.assertRaises(RuntimeError, worker.fetch_manifest)
+                    self.assertEqual(get.call_count, 1)
+            with patch.object(http, 'get', return_value=Reply(503, [])) as get:
+                self.assertRaises(RuntimeError, worker.fetch_manifest)
+                self.assertEqual(get.call_count, 3)
+            post.assert_not_called()
+
+    def test_retry_fetch_keeps_pinned_commit_and_only_checks_out_once(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, 'WORK', Path(temp)), \
+                patch.object(worker.time, 'sleep'), patch.object(worker, 'run',
+                    side_effect=[None, worker.subprocess.CalledProcessError(128, 'git'), None, None]) as run:
+            worker.clone('ComfyUI')
+            commands = [c.args[0] for c in run.call_args_list]
+            self.assertEqual(commands[1], commands[2])
+            self.assertEqual(commands[1][-1], worker.REPOS['ComfyUI'][1])
+            self.assertEqual(sum('checkout' in cmd for cmd in commands), 1)
+
     def test_connection_retries_network_errors_then_stops_on_revocation(self):
         stop = Mock()
         stop.is_set.return_value = stop.wait.return_value = False

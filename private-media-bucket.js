@@ -137,5 +137,5 @@ export function createPrivateMediaBucket({env=process.env,client,clock=()=>Date.
       return {checked:true,verifiedBytes:data.length,copy:true,range:true};
     }finally{await Promise.allSettled(keys.map(remove));await fs.promises.rm(temp,{recursive:true,force:true});}
   }
-  return {ready,putFile,copy,putJson,getJson,open,list,remove,download,prune,verifyAccess};
+  return {ready,putFile,copy,putJson,getJson,open,list,remove,download,prune,verifyAccess,verify};
 }

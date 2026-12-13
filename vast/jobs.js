@@ -53,7 +53,7 @@ function matchSelection(rows, selected, maxHour) {
   return {reason:'Tarif atau biaya transfer mesin belum bisa dikonfirmasi.'};
 }
 
-export function createVastJobs({dir, provider, origin, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, clock=Date.now, watch=false}) {
+export function createVastJobs({dir, provider, origin, preflight, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, clock=Date.now, watch=false}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   // Give a worker two heartbeat intervals to reconnect after a Vanta restart.
   // A restart never changes the user-approved deadline.
@@ -207,14 +207,18 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const existing=activeRental(j);
     if(existing)return existing;
-    const targeted=await provider.search(j.spec,cap,selected,j.maxMinutes);
+    if(j.spec.motionBytes && j.maxBudget!=null && !selected.estimate?.safety)
+      return await replaceOffer(j,'Pemeriksaan waktu dan biaya sudah diperbarui.');
+    const credit=j.spec.motionBytes && preflight?await preflight(j):undefined;
+    if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat memeriksa referensi.');
+    const targeted=await provider.search(j.spec,cap,selected,j.maxMinutes,j.maxBudget);
     let match=matchSelection(targeted,selected,cap);
     if(!match.offer && targeted.some(o=>String(o.machineId)===String(selected.machineId)))
       return await replaceOffer(j,match.reason);
     if(!match.offer){
       // A targeted query can miss inventory visible in the normal search. Check the
       // same selection once there before showing alternatives, without a second lease.
-      const inventory=await provider.search(j.spec,cap,undefined,j.maxMinutes);
+      const inventory=await provider.search(j.spec,cap,undefined,j.maxMinutes,j.maxBudget);
       const retry=matchSelection(inventory,selected,cap);
       if(!retry.offer){
         const reason=inventory.some(o=>String(o.machineId)===String(selected.machineId))?retry.reason:match.reason;
@@ -228,7 +232,13 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
       return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
     const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
     if(!fitsBudget(offer,j.maxMinutes,j.maxBudget))
-      return await replaceOffer(j,'Estimasi terbaru melebihi anggaran atau batas waktu sewa.');
+      return await replaceOffer(j,'Estimasi terbaru beserta cadangan melebihi anggaran atau batas waktu sewa.');
+    const guard=j.maxBudget!=null?offer.estimate?.safety:null;
+    if(Number.isFinite(credit) && credit<(guard?.guardedCost??offer.estimatedCost))
+      throw bad('GPU belum disewa. Saldo Vast.ai kurang dari perkiraan biaya penyelesaian video ini.',409);
+    if(guard && (offer.estimatedCost>selected.estimate.safety.guardedCost ||
+        offer.estimatedSeconds>selected.estimate.safety.guardedSeconds))
+      return await replaceOffer(j,'Waktu atau biaya penyelesaian naik saat GPU diperiksa ulang.');
     source(j.id);
     // Recheck after all awaits. No asynchronous work may separate this test
     // and the durable renting record, even across two different quote IDs.
@@ -236,6 +246,8 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
     if(concurrent)return concurrent;
     const token=randomBytes(32).toString('base64url');
     const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes,j.maxBudget);
+    if(j.spec.motionBytes && j.mediaExpires!=null && j.mediaExpires<=started+(guard?.guardedSeconds??offer.estimatedSeconds)*1000)
+      throw bad('GPU belum disewa. Referensi akan kedaluwarsa terlalu cepat. Unggah ulang foto dan video.',410);
     if(offer.availableUntil!=null && offer.availableUntil<deadline)
       return await replaceOffer(j,'Sisa waktu mesin sudah kurang dari batas sewa yang dipilih.');
     if(offer.availableUntil!=null && offer.availableUntil<started+offer.estimatedSeconds*1000)
@@ -545,8 +557,19 @@ export function createVastJobs({dir, provider, origin, resultExists=async()=>fal
         save(j,{state:j.verified?'done':'failed',releasedAt:clock(),tokenHash:null,releaseIssueAt:null,alertKind:null});
       }
     } catch(error) {
-      if(j.state==='releasing' || j.state==='unconfirmed' || j.verified)
+      if(j.state==='releasing' || j.state==='unconfirmed' || j.verified){
         save(j,{releaseIssueAt:j.releaseIssueAt || clock(),releaseAttempts:(j.releaseAttempts || 0)+1});
+        // Do not spend another 20 s of lease time waiting for the regular
+        // poll on a brief transport failure. Only retry closing this instance.
+        const {instance,releaseAttempts}=j;
+        if(watch && instance && j.state==='releasing' && releaseAttempts<=2 &&
+            (!error.providerStatus || error.providerStatus>=500)){
+          setTimeout(()=>{
+            if(j.instance===instance && !j.releasedAt && j.state==='releasing' && j.releaseAttempts===releaseAttempts)
+              void reconcile(j).catch(()=>{});
+          },releaseAttempts===1?1000:3000).unref();
+        }
+      }
       throw error;
     } finally {
       polling.delete(j.id);

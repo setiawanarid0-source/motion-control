@@ -874,6 +874,24 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),studio.jobs.graph(staged));
   assert.deepEqual(studio.jobs.graph(stale),legacyGraph);
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
+  const order=()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({offerId:45})});
+  // Staged receipts and the credit are re-checked immediately before rental.
+  let invalid=true;
+  media.verify=async file=>{
+    const b=blobs.get(file.key);
+    if(!b || file.size!==b.length || hash(b)!==file.sha256 || (invalid && file.key===staged.video.key))
+      throw Error('private storage path');
+    return file;
+  };
+  let halted=await order();
+  assert.equal(halted.status,409);assert.match((await halted.json()).error,/memverifikasi foto dan video/);
+  assert.equal(creates,0);invalid=false;
+  provider.accountCredit=async()=>({amount:.001});
+  halted=await order();
+  assert.equal(halted.status,409);assert.match((await halted.json()).error,/Saldo Vast.ai/);
+  assert.equal(creates,0);
+  provider.accountCredit=async()=>{throw Object.assign(Error('restricted'),{providerStatus:403});};
   assert.deepEqual(q.choices.map(o=>o.id),[42,45]);
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
     body:JSON.stringify({offerId:45})})));assert.equal(creates,1);
@@ -1939,6 +1957,109 @@ test('15s photo motion accepts a total of $0.30 but requires delivery strictly b
   assert.equal(j.state,'expired');
 });
 
+test('motion quotes reserve time for delivery and release without consuming the next search budget',async t=>{
+  const {spec:src,graph}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const gpu=(id,bw,rate)=>offerInfo({...listing,id,machine_id:id,gpu_name:'RTX 5090',gpu_ram:32000,
+    gpu_mem_bw:bw,inet_down:4000,disk_bw:5000,dph_total:rate},src,25);
+  const tight=gpu(1,1100,.70),safe=gpu(2,1600,.75),faster=gpu(3,2200,1.00);
+  let inventory=[tight],orders=0;
+  const provider={search:async()=>inventory,rent:async()=>++orders,destroy:async()=>{}};
+  const find=()=>findGpuOptions(provider,src,null,25,null,[],undefined,.30);
+  const miss=await find();
+  assert.equal(miss.offer,undefined);
+  assert.ok(miss.availability.near.seconds<1500 && miss.availability.near.total<.30);
+  assert.ok(miss.availability.near.guardedSeconds>=1500);
+  inventory=[safe,tight,faster];
+  const ok=await find();
+  assert.deepEqual(ok.choices.map(o=>o.id),[3,2]);
+  assert.equal(ok.offer.recommendation,'balanced');
+  const guard=ok.offer.estimate.safety;
+  assert.equal(guard.reserveSeconds,Math.ceil(ok.offer.estimatedSeconds*.05));
+  assert.equal(guard.releaseSeconds,5);
+  assert.equal(rentalWindowMs(ok.offer,25,.30),1075000);
+  assert.equal(ok.offer.hour,1);
+  const dir=root(t),now=1e12;
+  const opts={dir,provider,origin:'https://example.org',clock:()=>now};
+  const jobs=createVastJobs(opts);
+  const input={...quote(),...ok,spec:src,graph,maxHour:null,maxMinutes:25,maxBudget:.30};
+  const old=jobs.createQuote({...input,mediaExpires:now+4000});
+  await assert.rejects(jobs.generate(old),/kedaluwarsa/);
+  assert.equal(orders,0);
+  const changed=jobs.createQuote(input);
+  inventory=[gpu(3,1800,1)];
+  await jobs.generate(changed);
+  assert.equal(orders,0);assert.equal(changed.state,'expired');
+  inventory=[safe,tight,faster];
+  const j=jobs.createQuote(input);
+  await Promise.all([jobs.generate(j),jobs.generate(j)]);
+  assert.equal(orders,1);
+  jobs.event(j,'failed','Simulated transport failure');
+  await jobs.tick();await jobs.tick();
+  assert.equal(j.state,'failed');
+  assert.equal(orders,1);
+  jobs.save(j,{charges:.08,chargesAt:now+60000});
+  const fresh=await find();
+  assert.equal(fresh.offer.id,3);
+  assert.ok(fresh.offer.estimatedCost>.22 && fresh.offer.estimate.safety.guardedCost<=.30);
+  assert.equal(orders,1);
+});
+
+test('market snapshots recognize new hosts, price and speed changes but ignore ask rotation',async()=>{
+  const {spec:src}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:false});
+  const a=offerInfo(listing,src),b={...a,machineId:222,id:222,hour:1,down:2500};
+  const run=async rows=>(await findGpuOptions({search:async()=>rows},src,null,25,null,[],undefined,.01)).availability;
+  const initial=await run([a,b]);
+  assert.deepEqual(initial.market,(await run([b,{...a,id:101},a])).market);
+  assert.notEqual(initial.market.hosts,(await run([a])).market.hosts);
+  assert.notEqual(initial.market.prices,(await run([a,{...b,hour:1.01}])).market.prices);
+  assert.notEqual(initial.market.speeds,(await run([{...a,down:900},b])).market.speeds);
+  assert.ok(initial.comparisons.length<=3);
+  assert.ok(initial.comparisons.every(x=>!x.id && !x.machineId && x.total>.01));
+});
+
+test('a budget-limited fast host can cover its effective lease even when unavailable for the full time limit',async()=>{
+  const {spec:src}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const fast={...listing,gpu_name:'RTX 5090',gpu_mem_bw:2200,dph_total:1,inet_down:4000,disk_bw:5000};
+  for(const bad of [{rented:true},{rentable:false},{verified:false},{reliability2:.95},{inet_down:0},{cpu_cores_effective:0}])
+    assert.equal(offerInfo({...fast,...bad},src),null);
+  const provider=createVastProvider(()=>'test',async(_,request)=>{
+    const query=JSON.parse(request.body);
+    const candidates=[{...fast,duration:1200},{...fast,id:33,machine_id:33,duration:980},{...fast,id:34,machine_id:34}];
+    return Response.json({offers:query.duration.lt===1500?candidates:[]});
+  });
+  const picked=await findGpuOptions(provider,src,null,25,null,[],undefined,.30);
+  assert.deepEqual(picked.choices.map(o=>o.id),[42]);
+  assert.equal((await provider.search(src,Infinity,picked.offer,25,.30)).length,1);
+  assert.equal((await findGpuOptions(provider,src,.75,25,null,[],undefined,.30)).offer,undefined);
+});
+
+test('motion reserves use complete same-workflow history and cannot borrow old network speeds',t=>{
+  const {spec:src,graph}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const gpu=offerInfo({...listing,gpu_mem_bw:1600,dph_total:.65,inet_down:4000,disk_bw:5000},src);
+  const dir=root(t),options={dir,provider:{},clock:()=>1e12};
+  const jobs=createVastJobs(options);
+  const plan=estimateOffer(gpu,src);
+  for(let i=0;i<4;i++){
+    const started=1e12+i*3600000;
+    const elapsed=(i===2?1020:900)*1000;
+    const spec=i===3?{...src,revision:'other-revision'}:src;
+    const j=jobs.createQuote({...quote(),offer:plan,spec,graph});
+    jobs.save(j,{started,state:'done',verified:{bytes:1},releasedAt:started+elapsed+(i===3?90000:9000),
+      finishedAt:new Date(started+elapsed).toISOString(),phaseMs:{boot:60000,setup:180000,
+        render:elapsed-305000,rife:60000,transfer:5000}});
+  }
+  const history=createVastJobs(options).performanceHistory();
+  const current=estimateOffer(gpu,src,history), guard=current.estimate.safety;
+  assert.equal(current.estimatedSeconds,900);
+  assert.equal(guard.samples,3);assert.equal(guard.reserveSeconds,120);assert.equal(guard.releaseSeconds,9);
+  assert.equal(guard.guardedSeconds,1020);
+  assert.equal(estimateOffer({...gpu,machineId:99},src,history).estimate.safety.samples,0);
+  assert.equal(estimateOffer({...gpu,gpuCount:2},src,history).estimate.setupSamples,0);
+  assert.ok(estimateOffer({...gpu,down:200},src,history).estimatedSeconds>current.estimatedSeconds);
+  assert.ok(estimateOffer({...gpu,diskBW:20},src,history).estimatedSeconds>current.estimatedSeconds);
+  assert.equal(estimateOffer(gpu,{...src,revision:'unseen'},history).estimate.samples,0);
+});
+
 test('duration budgets consider fast expensive hourly offers without lifting explicit caps',async()=>{
   const {rows}=comparison15s();
   const source={...video(168),height:1920,photoEncoderBytes};
@@ -2023,6 +2144,20 @@ test('budget and time deadlines survive restart, with only an explicit extension
     assert.match(j.error,budget===.30&&!extend?/anggaran/:/Batas waktu sewa/);
   }
   assert.deepEqual(destroyed,[1,2,3]);
+});
+
+test('a transient release failure retries only the existing GPU without waiting for the next poll',async t=>{
+  const destroyed=[];
+  const jobs=createVastJobs({dir:root(t),watch:true,origin:'https://example.org',
+    provider:{destroy:async id=>{destroyed.push(id);if(destroyed.length===1)throw Error('timeout');},
+      rent:async()=>assert.fail('must not rent on release')}});
+  const j=jobs.createQuote(quote());
+  jobs.save(j,{state:'releasing',instance:77,started:Date.now()-1000,deadline:Date.now()+60000,verified:{bytes:123}});
+  await assert.rejects(jobs.reconcile(j),/timeout/);
+  for(let i=0;i<60 && !j.releasedAt;i++)await new Promise(resolve=>setTimeout(resolve,50));
+  assert.equal(j.state,'done');assert.ok(j.releasedAt);
+  await jobs.reconcile(j);
+  assert.deepEqual(destroyed,[77,77]);
 });
 
 test('the release timer fires at the approved deadline without a browser or monitor poll',async t=>{
