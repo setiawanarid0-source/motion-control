@@ -11,7 +11,7 @@
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const workflow=job=>photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
-    boot:'Menunggu konfirmasi mesin',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
+    boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
     releasing:'Melepas GPU',done:'MP4 diterima · GPU dilepas',failed:'Gagal'};
   function stageLabel(job){
@@ -169,7 +169,7 @@
   function offerRows(o) {
     const ram=o.ram>0?number(o.ram)+' GB RAM':'RAM tidak tercantum';
     return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+' GB VRAM per GPU · '+ram+' · '+number(o.cores)+' vCPU'],
-      ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW?' · '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
+      ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW>0?' · baca '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ...(o.down>0?[['Kecepatan unduh mesin',number(o.down)+' Mbps menurut Vast.ai']]:[]),
       ['Transfer masuk / keluar',usd(o.ingress)+' / '+usd(o.egress)+' per GB'],...(o.dlperf?[['Skor DLPerf',number(o.dlperf)]]:[])];
   }
@@ -341,6 +341,7 @@
           ' frame diproses · '+number(o.estimate.outputFrames)+' frame akhir']]:[]),
         ...(o.estimate?[['Profil memori',job.spec.requirements?hardwareText(job.spec.requirements):o.compact16?'Kelas 16 GB':'Kelas 24 GB ke atas'],
           ['Dasar persiapan',o.estimate.setupSamples?'Median dari '+o.estimate.setupSamples+' tugas selesai di mesin ini':
+            o.estimate.diskReadMinutes?'Mesin perlu sekitar 4 menit untuk mulai. Membaca '+number(o.estimate.readGB)+' GB model dari disk diperkirakan perlu '+number(o.estimate.diskReadMinutes)+' menit. Waktu unduh yang lebih singkat sudah termasuk.':
             'Asumsi mesin baru, 4 menit + sekitar '+o.estimate.coldGB+' GB pada 65% dari '+number(o.estimate.down)+' Mbps. Cache dapat mempercepat persiapan.']]:[]),
         ...(o.estimate?.h3!=null?[['Perkiraan H3',number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'],
           [o.estimate.sameDual?'Sisa RIFE dan MP4':'Perkiraan RIFE dan MP4',number(o.estimate.rife)+' menit'],
@@ -830,8 +831,8 @@
   function usageRows(job) {
     const {resources:r,forecast:f}=job,rows=[];
     if(f && !job.releasedAt){
-      const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',rife:'laju RIFE',transfer:'laju unggahan'};
-      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+basis[f.basis]]);
+      const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',windows:'durasi segmen H3 yang selesai',rife:'laju RIFE',transfer:'laju unggahan'};
+      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+(basis[f.basis]||'progres terbaru')]);
       if(f.exceedsLease)rows.push(['Perkiraan lewat batas',Math.ceil((f.finishAt-job.deadline)/60000)+' menit. Sewa tetap berakhir sesuai batas kecuali Anda memperpanjangnya.']);
     }
     if(!r)return rows;

@@ -2106,6 +2106,73 @@ test('adaptive GPU search enforces per-card memory, host RAM, disk, price and ti
     q.disk_space.gte===hw[3].diskGB && q.allocated_storage===hw[3].diskGB));
 });
 
+test('Relay prices a slow model read without serializing it with downloads or double-counting a measured setup',async()=>{
+  const {spec}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const slow=offerInfo({...listing,disk_bw:28.8,inet_down:1071.5,dph_total:.4317},spec);
+  const fast=offerInfo({...listing,id:43,machine_id:65,disk_bw:5083,inet_down:919.6,dph_total:.4678},spec);
+  const netOnly=estimateOffer({...slow,diskBW:null},spec),cold=estimateOffer(slow,spec);
+  assert.equal(netOnly.setupMinutes.toFixed(1),'14.1');
+  assert.equal(cold.setupMinutes.toFixed(1),'30.9');
+  assert.equal(cold.setupMinutes,4+cold.estimate.diskReadMinutes);
+  assert.equal(cold.renderMinutes,netOnly.renderMinutes);
+  assert.ok(cold.estimatedCost>netOnly.estimatedCost);
+  for (const value of [null,0,-2,NaN,Infinity]){
+    assert.equal(offerInfo({...listing,disk_bw:value},spec).diskBW,null);
+    assert.equal(estimateOffer({...slow,diskBW:value},spec).setupMinutes,netOnly.setupMinutes);
+  }
+  const rows=[slow,fast];
+  const result=await findGpuOptions({search:async()=>rows},spec,.75,60,null,[],undefined,.42);
+  assert.equal(result.offer.id,fast.id);
+  assert.equal(result.offer.setupMinutes.toFixed(1),'15.8');
+  assert.equal(result.offer.estimate.diskReadMinutes,undefined);
+  const past={state:'done',verified:true,spec,offer:slow,phaseMs:{boot:60000,setup:240000,render:600000,rife:60000}};
+  const measured=estimateOffer(slow,spec,[past]);
+  assert.equal(measured.setupMinutes,5);
+  assert.equal(measured.estimate.diskReadMinutes,undefined);
+});
+
+test('a drop in read bandwidth cannot silently exceed the Relay budget at rental',async t=>{
+  const {graph,spec}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const row=offerInfo({...listing,disk_bw:5083,inet_down:919.6,dph_total:.4678},spec);
+  const offer=estimateOffer(row,spec);
+  assert.ok(offer.estimatedCost<.30);
+  const provider={search:async()=>[{...row,diskBW:28.8}],rent:async()=>assert.fail('No charge on over-budget recheck')};
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org',clock:()=>1e12});
+  const quote=jobs.createQuote({offer,spec,graph,photo:{},video:{},maxMinutes:60,maxHour:.75,maxBudget:.30});
+  const updated=await jobs.generate(quote);
+  assert.equal(updated.started,undefined);
+  assert.equal(updated.state,'expired');
+  assert.match(updated.notice,/anggaran/);
+});
+
+test('Relay forecast keeps the completed window pace during a segment transition and respects a padded tail',async t=>{
+  for(const frames of [360,270]){
+    const {spec,graph}=relayPlan({frames,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+    const card=offerInfo({...listing,disk_bw:5083,inet_down:919.6,dph_total:.4678},spec);
+    const offer=estimateOffer(card,spec);
+    let now=1e12;
+    const opts={dir:root(t),origin:'https://example.org',clock:()=>now,provider:{search:async()=>[card],rent:async()=>55}};
+    let jobs=createVastJobs(opts);
+    let j=await jobs.generate(jobs.createQuote({spec,graph,offer,photo:{},video:{},maxMinutes:60,maxHour:.75,maxBudget:.42}));
+    const deadline=j.deadline;
+    const view=()=>jobs.publicJob(j).forecast;
+    const step=(segment,value)=>jobs.event(j,'render','',{segment,segments:3,...(value?{value,max:8}:{reset:true})});
+    now+=526000;jobs.event(j,'render');now+=884000;step(3);
+    const f=view();
+    assert.equal(f.basis,'windows');
+    const perFrame=884000/248;
+    const expected=(spec.h3ModelFrames-248)*perFrame+(offer.estimate.rife+offer.deliveryMinutes)*60000;
+    assert.ok(Math.abs(f.finishAt-now-expected)<1);
+    now+=52000;step(3,1);
+    jobs=createVastJobs(opts);j=jobs.get(j.id);
+    assert.equal(view().finishAt,f.finishAt);
+    assert.equal(view().total,f.total);
+    now+=40000;step(3,2);
+    assert.equal(view().basis,'steps');
+    assert.equal(j.deadline,deadline);
+  }
+});
+
 test('a changed RAM allocation fails closed between an adaptive quote and a rental',async t=>{
   const {graph,spec}=relayPlan({frames:360,photoWidth:2160,photoHeight:3840,sourceWidth:1280,sourceHeight:720,hasAudio:true});
   const o=estimateOffer(offerInfo(listing,spec),spec);

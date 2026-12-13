@@ -3,6 +3,9 @@ import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-mot
 
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
 const baseColdGB=51;
+// Eight verified H3 Relay + SAM 3.1 + RIFE files, measured without a cache.
+// Vast's disk_bw is read bandwidth in decimal MB/s, not download speed.
+const relayWeightsGB=46.4;
 const minute=60000;
 const positive=x=>Number.isFinite(x) && x>0;
 const stride=windowFrames-5;
@@ -109,7 +112,13 @@ export function estimateOffer(offer, spec, history=[]) {
       return (complete?Math.max(prep,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer):prep)/minute
         + downloadMinutes(missingBytes/1e9);
     });
-  const setupMinutes=setups.length?median(setups):4+downloadMinutes(coldGB);
+  // Initial Relay planning only. Ranged weights are read for SHA-256 checks
+  // and again for loading. Model a single pass (cache may serve later reads).
+  // Reads and downloads can overlap. Never add both or penalize a measured host.
+  const diskReadMinutes=spec.photoGrid && !setups.length && positive(offer.diskBW)
+    ? relayWeightsGB*1000/offer.diskBW/60 : 0;
+  const networkMinutes=downloadMinutes(coldGB);
+  const setupMinutes=setups.length?median(setups):4+Math.max(networkMinutes,diskReadMinutes);
   // Free traffic still takes rented time. Include the upload and MP4 check;
   // never include delays settling a bill or archiving after GPU release.
   const deliveries=host.filter(j=>positive(j.phaseMs?.transfer) && positive(j.spec?.frames) &&
@@ -153,6 +162,7 @@ export function estimateOffer(offer, spec, history=[]) {
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
   const estimate={...render,...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
+    ...(diskReadMinutes>networkMinutes?{diskReadMinutes,readGB:relayWeightsGB}:{}),
     coldGB,down,missedMinutes,interrupted};
   // Round only once to a second. Never turn a few seconds of delivery into
   // a full extra minute of credit, or charge twice for a two-card host.
@@ -193,6 +203,17 @@ export function liveForecast(job, phases, now) {
         Math.max(measured,(p.baseline.at-job.phaseStarted)/prior) : Math.max(projected,measured);
       left=Math.max(0,stepLeft)+future*pace+tail+handoff;
       basis='steps';
+    } else if(spec.photoGrid && p?.segment>1 && p.segment<=p.segments && p.segments===spec.h3Segments){
+      // The sampler restarts at each Relay window. Until two new steps have
+      // completed, project from finished windows instead of reverting to the
+      // cold quote. Use padded model frames so a short tail is not a full pass.
+      const start=p.baseline?.at;
+      if(p.baseline?.value!==0 || !positive(job.phaseStarted) || !(start>job.phaseStarted && start<=now))return null;
+      const prior=(p.segment-1)*windowFrames;
+      const remaining=(work(spec).modelFrames-prior)*(start-job.phaseStarted)/prior-(now-start);
+      if(remaining<=0)return null;
+      left=remaining+tail+handoff;
+      basis='windows';
     } else {
       const remaining=render-tail-(phases.render||0);
       if(remaining<=0)return null;

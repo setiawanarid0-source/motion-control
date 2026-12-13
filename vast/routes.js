@@ -207,7 +207,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
-      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),state:j.state,version:j.quoteVersion,
+      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,state:j.state,version:j.quoteVersion,
         started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
       res.status(j.started?202:200).json({...jobs.publicJob(j),existingRental:j.id!==selected.id});
     } catch(error) {
