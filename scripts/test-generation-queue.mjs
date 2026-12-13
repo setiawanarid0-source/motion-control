@@ -4,6 +4,17 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {createGenerationQueue} from '../generation-queue.js';
+import {retryMediaStartup} from '../private-media-bucket.js';
+
+// A temporary bucket failure must recover while the first user is still idle.
+{
+  let checks=0;
+  const waits=[];
+  await retryMediaStartup(async()=>++checks===7,async ms=>{waits.push(ms);});
+  assert.deepEqual(waits,[30000,60000,120000,240000,300000,300000]);
+  assert.equal(checks,7);
+  await retryMediaStartup(async()=>true,()=>assert.fail('A healthy startup needs no retries'));
+}
 
 const folder=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-generation-queue-'));
 const img=path.join(folder,'source.jpg'),vid=path.join(folder,'source.mp4');

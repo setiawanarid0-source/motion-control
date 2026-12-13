@@ -13,7 +13,7 @@ import {motionFlyBillingWorkflow} from './runninghub-billing-evidence.js';
 import { cameraStatus, readCorrected, pruneOldJobs } from './camera-runtime.js';
 import { referenceAvailability, referenceFile, stageReferences, commitReferences, discardReferences, pruneReferences,
   configureReferenceMedia,resolvedReferenceAvailability,openRemoteReference,migrateReferences } from './history-references.js';
-import {createPrivateMediaBucket} from './private-media-bucket.js';
+import {createPrivateMediaBucket,retryMediaStartup} from './private-media-bucket.js';
 import {createTaskRegistry} from './task-registry.js';
 import {createMotionResultArchive} from './motion-result-archive.js';
 import {createMotionResultBucket, MOTION_VIDEO_RETENTION_MS,validProviderUrl} from './motion-result-bucket.js';
@@ -1674,6 +1674,7 @@ pruneOldJobs().catch(error=>console.warn('Camera job cleanup',error.message));
 // Free only completed/abandoned input copies, then migrate unexpired previews
 // with verified bucket receipts. Existing paid tasks never get resubmitted.
 function prepareMediaStorage(){
+  if(mediaStorageReady)return Promise.resolve(true);
   if(mediaStorageCheck)return mediaStorageCheck;
   if(Date.now()<mediaStorageRetryAt)return Promise.resolve(false);
   mediaStorageRetryAt=Date.now()+30000;
@@ -1689,12 +1690,12 @@ function prepareMediaStorage(){
     const disk=await fs.promises.statfs(DATA_DIR);
     console.info('Media storage readiness',JSON.stringify({bucket:privateMedia.ready,verification,metadataWritableBytes:65536,queues,references,
       availableBytes:Number(disk.bavail)*Number(disk.bsize)}));
-    mediaStorageReady=true;generationQueue.resume();return true;
+    generationQueue.resume();mediaStorageReady=true;return true;
   })().catch(error=>{console.warn('Media storage maintenance deferred',String(error.code||error.name||'Error').slice(0,50));return false;})
     .finally(()=>{mediaStorageCheck=null;});
   return mediaStorageCheck;
 }
-void prepareMediaStorage();
+void retryMediaStartup(prepareMediaStorage);
 void rifeReferenceUpload.prune().catch(error=>console.warn('RIFE upload cleanup',error.code||error.name));
 void runLongH3Deployment({queue:generationQueue,rootDir:DATA_DIR,token:process.env.VANTA_H3_LONG_BENCHMARK||''})
   .then(job=>{if(job)console.info('H3 long benchmark staged',JSON.stringify({jobId:job.jobId,stage:job.stage,reused:job.reused||false}));})
