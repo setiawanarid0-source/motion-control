@@ -54,7 +54,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   const notifications=createRentalNotifications(dir,origin);
-  const jobs=createVastJobs({dir,provider,origin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
+  const jobs=createVastJobs({dir,provider,origin,watch,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
     onAlert:(j,alert)=>{if(watch)void notifications.warn(j,alert).catch(()=>{});}});
   const owner=express.Router(),worker=express.Router();
   const delivery=createDelivery({dir,jobs,results,verify,updateLease});
@@ -149,18 +149,32 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       await Promise.allSettled([source?.release?.(),...[photo,video].filter(Boolean).map(f=>fs.promises.rm(f.path,{force:true}))]);
     }
   }
+  function receipt(src){
+    return {id:src.id,expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
+      photoName:src.spec.photoName,videoName:src.spec.videoName};
+  }
+  owner.get('/sources/:id',(req,res)=>res.json(receipt(jobs.source(req.params.id))));
   owner.post('/sources',requireReady,upload,async(req,res)=>{
-    const src=await stageSource(req);
-    res.status(201).json({id:src.id,expires:src.mediaExpires,photoName:src.spec.photoName,videoName:src.spec.videoName});
+    res.status(201).json(receipt(await stageSource(req)));
   });
   owner.post('/quotes',requireReady,upload,async(req,res)=>{
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
+    // Older clients explicitly rented by hourly rate alone. Never silently
+    // reinterpret their saved limit as an unlimited hourly search.
+    const hasBudget=Object.hasOwn(req.body ?? {},'maxBudget');
+    const budget=String(req.body?.maxBudget ?? '').trim().replace(',','.');
+    const maxBudget=hasBudget?Number(budget):undefined;
+    if(hasBudget && (!['number','string'].includes(typeof req.body.maxBudget) ||
+        !/^(?:\d+|\d*\.\d{1,2})$/.test(budget) ||
+        !(maxBudget>0) || !Number.isSafeInteger(Math.round(maxBudget*100))))
+      throw bad('Isi anggaran total dalam USD dengan maksimal dua angka desimal.');
     const hourly=String(req.body?.maxHour ?? '').trim().replace(',','.');
-    const maxHour=hourly?Number(hourly):DEFAULT_MAX_HOUR;
+    const maxHour=hourly?Number(hourly):hasBudget?null:DEFAULT_MAX_HOUR;
     const requested=req.body?.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
     const maxMinutes=typeof requested==='string' && /^\d+$/.test(requested.trim())?Number(requested):requested;
-    if((hourly && !/^\d*\.?\d+$/.test(hourly)) || !Number.isFinite(maxHour) || maxHour<=0)
+    if((req.body?.maxHour!=null && !['number','string'].includes(typeof req.body.maxHour)) ||
+        (hourly && (!/^\d*\.?\d+$/.test(hourly) || !Number.isFinite(maxHour) || maxHour<=0)))
       throw bad('Masukkan tarif per jam lebih dari nol.');
     if(!validLeaseMinutes(maxMinutes))
       throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
@@ -169,14 +183,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // and preserve the source pair and its original expression timings.
     const spec={...src.spec,photoEncoderBytes};
     const graph=withPhotoIdentity(jobs.graph(src));
-    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent);
+    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
     jobs.source(src.id);
     if(!offer){
-      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxMinutes,alternatives,availability});
+      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxBudget,maxMinutes,alternatives,availability});
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
-      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxMinutes});
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxBudget,maxMinutes});
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);

@@ -41,7 +41,15 @@
   .vast-credit-panel { padding: 16px; }
   #vastRefreshCredit { font-size: 12px; padding-inline: 10px; }
 }
-.vast-limits { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; margin: 14px 0; }
+.vast-limit-heading { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+#vastDuration { color:var(--studio-focus); font-weight:600; }
+#vastAuto { flex:none; color:var(--studio-text); border:0; background:none; font-size:13px; text-decoration:underline; min-height:40px; cursor:pointer; }
+.vast-limits, .vast-controls .vast-rate { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:end; gap:12px; margin:8px 0 14px; }
+.vast-controls .vast-rate { align-items:center; }
+.vast-controls .vast-rate input { margin:0; }
+.vast-controls .vast-limits label,.vast-controls .vast-rate { font-size:14px; }
+.vast-controls .vast-limits small,.vast-controls .vast-rate small { font-size:12px; }
+.vast-limits input, #vastHour { font-size:16px; }
 .vast-account-panel { max-width: 560px; }
 .vast-account-panel form { display: grid; gap: 10px; }
 #vastSearch { width: 100%; }

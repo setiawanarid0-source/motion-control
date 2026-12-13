@@ -814,6 +814,23 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   form.set('video',new Blob([fs.readFileSync(video)],{type:'video/mp4'}),'v.mp4');
   const receipt=await (await call('/o/sources',{method:'POST',body:form,headers:heads})).json();
   assert.equal(receipt.photoName,'p.png');assert.equal(blobs.size,2);assert.equal(creates,0);
+  assert.equal(receipt.duration,.25);
+  assert.deepEqual(await (await call('/o/sources/'+receipt.id)).json(),receipt);
+  assert.equal((await call('/o/sources/'+randomUUID())).status,410);
+  const budgetQuote=(maxBudget,maxHour=null,maxMinutes=35)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({sourceId:receipt.id,maxBudget,maxHour,maxMinutes,includeAlternatives:true})});
+  for(const invalid of [null,'',0,-1,[],[1],true,'0,0001','1e3','inf','1,2.3'])
+    assert.equal((await budgetQuote(invalid)).status,400);
+  const automatic=await (await budgetQuote('0,45')).json();
+  assert.equal(automatic.maxBudget,.45);assert.equal(automatic.maxHour,null);
+  assert.deepEqual(automatic.choices.map(o=>o.id),[42,45]);
+  assert.deepEqual((await (await budgetQuote(.45,'0,40')).json()).choices.map(o=>o.id),[42]);
+  for(const args of [[.01],[.45,null,1],[.45,.2]]){
+    const rejected=await (await budgetQuote(...args)).json();
+    assert.equal(rejected.state,'no_match');assert.equal(rejected.offer,undefined);
+    assert.equal(rejected.maxBudget,args[0]);assert.deepEqual(rejected.alternatives,[]);
+  }
+  assert.equal(creates,0);assert.equal(blobs.size,2);
   const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false,maxMinutes)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
     body:JSON.stringify({sourceId,maxHour,maxMinutes,includeAlternatives})});
   for(const value of [0,-1,'',null,true,[],1.5,'1e2','abc',Number.MAX_SAFE_INTEGER])
@@ -1822,4 +1839,101 @@ test('resource samples are strictly limited and never advance a stalled job, sam
   now+=3000;jobs.save(j,{progress:{unit:'bytes',at:now,value:100,max:200}});
   assert.equal(view().forecast.basis,'transfer');assert.equal(view().forecast.finishAt,now+3000);
   jobs.save(j,{verified:{fps:60}});assert.equal(view().forecast,null);
+});
+
+test('duration budgets consider fast expensive hourly offers without lifting explicit caps',async()=>{
+  const {rows}=comparison15s();
+  const source={...video(168),height:1920,photoEncoderBytes};
+  const requests=[];
+  const provider={search:async(_,ceiling)=>{requests.push(ceiling);return rows.filter(x=>x.hour<=ceiling);}};
+  const run=(rate=null,budget=.30,mins=45)=>findGpuOptions(provider,source,rate,mins,null,[],undefined,budget);
+  const result=await run();
+  assert.equal(requests[0],Infinity);
+  assert.equal(result.offer.name,'RTX 5090');
+  assert.equal(result.offer.estimatedSeconds,1016);
+  assert.equal(result.offer.estimatedCost,.2096);
+  assert.deepEqual(result.choices.map(x=>x.id),[2,3]);
+  assert.equal((await run(.4)).offer,undefined);
+  assert.equal((await run(.4,.30,60)).offer.name,'RTX 5080');
+  rows[1].hour=.80;
+  assert.equal((await run()).offer.id,2);
+  assert.equal((await run(.75)).offer.id,3);
+  const none=await run(null,.20);
+  assert.equal(none.offer,undefined);assert.equal(none.availability.lowestTotal,.2258);
+  assert.equal((await run(null,.30,16)).offer,undefined);
+  const api=createVastProvider(()=>'fixture',async(_,init)=>{
+    const body=JSON.parse(init.body);
+    assert.equal(body.dph_total,undefined);
+    assert.deepEqual(body.inet_down_cost,{eq:0});assert.deepEqual(body.inet_up_cost,{eq:0});
+    return Response.json({offers:[{...listing,dph_total:.80},{...listing,id:33,dph_total:.10,inet_up_cost:.01}]});
+  });
+  const open=await findGpuOptions(api,spec,null,60,null,[],undefined,.70);
+  assert.deepEqual(open.choices.map(o=>o.hour),[.80]);
+});
+
+test('a changed ETA, price or replacement cannot bypass the total or time limit',async t=>{
+  const {rows}=comparison15s(),src={...video(168),height:1920,photoEncoderBytes};
+  let inventory=rows,leases=0;
+  const provider={search:async()=>inventory,rent:async()=>++leases};
+  const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org'});
+  const limits={maxHour:null,maxBudget:.30,maxMinutes:45,spec:src};
+  const options=await findGpuOptions(provider,src,null,45,null,[],undefined,.30);
+  for(const changed of [{...rows[1],down:550},{...rows[1],hour:.81},{...rows[1],ingress:.01}]){
+    inventory=[changed,rows[2]];
+    const j=jobs.createQuote({...quote(),...limits,...options});
+    await jobs.generate(j);
+    assert.equal(leases,0);
+    assert.equal(j.quoteVersion,2);assert.equal(j.maxBudget,.30);
+    assert.ok(j.choices.every(o=>o.estimatedCost<=.30&&o.minutes<=45&&o.ingress===0));
+    await jobs.generate(j,1);
+    assert.equal(leases,0);
+  }
+  inventory=[rows[0]];
+  const j=jobs.createQuote({...quote(),...limits,...options});
+  await jobs.generate(j);
+  assert.equal(j.state,'expired');assert.equal(j.started,undefined);assert.equal(leases,0);
+  assert.deepEqual(j.alternatives,[]);
+});
+
+test('budget and time deadlines survive restart, with only an explicit extension increasing the budget',async t=>{
+  const {rows}=comparison15s(),src={...video(168),height:1920,photoEncoderBytes};
+  let now=1e12,leases=0,destroyed=[];
+  const provider={search:async()=>rows,rent:async()=>++leases,destroy:async id=>destroyed.push(id),listLabel:async()=>[]};
+  const config={dir:root(t),provider,origin:'https://example.org',clock:()=>now};
+  let jobs=createVastJobs(config);
+  for(const [budget,extend] of [[.30,false],[.30,true],[1,false]]){
+    const q=await findGpuOptions(provider,src,null,45,null,[],undefined,budget);
+    let j=jobs.createQuote({...quote(),...q,spec:src,maxHour:null,maxBudget:budget,maxMinutes:45});
+    const window=Math.min(45*60000,Math.floor(budget*3600000/q.offer.hour));
+    assert.equal(jobs.publicJob(j).rentalWindowMs,window);
+    await jobs.generate(j);jobs.event(j,'render','');
+    assert.equal(j.deadline,j.started+window);assert.equal(j.budgetDeadline,budget===.30);
+    assert.equal(jobs.publicJob(j).maxHour,null);
+    now=j.deadline-60000;
+    jobs=createVastJobs(config);j=jobs.get(j.id);
+    assert.equal(j.deadline,j.started+window);
+    const d=jobs.decisionOffer(j);
+    if(extend){
+      assert.ok(d.projectedTotal>budget);
+      jobs.decide(j,'extend',d.deadline);
+      jobs.decide(j,'extend',d.deadline);
+      assert.equal(j.deadline,d.deadline+600000);assert.equal(j.maxBudget,d.projectedTotal);
+    }
+    now=j.deadline-1;assert.equal(destroyed.length,leases-1);
+    now++;await jobs.tick();await jobs.tick();
+    assert.equal(j.state,'failed');assert.equal(destroyed.length,leases);
+    assert.match(j.error,budget===.30&&!extend?/anggaran/:/Batas waktu sewa/);
+  }
+  assert.deepEqual(destroyed,[1,2,3]);
+});
+
+test('the release timer fires at the approved deadline without a browser or monitor poll',async t=>{
+  const destroyed=[],dir=root(t);
+  const base={dir,provider:{destroy:async id=>destroyed.push(id)},origin:'https://example.org'};
+  const saved=createVastJobs(base);
+  const j=saved.createQuote({...quote(),maxBudget:.3});
+  saved.save(j,{instance:42,state:'render',started:Date.now()-1000,deadline:Date.now()+40,budgetDeadline:true});
+  const resumed=createVastJobs({...base,watch:true});
+  for(let i=0;i<100 && !destroyed.length;i++)await new Promise(resolve=>setTimeout(resolve,10));
+  assert.deepEqual(destroyed,[42]);assert.equal(resumed.get(j.id).state,'failed');
 });

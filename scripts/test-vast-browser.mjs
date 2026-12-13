@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
-import {compare,comparison15s,host,referenceRun,video as trialVideo} from './simulate-vast-cost.mjs';
+import {comparison15s,host,referenceRun,video as trialVideo} from './simulate-vast-cost.mjs';
+import {findGpuOptions} from '../vast/provider.js';
 
 const app=express(), jobs=[], quotes=[], rentals=[];
 const upload=multer().fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
@@ -44,20 +45,24 @@ let miss=false,generateMode='check',generationRequests=0;
 let releaseCheck;
 const holdGenerate=new Promise(resolve=>{releaseCheck=resolve;});
 app.post('/api/vast/sources',upload,(req,res)=>{
-  const receipt={id:'source-'+(uploads.length+1),expires:Date.now()+72*3600000,photoName:req.files.photo[0].originalname,videoName:req.files.video[0].originalname};
+  const receipt={id:'source-'+(uploads.length+1),expires:Date.now()+72*3600000,duration:21,photoName:req.files.photo[0].originalname,videoName:req.files.video[0].originalname};
   uploads.push(receipt);res.status(201).json(receipt);
 });
+app.get('/api/vast/sources/:id',(req,res)=>res.json(uploads.find(x=>x.id===req.params.id)));
 app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.is('application/json'),'application/json');
-  assert.ok(Number(req.body.maxHour)>=.35 && Number(req.body.maxHour)<=.85);
+  assert.ok(req.body.maxHour===null || (Number(req.body.maxHour)>=.35 && Number(req.body.maxHour)<=.85));
+  assert.ok(req.body.maxBudget>0);
   const src=uploads.find(u=>u.id===req.body.sourceId);assert.ok(src);
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
+  if(miss==='budget')return res.json({state:'no_match',maxHour:null,maxBudget:req.body.maxBudget,maxMinutes:req.body.maxMinutes,
+    availability:{checked:3,lowestTotal:.2096,shortestSeconds:4800},alternatives:[]});
   if(miss)return res.json({state:'no_match',maxHour:Number(req.body.maxHour),maxMinutes:Number(req.body.maxMinutes),
     availability:{transfer:{checked:7,paid:6,missing:1}},
     alternatives:miss===true?[{name:'GPU alternatif',ingress:0,egress:0,hour:.5,minutes:45,estimatedCost:.375,maxHour:.5,maxMinutes:60}]:[]});
   const job={id:'offer-'+(quotes.length+1),pricing:'hourly-free-transfer',sourceId:src.id,mediaExpires:src.expires,
-    maxHour:Number(req.body.maxHour),state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
+    maxHour:req.body.maxHour===null?null:Number(req.body.maxHour),maxBudget:req.body.maxBudget,state:'quoted',expires:Date.now()+300000,maxMinutes:Number(req.body.maxMinutes),
     spec:{width:1080,height:1920,duration:21,photoName:src.photoName,videoName:src.videoName},
     offer:{id:42,name:'GPU uji',cpuArch:'amd64',down:1100,setupMinutes:10,renderMinutes:34,transferEstimate:0,vram:96,ram:192,cores:16,disk:100,ingress:0,egress:0,hour:.313,minutes:44,estimatedCost:.2296}};
   if(job.maxHour===.39){
@@ -65,14 +70,16 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     job.spec={...job.spec,...trialVideo(1440)};
     const rows=[referenceRun.offer,host(2,.285,2,{machine_id:1}),host(3,.20,1,
       {gpu_name:'RTX 5070 Ti',gpu_mem_bw:734.6,inet_down:180})];
-    Object.assign(job,await compare(rows,job.spec,[referenceRun],job.maxHour,job.maxMinutes));
+    const result=await findGpuOptions({search:async()=>rows,jobHistory:()=>[referenceRun]},job.spec,job.maxHour,job.maxMinutes,null,[],undefined,job.maxBudget);
+    if(!result.offer)return res.json({...result,state:'no_match',maxHour:job.maxHour,maxMinutes:job.maxMinutes,maxBudget:job.maxBudget});
+    Object.assign(job,result);
   }
   if(job.maxHour===.85){
     const {spec,rows}=comparison15s();
     // A fifth offer saves only 33 more seconds at a much higher total.
     rows.push({...rows[1],id:5,machineId:5,hour:.85,memoryBandwidth:1500});
     job.spec={...job.spec,...spec};
-    Object.assign(job,await compare(rows,job.spec,[],job.maxHour,job.maxMinutes));
+    Object.assign(job,await findGpuOptions({search:async()=>rows},job.spec,job.maxHour,job.maxMinutes,null,[],undefined,job.maxBudget));
   }else if(job.maxHour>=.50){
     job.offer={...job.offer,gpuCount:1,machineId:21,estimate:{interrupted:true,missedMinutes:60,samples:0,down:300,coldGB:51}};
     job.choices=[job.offer,{...job.offer,id:43,name:'GPU ganda',machineId:22,gpuCount:2,vram:24,hour:.50,minutes:40,estimatedCost:.3334}];
@@ -100,7 +107,7 @@ app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
   }
   assert.equal(req.body.quoteVersion,2);assert.equal(req.body.offerId,77);
   rentals.push(req.params.id);
-  const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0};
+  const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0,rentalWindowMs:5400000};
   jobs.push(j);
   // The lease is recorded, but the proxy returns only part of its JSON response.
   if(generateMode==='lost')return res.status(202).type('json').end('{"id":');
@@ -139,9 +146,28 @@ try{
   assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
   const initial=page.url();
   const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');
+  const budget=page.locator('#vastBudget'),minutes=page.locator('#vastMinutes'),hour=page.locator('#vastHour');
+  // Single black VP8 frames. Chrome reads the real container duration even on
+  // runners without FFmpeg. Rebuild with one frame at 1/7 or 1/21 fps.
+  const webm={
+    7:'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAGrEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEUTbuMU6uEHFO7a1OsggGV7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEC7WAAAAAAAFlSua8muAQAAAAAAAEDXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhQGhO4YA4JCwgRC6gRCagQJVsIRVuYEBElTDZ9Bzc81jwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MDcuMDAwMDAwMDAwAB9DtnWn54EAo6KBAACAEAIAnQEqEAAQAAvHCIWFiJmEiD+CAAwNYAD+5rUAHFO7a5G7j7OBALeK94EB8YIBafCBAw==',
+    21:'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAGsEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHGTbuMU6uEElTDZ1OsggEUTbuMU6uEHFO7a1OsggGW7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmoCrXsYMPQkBNgIRMYXZmV0GETGF2ZkSJiEDUggAAAAAAFlSua8muAQAAAAAAAEDXgQFzxYgAAAAAAAAAAZyBACK1nIN1bmSIgQCGhVZfVlA4g4EBI+ODhQTjspIA4JCwgRC6gRCagQJVsIRVuYEBElTDZ9Bzc81jwItjxYgAAAAAAAAAAWfImEWjh0VOQ09ERVJEh4tMYXZjIGxpYnZweGfIoUWjiERVUkFUSU9ORIeTMDA6MDA6MjEuMDAwMDAwMDAwAB9DtnWo54EAo6OBAACAEAIAnQEqEAAQAABHCIWFiJmEiAICAAwNYAD+/6tQgBxTu2uRu4+zgQC3iveBAfGCAWnwgQM='
+  };
+  const clip=seconds=>({name:'driver.webm',mimeType:'video/webm',buffer:Buffer.from(webm[seconds],'base64')});
+  await video.setInputFiles(clip(7));
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
-  await video.setInputFiles({name:'driver.mp4',mimeType:'video/mp4',buffer:Buffer.from('fixture')});
   await vast.click();
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.30');
+  assert.equal(await minutes.inputValue(),'45');assert.equal(await hour.inputValue(),'');
+  await budget.fill('0,22');await minutes.fill('38');
+  await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('photo')});
+  assert.equal(await budget.inputValue(),'0,22');assert.equal(await minutes.inputValue(),'38');
+  await page.locator('#vastAuto').click();
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'45');
+  await video.setInputFiles(clip(21));
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='75');
+  assert.equal(await budget.inputValue(),'0.60');
+  assert.equal(uploads.length,0);
   assert.equal(page.url(),initial);
   assert.equal(await page.locator('#view-create input[type="file"]').count(),2);
   assert.ok(await page.locator('#imageDrop').isVisible() && await page.locator('#videoDrop').isVisible());
@@ -173,15 +199,17 @@ try{
   assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
   await page.locator('#vastOpenWorkflow').click();
   assert.equal(await vast.getAttribute('aria-pressed'),'true');
-  const minutes=page.locator('#vastMinutes');
-  assert.equal(await minutes.inputValue(),'60');
+  assert.equal(await minutes.inputValue(),'75');
+  await budget.fill('0,001');await page.locator('#vastSearch').click();
+  await page.locator('#vastFeedback').getByText(/dua angka desimal/).waitFor();
+  await budget.fill('0,60');
   await minutes.fill('0');await page.locator('#vastSearch').click();
   await page.locator('#vastFeedback').getByText(/menit bulat/).waitFor();
   assert.equal(uploads.length,0);assert.equal(quotes.length,0);
   await minutes.fill('90');assert.ok(await minutes.evaluate(input=>input.checkValidity()));
   await page.locator('#vastSearch').click();
   await firstRequest;
-  assert.equal(quotes[0].maxHour,.40);assert.equal(quotes[0].maxMinutes,90);
+  assert.equal(quotes[0].maxHour,null);assert.equal(quotes[0].maxMinutes,90);assert.equal(quotes[0].maxBudget,.6);
   // Drag/drop updates the common source state even if input.files still holds the earlier photo.
   await page.locator('#imageDrop').evaluate(drop=>{
     const data=new DataTransfer();data.items.add(new File(['replacement'],'photo2.png',{type:'image/png'}));
@@ -191,7 +219,12 @@ try{
   await page.locator('#vastSearch:enabled').waitFor();
   assert.ok(await page.locator('#vastGenerate').isDisabled());
   assert.ok(await page.locator('#vastSelected').isHidden());
-  assert.equal(await minutes.inputValue(),'60','Replacing a saved reference starts a fresh lease window');
+  assert.equal(await minutes.inputValue(),'90','Replacing only a photo keeps the video settings');
+  await budget.fill('0.20');miss='budget';await page.locator('#vastSearch').click();
+  await page.locator('#vastOptions').getByText(/0,2096/).waitFor();
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  assert.equal(await hour.inputValue(),'');
+  await budget.fill('0,60');await hour.fill('0.40');
   miss='offline';await page.locator('#vastSearch').click();
   await page.getByText('Vast.ai sedang tidak bisa dihubungi.',{exact:true}).waitFor();
   assert.notEqual(await page.locator('#vastFeedback').getAttribute('data-error'),null);
@@ -205,7 +238,7 @@ try{
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   miss=false;await page.getByRole('button',{name:/Cari dengan batas.*0,50/}).click();
   await page.locator('#vastGenerate:enabled').waitFor();
-  assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.mp4'],['photo2.png','driver.mp4']]);
+  assert.deepEqual(quotes.map(q=>[q.spec.photoName,q.spec.videoName]),[['photo1.png','driver.webm'],['photo2.png','driver.webm']]);
   assert.match(await page.locator('#vastSpecs').innerText(),/Estimasi biaya sewa/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Gratis/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,2296/);
@@ -249,8 +282,8 @@ try{
   assert.equal(rentals.length,0);assert.equal(quotes.length,2);
   assert.match(await page.locator('#vastSpecs').innerText(),/68 menit/);
   assert.ok(await page.locator('#vastComparison').isHidden());
-  assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 60 menit/);
-  assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Batas efektif\s+90 menit/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Anggaran per video\s+US\$0,60/);
   assert.match(await page.locator('#vastHardware').innerText(),/RAM tidak tercantum/);
   assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
   generateMode='error';
@@ -409,7 +442,7 @@ try{
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(quotes.at(-1).sourceId,uploads[1].id);
   assert.equal(quotes.at(-1).maxHour,.55);assert.equal(quotes.at(-1).maxMinutes,90);
-  assert.match(await page.locator('#vastSpecs').innerText(),/Sewa awal 90 menit/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Batas efektif\s+90 menit/);
   assert.ok(await page.locator('#vastList').isHidden());
   assert.equal(await page.locator('#vastSelection').innerText(),'Rekomendasi Vanta');
   await page.locator('#vastAlternatives summary').click();
@@ -437,7 +470,8 @@ try{
   await page.locator('#vastHour').fill('');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
-  assert.equal(quotes.at(-1).maxHour,.4);
+  assert.equal(quotes.at(-1).maxHour,null);
+  assert.equal(quotes.at(-1).maxBudget,.60);
   assert.ok(await page.locator('#vastAlternatives').isHidden());
   const previous=quotes.at(-1);
   previous.pricing='hourly';
@@ -451,20 +485,25 @@ try{
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);assert.equal(rentals.length,1);
   const beforeComparison=generationRequests;
+  await budget.fill('1.20');
   await minutes.fill('60');
   await page.locator('#vastHour').fill('0.39');
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastOptions').getByText(/169 menit 34 detik/).waitFor();
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  await minutes.fill('180');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);
   assert.equal(await page.locator('#vastList input:checked').inputValue(),'2');
   assert.ok(await page.locator('#vastList').isHidden());
-  assert.match(await page.locator('#vastSelection').innerText(),/Belum ada GPU/);
+  assert.equal(await page.locator('#vastSelection').innerText(),'Rekomendasi Vanta');
   await page.locator('#vastAlternatives summary').click();
   assert.match(await page.locator('#vastList label').first().innerText(),/Paling hemat · Tercepat/);
   assert.equal(await page.locator('#vastPriority').count(),0);
   assert.match(await page.locator('#vastComparison').innerText(),/lebih hemat dan .*lebih cepat/);
   assert.match(await page.locator('#vastHardware').textContent(),/Proyeksi dari 1 render 1× GPU/);
-  assert.match(await page.locator('#vastLeaseNote').innerText(),/110 menit.*sudah dihitung dalam total/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/180 menit/);
   const hardware=page.locator('#vastHardware');
   assert.match(await hardware.textContent(),/13 segmen H3.*1.544 frame diproses.*3.600 frame akhir/);
   assert.match(await hardware.textContent(),/10.174 detik/);
@@ -474,7 +513,7 @@ try{
       assert.ok(await page.locator(id).evaluate(n=>n.scrollWidth<=n.clientWidth+1),id+' overflows at '+width);
     }
   }
-  await minutes.fill('175');
+  await minutes.fill('185');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   assert.equal(uploads.length,2);
@@ -482,10 +521,11 @@ try{
   await page.locator('#vastList input[value="1"]').check();
   assert.match(await page.locator('#vastComparison').innerText(),/lebih mahal dan .*lebih lambat/);
   assert.match(await page.locator('#vastSpecs').innerText(),/0,8253/);
-  assert.match(await page.locator('#vastLeaseNote').innerText(),/2× RTX 5080 diperkirakan selesai dalam 170 menit/);
-  assert.equal(await minutes.inputValue(),'175');
+  assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
+  assert.equal(await minutes.inputValue(),'185');
   await minutes.fill('60');
   await page.locator('#vastHour').fill('0.85');
+  await budget.fill('0,45');
   await page.locator('#vastSearch').click();
   await page.locator('#vastGenerate:enabled').waitFor();
   const searches=quotes.length;
@@ -497,8 +537,9 @@ try{
   assert.equal(await selection.innerText(),'Rekomendasi Vanta');
   assert.equal(await selectedId(),'2');
   assert.match(await page.locator('#vastSpecs').innerText(),/27 menit 21 detik/);
-  assert.match(await page.locator('#vastComparison').innerText(),/RTX 5080.*40 menit 23 detik.*59,6%.*0,0165.*5,1%/);
-  assert.match(await page.locator('#vastLeaseNote').innerText(),/lebih murah.*melewati batas sewa/);
+  assert.match(await page.locator('#vastComparison').innerText(),/RTX 5090.*0,0412 lebih hemat dan 33 detik lebih lambat/);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/anggaran tercapai sebelum 60 menit/);
+  assert.equal(await page.locator('#vastList input[value="1"]').count(),0,'Late offers cannot be rented');
   for(const width of [360,800,1280]){
     await page.setViewportSize({width,height:900});
     assert.ok(await page.locator('#vastList').isHidden());
@@ -509,10 +550,10 @@ try{
       assert.ok(await page.locator(id).evaluate(n=>n.scrollWidth<=n.clientWidth+1),id+' overflows at '+width);
     }
     await alternatives.click();
-    await page.locator('#vastList input[value="1"]').check();
+    await page.locator('#vastList input[value="3"]').check();
     assert.equal(await selection.innerText(),'Pilihan Anda');
-    assert.match(await page.locator('#vastSpecs').innerText(),/0,322/);
-    assert.match(await page.locator('#vastLeaseNote').innerText(),/8 menit.*persetujuan/);
+    assert.match(await page.locator('#vastSpecs').innerText(),/0,3433/);
+    assert.match(await page.locator('#vastSpecs').innerText(),/60 menit/);
     assert.equal(await minutes.inputValue(),'60');
     assert.equal(await page.locator('#vastHour').inputValue(),'0.85');
     await page.getByRole('button',{name:'Kembali ke rekomendasi'}).click();
@@ -528,6 +569,19 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,beforeComparison);
   assert.equal(rentals.length,1);
+  // A staged input from the hourly-only version has no saved duration or budget.
+  await page.evaluate(()=>{
+    sessionStorage.removeItem('vanta.vast.selectedQuote');
+    const key='vanta.vast.savedSource';
+    const {id,expires,photoName,videoName}=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.setItem(key,JSON.stringify({id,expires,photoName,videoName}));
+  });
+  await page.reload();
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.60');
+  assert.equal(await minutes.inputValue(),'75');
+  assert.equal(await hour.inputValue(),'0.85');
+  assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
+  assert.equal(generationRequests,beforeComparison);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
   await balance.getByText(/0,00/).waitFor();

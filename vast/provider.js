@@ -9,6 +9,21 @@ export function validLeaseMinutes(minutes, now=Date.now()) {
   return Number.isSafeInteger(minutes) && minutes>0 && Number.isFinite(new Date(now+minutes*60000).getTime());
 }
 export const PRICING_POLICY = 'hourly-free-transfer';
+// Only a budget-backed request may opt out of the per-machine price ceiling.
+// Infinity stays internal to the search. Persist null for an empty hourly field.
+export function hourlyLimit(maxHour,maxBudget) {
+  return maxHour ?? (maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
+}
+export function rentalWindowMs(offer,maxMinutes,maxBudget) {
+  const requested=maxMinutes*60000;
+  if(maxBudget==null)return requested;
+  return Math.min(requested, Math.floor(maxBudget*3600000/offer.hour));
+}
+export function fitsBudget(offer,maxMinutes,maxBudget) {
+  if(maxBudget==null)return true; // Existing hourly-only quotes.
+  return maxBudget>0 && Number.isFinite(maxBudget) && offer.estimatedCost<=maxBudget &&
+    offer.estimatedSeconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
+}
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
 
 function freeTransfer(offer) {
@@ -71,15 +86,22 @@ function recommend(pool,maxMinutes) {
 }
 
 // Keep each host / card-count combination once, even if Vast changes its listing ID.
-function shortlist(rows, recent, spec, history, maxMinutes) {
+function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   const keys=new Set(), seen=new Set(recent);
-  const unique=rows.map(o=>estimateOffer(o,spec,history))
-    .sort(byCompletionCost).filter(o=>{
+  const priced=rows.map(o=>estimateOffer(o,spec,history)).sort(byCompletionCost);
+  const unique=priced.filter(o=>{
+    if(!fitsBudget(o,maxMinutes,maxBudget))return false;
     const key=o.machineId+':'+(o.gpuCount ?? 1);
     if(keys.has(key))return false;
     keys.add(key);
     return true;
   });
+  if(!unique.length){
+    const timely=priced.find(o=>o.estimatedSeconds<=maxMinutes*60);
+    const fastest=priced.filter(o=>o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
+    return {alternatives:[],availability:{checked:priced.length,lowestTotal:timely?.estimatedCost,
+      shortestSeconds:fastest?.estimatedSeconds}};
+  }
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
   // Reserve space for a useful comparison even if the fastest option or
@@ -103,11 +125,16 @@ function shortlist(rows, recent, spec, history, maxMinutes) {
 }
 
 // Only rank after price, hardware, transfer and repeat-search checks.
-export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows) {
+export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
+  maxHour=hourlyLimit(maxHour,maxBudget);
   const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap)).sort(compareOffers);
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
-  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes);
+  if(selected.length)return shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes,maxBudget);
+  if(maxBudget!=null){
+    const transfer=await provider.transferSummary?.(spec,maxHour,excludedId,maxMinutes).catch(()=>null);
+    return {availability:{checked:0,transfer},alternatives:[]};
+  }
 
   const [wider,comparison]=await Promise.allSettled([
     search(Infinity),

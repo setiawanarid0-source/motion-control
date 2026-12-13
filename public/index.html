@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
-  <link rel="stylesheet" href="/vast-akatz.css?v=e3-auto-1" />
+  <link rel="stylesheet" href="/vast-akatz.css?v=e3-budget-1" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
 </head>
 <body>
@@ -154,11 +154,17 @@
             <div id="vastControls" class="vast-controls" hidden>
               <p id="vastSetupState" role="status">Memeriksa akun Vast.ai…</p>
               <button type="button" id="vastOpenPool" class="ghost-btn" hidden>Buka Account Pool</button>
-              <div class="vast-limits">
-                <label for="vastHour">Tarif maksimum per mesin <small>USD/jam</small><input id="vastHour" type="text" inputmode="decimal" value="0.40" placeholder="0.40"></label>
-                <label for="vastMinutes">Batas sewa awal <small>Menit</small><input id="vastMinutes" type="number" inputmode="numeric" value="60" min="1" step="1" required></label>
+              <div class="vast-limit-heading">
+                <p id="vastDuration" role="status">Pilih foto dan video untuk mengisi batas otomatis.</p>
+                <button type="button" id="vastAuto" hidden>Atur ulang</button>
               </div>
-              <p>Vanta otomatis memilih mesin berdasarkan waktu dan biaya sampai MP4 diterima. Tarif mencakup 1 atau 2 GPU dan disk. Transfer gratis. Tarif kosong menggunakan US$0,40/jam.</p>
+              <div class="vast-limits">
+                <label for="vastBudget">Anggaran total <small>USD per video</small><input id="vastBudget" type="text" inputmode="decimal" placeholder="Otomatis" required></label>
+                <label for="vastMinutes">Batas sewa awal <small>Menit</small><input id="vastMinutes" type="number" inputmode="numeric" placeholder="Otomatis" min="1" step="1" required></label>
+              </div>
+              <label class="vast-rate" for="vastHour"><span>Tarif maksimum <small>USD/jam · opsional</small></span><input id="vastHour" type="text" inputmode="decimal" placeholder="Semua tarif"></label>
+              <p>Kosongkan tarif agar Vanta membandingkan semua harga berdasarkan waktu dan biaya hingga MP4 diterima. Disk dan 1 atau 2 GPU sudah termasuk. Transfer gratis.</p>
+              <p>Vanta meminta pelepasan GPU saat estimasi biaya mencapai anggaran atau waktu habis, mana yang lebih dulu. Tagihan akhir mengikuti Vast.ai.</p>
               <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
               <p id="vastFeedback" role="status"></p>
@@ -460,8 +466,8 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=e3-billing-2" defer></script>
-  <script src="/app.js?v=20261212-billing" defer></script>
+  <script src="/vast-akatz.js?v=e3-budget-1" defer></script>
+  <script src="/app.js?v=20261213-budget-1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
   <aside id="vastDecisions" aria-label="Keputusan biaya render" hidden></aside>
