@@ -13,12 +13,13 @@ function median(values){
   return (sorted[Math.floor(sorted.length/2)]+sorted[Math.floor((sorted.length-1)/2)])/2;
 }
 
-// Mirror turbo8-calibrated: a continuation reads five frames of context.
+// New quotes record the actual H3 lengths. Historical E v3 measurements
+// without this value used a shorter final segment on the 17n+5 grid.
 // Padding takes H3 time, but is trimmed before RIFE sees the frames.
 function work(spec) {
   const segments=segmentsFor(spec.frames);
   const last=spec.frames-(segments-1)*stride;
-  const modelFrames=(segments-1)*windowFrames+Math.max(56,h3ModelFrames(last));
+  const modelFrames=spec.h3ModelFrames ?? ((segments-1)*windowFrames+Math.max(56,h3ModelFrames(last)));
   const outputFrames=Math.floor(spec.frames*5/2);
   const pixels=spec.width*spec.height;
   return {frames:spec.frames,segments,modelFrames,outputFrames,pixels};
@@ -36,7 +37,8 @@ function planRender(offer, target, rows) {
     positive(j.phaseMs?.render) && positive(j.phaseMs.rife) &&
     Number.isFinite(j.phaseMs.encode??0) && (j.phaseMs.encode??0)>=0);
   const sameCount=comparable.filter(j=>(j.offer.gpuCount??1)===(offer.gpuCount??1));
-  const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && j.spec.frames===target.frames);
+  const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && j.spec.frames===target.frames &&
+    work(j.spec).modelFrames===modelFrames);
   const onMachine=rows=>{
     const local=rows.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId));
     return local.length?local:rows;

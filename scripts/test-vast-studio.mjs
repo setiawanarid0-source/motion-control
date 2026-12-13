@@ -9,9 +9,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
-import { compactGraph, nativeGraph, models, verifyOutput, withPhotoIdentity, photoEncoderBytes } from '../vast/workflow.js';
+import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
-import { performancePrompt } from '../h3-akatz-turbo8-performance.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions } from '../vast/provider.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
@@ -36,7 +35,10 @@ test('a capped guide avoids a full tensor clone but partial slices still take ef
   const compact=()=>compactGraph(g,{frames,outputFrames:515},true);
   const part=compact();
   assert.equal(part[1000].inputs.frame_load_cap,124);
-  assert.deepEqual(part[1005].inputs['ref_videos.ref_video_1'],['1000',0]);
+  assert.deepEqual(part[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
+  assert.deepEqual(part[1003].inputs.image1,['1000',0]);
+  assert.deepEqual(part[1001].inputs.image,['1000',0]);
+  assert.equal(part[1042].inputs.amount,37);
   assert.equal(part[1006],undefined);
   assert.equal(part[1040].inputs.frame_load_cap,87);
   assert.equal(part[1041].inputs.batch_index,86);
@@ -54,30 +56,28 @@ test('a capped guide avoids a full tensor clone but partial slices still take ef
   assert.deepEqual(compact()[1006],g[1006]);
 });
 
-test('E v3 reuses one baseline photo caption across all segments without replacing smile and blink timings',()=>{
+// Fingerprints from the original 4970111b RunningHub builder before adding
+// RIFE. Only replace the two receipt-based LoRA loaders with the Vast ones.
+test('Turbo8 texture E matches 10 Dec #135 for both photo grids, audio and long continuations',()=>{
+  for(const [width,height,totalFrames,hasAudio,digest] of [
+    [862,1536,206,true,'28b2f6fd996430eac6c3b9aa163cf4e285ba84e8f81e7b753c1382250b25e3f6'],
+    [1080,1080,48,true,'26cfbab6fc2e34c754c30ad9f8249929f4c15bb44e973251b04c53b47b17876d'],
+    [1620,2880,504,false,'8056c5ff71b6d326130d18db7ee21637f6dba9316319b0636de05f3605ab811f'],
+    [768,1366,1440,true,'f1d446ac7f5e7d7d92a6ba3ae8529a7edea3f3f160360ef70f88b4234bbf22be']
+  ]){
+    const source={...h3PhotoPlan(width,height),fps:24,totalFrames,hasAudio};
+    assert.equal(hash(JSON.stringify(originalEGraph(source))),digest);
+  }
+});
+
+test('the photo caption and the original video guide go directly to each texture E segment',()=>{
   const files={imageName:'photo.png',videoName:'guide.mp4',localModels:true,
     characterLoraFile:'character.safetensors',turboLoraFile:'turbo.safetensors'};
-  for (const frames of [6,124,125,168,206,243,244,360,362,363,504,720,1440]) {
-    const expressionCues=Array(Math.ceil(frames/2)).fill(0);
-    expressionCues.fill(4,6,14); // smile, first segment
-    expressionCues.fill(8,68,70); // blink, second segment
-    const source={...h3PhotoPlan(768,1366),fps:24,totalFrames:frames,hasAudio:true,expressionCues};
+  for(const frames of [6,124,125,168,206,243,244,360,362,363,504,720,1440]){
+    const source={...h3PhotoPlan(862,1536),fps:24,totalFrames:frames,hasAudio:true,expressionCues:[8,4,4,4]};
     const baseline=turbo8GraphForInputs({...files,source:{...source,akatzRecipe:'turbo8'}});
-    const windows=turbo8TemporalPlan({...source,akatzRecipe:'turbo8-calibrated'}).segments;
-    const staged=nativeGraph(source);
-    const legacy=structuredClone(staged);
-    for(const key of [85,86,87])delete legacy[key];
-    for(const window of windows){
-      const ref=legacy[window.base+5].inputs;
-      const [join]=ref.prompt;
-      ref.prompt=performancePrompt(window,expressionCues);
-      delete legacy[join];
-    }
-    const before=structuredClone(legacy);
-    assert.deepEqual(withPhotoIdentity(legacy),staged);
-    assert.deepEqual(legacy,before);
-    assert.deepEqual(withPhotoIdentity(staged),staged);
-    const cfg={frames,outputFrames:Math.floor(frames*2.5)};
+    const windows=turbo8TemporalPlan({...source,akatzRecipe:'turbo8-texture'}).segments;
+    const staged=nativeGraph(source), cfg={frames,outputFrames:Math.floor(frames*2.5)};
     for(const graph of [staged,compactGraph(staged,cfg,true),compactGraph(staged,cfg,false)]){
       for(const id of [85,86,87])assert.deepEqual(graph[id],baseline[id]);
       assert.equal(Object.values(graph).filter(n=>n.class_type==='TextGenerate').length,1);
@@ -86,25 +86,26 @@ test('E v3 reuses one baseline photo caption across all segments without replaci
       assert.deepEqual(graph[87].inputs.string_b,['86',0]);
       assert.match(graph[87].inputs.string_a,/Do not borrow the video performer identity/);
       assert.match(graph[87].inputs.string_a,/blinks.*smiles/);
-      for(const window of windows){
-        const {inputs}=graph[window.base+5];
-        const [id,port]=inputs.prompt;
-        assert.equal(port,0);
-        assert.equal(graph[id].class_type,'StringConcatenate');
-        assert.deepEqual(graph[id].inputs.string_a,['87',0]);
-        const timing=graph[id].inputs.string_b;
-        assert.equal(timing,performancePrompt(window,expressionCues));
-        if(frames>=168 && window.base===1000)assert.match(timing,/smiling from 0\.50/);
-        if(frames>=168 && window.base===1040)assert.match(timing,/eyelids narrow around 0\.75 s/);
-        assert.deepEqual(inputs['ref_images.ref_image_1'],['31',0]);
+      assert.equal(graph[8].inputs.shift_video,6);
+      assert.equal(graph[8].inputs.shift_audio,3);
+      assert.deepEqual(graph[32].inputs.image,['33',0]);
+      assert.deepEqual(graph[33].inputs.image,['30',0]);
+      assert.equal(graph[33].inputs.width,1080);
+      assert.equal(graph[33].inputs.height,1924);
+      assert.equal(Object.keys(graph).some(id=>id.startsWith('photo_prompt_')),false);
+      for(const {base,inputFrames} of windows){
+        const {inputs}=graph[base+5];
+        assert.equal(inputs.length,124);
+        assert.deepEqual(inputs.prompt,['87',0]);
+        assert.deepEqual(inputs['ref_images.ref_image_1'],['32',0]);
+        assert.deepEqual(inputs['ref_videos.ref_video_1'],[String(base+3),0]);
+        assert.equal(graph[base+2].inputs.amount,Math.max(1,124-inputFrames));
       }
     }
-    delete legacy[30];
-    assert.throws(()=>withPhotoIdentity(legacy),/Panduan foto/);
   }
 });
 
-test('the verified caption model is included once in E v3 setup and disk planning',()=>{
+test('the verified caption model is included once in texture E setup and disk planning',()=>{
   const files=models.filter(m=>m.path==='text_encoders/qwen3.5_9b_w4a8_gptq.safetensors');
   assert.equal(files.length,1);
   assert.ok(files[0].url.endsWith('/'+files[0].path));
@@ -121,7 +122,7 @@ test('the verified caption model is included once in E v3 setup and disk plannin
   assert.ok(needs({...long,photoEncoderBytes}).diskGB>needs(long).diskGB);
 });
 
-test('E v3 native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
+test('Texture E native weights, five-frame continuity and a single true RIFE output for several durations',()=>{
   for (const frames of [6,167,168,480,504,1440]) for (const audio of [false,true]) {
     const g=nativeGraph({...h3PhotoPlan(1080,1920),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:audio,seed:1});
     const small=compactGraph(g,{frames,outputFrames:Math.floor(frames*2.5)},true);
@@ -846,7 +847,30 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const r=await again('0,50',receipt.id,false,'90');const q=await r.json();assert.equal(q.maxMinutes,90);assert.equal(r.status,201,JSON.stringify(q));
   assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
+  assert.equal(q.spec.revision,revision);
+  assert.equal(q.spec.h3ModelFrames,124);
+  assert.equal(q.offer.estimate.modelFrames,124);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
+  // A quoted E v3 graph must not run under a new label or its shorter estimate.
+  const staged=studio.jobs.source(receipt.id);
+  const legacy={...staged.spec,cues:42};
+  delete legacy.revision;delete legacy.h3ModelFrames;
+  const legacyGraph={8:{inputs:{shift_video:12}}};
+  const stale=studio.jobs.createQuote({...quote(),spec:legacy,graph:legacyGraph,photo:staged.photo,video:staged.video});
+  const blocked=await call('/o/jobs/'+stale.id+'/generate',{method:'POST',headers:heads});
+  assert.equal(blocked.status,410);
+  assert.match((await blocked.json()).error,/Cari GPU lagi/);
+  let downloads=0;
+  media.download=async(file,destination)=>{
+    assert.equal(file.key,staged.photo.key);downloads++;
+    fs.writeFileSync(destination,blobs.get(file.key));
+  };
+  const refreshed=await (await again(.50,stale.id)).json();
+  assert.equal(downloads,1);
+  assert.equal(creates,0);assert.equal(blobs.size,2);
+  assert.deepEqual(refreshed.spec,q.spec);
+  assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),studio.jobs.graph(staged));
+  assert.deepEqual(studio.jobs.graph(stale),legacyGraph);
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
   assert.deepEqual(q.choices.map(o=>o.id),[42,45]);
   await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
@@ -880,7 +904,10 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal(manifest.spec.photoEncoderBytes,photoEncoderBytes);
   assert.deepEqual(manifest.graph[86].inputs.image,['30',0]);
-  assert.deepEqual(manifest.graph[manifest.graph[1005].inputs.prompt[0]].inputs.string_a,['87',0]);
+  assert.equal(manifest.revision,revision);
+  assert.deepEqual(manifest.graph[1005].inputs.prompt,['87',0]);
+  assert.equal(manifest.graph[8].inputs.shift_video,6);
+  assert.equal(manifest.graph[1005].inputs.length,124);
   assert.ok(manifest.models.some(m=>m.path==='text_encoders/'+manifest.graph[85].inputs.clip_name));
   assert.equal(manifest.hostRamGiB,pair.ram);
   assert.ok(manifest.packages.wheels.length>0);
@@ -1541,10 +1568,18 @@ test('reference replay includes MP4 handoff and H3 padding for short, medium and
   const single=projections().filter(o=>o.gpuCount===1);
   assert.deepEqual(single.map(o=>[o.segments,o.modelFrames,o.outputFrames]),
     [[2,180,420],[2,214,515],[4,496,1200],[7,800,1800],[10,1172,2700],[13,1544,3600]]);
-  for(const frames of [6,56,124,125,243,244,480,720,1080,1440]){
+  // This historical run used only 214 H3 frames. Under the restored
+  // recipe it needs 248. Do not price it as the same exact render.
+  const restored=estimateOffer(referenceRun.offer,{...video(206),h3ModelFrames:248},[referenceRun]);
+  assert.equal(restored.estimate.modelFrames,248);
+  assert.equal(restored.estimate.samples,0);
+  assert.equal(restored.estimate.scaledSamples,1);
+  assert.ok(restored.estimatedSeconds>replay.estimatedSeconds);
+  for(const frames of [6,56,124,125,168,206,243,244,360,480,504,720,1080,1440]){
     const spec=video(frames);
     const graph=nativeGraph({...h3PhotoPlan(1080,1926),inferenceProfile:'akatz-v1.5-native4-ref2v',fps:24,totalFrames:frames,hasAudio:false,seed:1});
     const nodes=Object.values(graph).filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
+    spec.h3ModelFrames=(1+Math.ceil(Math.max(0,frames-124)/119))*124;
     const plan=estimateOffer(referenceRun.offer,spec,[referenceRun]);
     assert.equal(plan.estimate.segments,nodes.length);
     assert.equal(plan.estimate.modelFrames,nodes.reduce((n,node)=>n+node.inputs.length,0));

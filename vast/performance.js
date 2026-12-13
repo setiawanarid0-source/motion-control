@@ -42,7 +42,9 @@ function sample(j) {
   const elapsed=deliveryElapsed(j);
   return {started:j.started,state:j.state,verified,failure,phaseMs,
     ...(failure==='timeout'?{leaseExpired:true,deadline:j.deadline}:{}),
-    spec:{width:s.width,height:s.height,frames:s.frames},
+    spec:{width:s.width,height:s.height,frames:s.frames,
+      ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
+      ...(positive(s.photoEncoderBytes)?{photoEncoderBytes:s.photoEncoderBytes}:{})},
     offer:{machineId:o.machineId,name:o.name.slice(0,100),gpuCount:o.gpuCount??1,
       memoryProfile:o.memoryProfile.slice(0,64),compact16:!!o.compact16,
       estimatedSeconds:positive(o.estimatedSeconds)?o.estimatedSeconds:undefined,
