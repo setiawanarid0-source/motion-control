@@ -1334,6 +1334,8 @@ function updateDirectE(){
     'Tanpa media, Vanta menyimpan template 15 detik, potret 1080 × 1920 dengan audio. Pilih foto dan video di atas untuk membuat Canvas yang sesuai.';
   $('#directESave').disabled=partial||state.savingCanvas||!!state.submission;
   $('#directEDownload').disabled=partial||state.savingCanvas;
+  $('#directEResumePanel').hidden=both||partial;
+  $('#directEResume').disabled=both||partial||!!state.savingCanvas||!!state.submission;
 }
 async function exportDirectE(action){
   if(state.savingCanvas||state.workflow!=='runninghubE60')return;
@@ -1341,18 +1343,19 @@ async function exportDirectE(action){
   if(!!image!==!!video)return;
   const data=new FormData();
   data.append('action',action);data.append('accountId',accountId);
+  if(action==='resume')data.append('canvasId',$('#directEId').value.trim());
   if(image){data.append('referenceImage',image);data.append('videoReference',video);}
   const status=$('#directEStatus');
   state.savingCanvas=true;updateGenerate();
-  status.textContent=action==='save'?'Menyimpan di RunningHub tanpa render…':'Menyusun JSON…';
+  status.textContent=action==='resume'?'Memeriksa ID tanpa render…':action==='save'?'Menyimpan di RunningHub tanpa render…':'Menyusun JSON…';
   try{
     const response=await fetch('/api/workflows/minimaxH3Akatz/direct-e60',{method:'POST',body:data,
       headers:{'X-Vanta-Device':getDeviceId()}});
     if(!response.ok)throw Error((await response.json().catch(()=>({}))).error||'Canvas belum terverifikasi. Periksa sesi RunningHub.');
-    if(action==='save'){
+    if(action!=='download'){
       const result=await response.json();
       status.textContent=(result.reused?'Sudah tersimpan':'Tersimpan')+' di '+result.account+' · '+result.name+
-        ' · ID '+result.id+'. Buka workflow di RunningHub untuk menguji. Render belum dimulai.';
+        ' · ID '+result.id+(result.nodes?' · '+result.nodes+' node, '+result.links+' sambungan terverifikasi':'')+'. Buka workflow di RunningHub untuk menguji. Render belum dimulai.';
     }else{
       const file=await response.blob(),url=URL.createObjectURL(file),link=document.createElement('a');
       link.href=url;link.download=response.headers.get('Content-Disposition')?.match(/filename="([\w.-]+)"/)?.[1]||'VANTA-Akatz-E60-RunningHub.json';
@@ -1363,6 +1366,7 @@ async function exportDirectE(action){
   }catch(error){status.textContent=error.message;}
   finally{state.savingCanvas=false;updateGenerate();}
 }
+$('#directEResume').onclick=()=>exportDirectE('resume');
 $('#directESave').onclick=()=>exportDirectE('save');
 $('#directEDownload').onclick=()=>exportDirectE('download');
 $('#akatzRecipeSelect')?.addEventListener('change',()=>{

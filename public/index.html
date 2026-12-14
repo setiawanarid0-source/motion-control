@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113-rh-e60-20261214" />
+  <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113-rh-e60-20261214-2" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
   <link rel="stylesheet" href="/vast-akatz.css?v=e3-budget-1" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
@@ -151,6 +151,13 @@
                 <button id="directESave" class="secondary-btn" type="button">Simpan template ke RunningHub</button>
                 <button id="directEDownload" class="ghost-btn" type="button">Unduh JSON</button>
               </div>
+              <details id="directEResumePanel">
+                <summary>Sudah menerima ID template?</summary>
+                <p>Masukkan ID dari Vanta. Hanya draft kosong yang akan diisi. Workflow yang berbeda tetap aman.</p>
+                <label for="directEId">ID template RunningHub</label>
+                <input id="directEId" type="text" inputmode="numeric" maxlength="25" autocomplete="off">
+                <button id="directEResume" class="ghost-btn" type="button">Verifikasi dan selesaikan template</button>
+              </details>
               <p id="directEStatus" role="status" aria-live="polite"></p>
             </div>
             <div id="akatzNotice" class="diagnostic-notice hidden" role="note"><strong>Akatz · Character Swap</strong>
@@ -487,7 +494,7 @@
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
   <script src="/vast-akatz.js?v=20261214-native-1" defer></script>
-  <script src="/app.js?v=20261214-rh-e60-1" defer></script>
+  <script src="/app.js?v=20261214-rh-e60-2" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
   <aside id="vastDecisions" aria-label="Keputusan biaya render" hidden></aside>

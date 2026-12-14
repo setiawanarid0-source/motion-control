@@ -33,3 +33,7 @@ Sumber bersama adalah vast/texture-e.js. Gunakan prepareMedia, texturePlan dan t
 - Untuk setiap uji berikutnya, rekam ID privat, versi, Canvas yang digunakan, dimensi input, FPS, audio, seed, posisi guide, waktu, tagihan dan penilaian awal, sambungan, tengah, akhir. Periksa wajah, tubuh, pakaian, tekstur, senyum, kedip, kamera, sinkronisasi audio dan unduhan.
 - Bandingkan ekspor Canvas sebelum dan sesudah perubahan menurut ID, tipe, input, port dan nilai widget. Pindahkan hanya perubahan semantik yang disetujui ke pembangun bersama. Biarkan pembaca, LoRA, penyimpanan segmen dan encoder spesifik penyedia terpisah. Jalankan tes dan catat hasil sebelum promosi.
 - Pemulihan cukup pilih kartu lama atau batalkan perubahan RunningHub di Git. Jangan menghapus Canvas lama, mengubah pilihan GPU, menjalankan percobaan berbayar atau menimpa hasil yang diterima ketika memindahkan perubahan.
+
+## Pemulihan impor Canvas
+
+RunningHub dapat memberikan ID sebelum draf berisi graf. Vanta menyimpan ID impor beserta hash graf sebelum pemeriksaan, memastikan pemiliknya, melengkapi draf kosong dan memeriksa kembali setiap tipe, port, widget serta sambungan. Saat impor sebelumnya sudah mengembalikan ID template tanpa verifikasi, gunakan **Sudah menerima ID template?** lalu **Verifikasi dan selesaikan template** di kartu tanpa media. Jalur ini tidak pernah membuat ID baru. Jika isi berbeda atau ada edit, hentikan dan bandingkan graf sebelum melanjutkan. Saat dipanggil dengan referensi, jalur Vanta biasa tetap menghitung ulang graf dari kedua file.

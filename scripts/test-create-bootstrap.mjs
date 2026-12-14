@@ -45,7 +45,7 @@ for(const key of workflow.map(x=>x.dataset.workflow)){
   assert.ok(html.includes('data-workflow="'+key+'"'),'Workflow option must exist: '+key);
 }
 for(const key of ['r15','koh1AntiObject','r4Lab'])assert.ok(!html.includes('data-workflow="'+key+'"'),'Retired R4 card must be removed');
-const nodeKeys=['#directENotice','#directEDetail','#directEStatus','#directESave','#directEDownload','#vastOpenPool','#vastOpenWorkflow','#runningHubControls','#runningHubResult','#vastControls','#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
+const nodeKeys=['#directEResume','#directEResumePanel','#directEId','#directENotice','#directEDetail','#directEStatus','#directESave','#directEDownload','#vastOpenPool','#vastOpenWorkflow','#runningHubControls','#runningHubResult','#vastControls','#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
   '#imageDrop','#referenceImage','#videoDrop',
   '#videoReference','#generateBtn','#refreshAccounts','#accountSelect','#motionGalleryRefresh',
   '#rhWebSessionPanel','#akatzRecipeSelect','#akatzRecipeStatus',

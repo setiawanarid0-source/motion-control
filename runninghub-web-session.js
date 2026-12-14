@@ -370,48 +370,96 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(name.split('/').some(x=>x==='..')||name.startsWith('/'))throw error('Nama file upload tidak valid.','RH_WEB_UPLOAD_FAILED',true);
     return name;
   }
-  // Private Canvas file import. It must never mutate the task workspace or
-  // submit a job. A changed graph gets a new ID, never an edit of a prior ID.
+  // An uploaded workflow can be an empty draft until native Save. Keep the
+  // receipt before the first read so a retry never has to import a second ID.
   const imports=new Map();
-  async function saveCanvas(key,{editor,prompt,name}){
+  async function saveCanvas(key,{editor,prompt,name,resumeId}){
     const workflowContent=JSON.stringify(editor);
     const digest=crypto.createHash('sha256').update(workflowContent).digest('hex');
-    const lock=key+'-'+digest;
+    const lock=key+'-'+(resumeId||digest);
     if(imports.has(lock))return imports.get(lock);
     const work=(async()=>{
-      const session=get(key);
-      const readBack=async id=>{
-        const result=await post(key,'/api/workflow/getContent',{workflowId:id,contentType:'0'});
-        if([380,404].includes(Number(result.code)))return null;
-        const data=requireSuccess(result,get(key));
-        if(String(data.userId||'')!==session.userId||id===get(key).workflowId||!taskId(id))throw Error('owner');
-        return typeof data.workflowContent==='string'?JSON.parse(data.workflowContent||'{}'):data.workflowContent;
+      const session=get(key),last=session.directECanvas;
+      const pending=session.directEPending?.digest===digest?session.directEPending.id:null;
+      let id=resumeId||pending||(last?.digest===digest?last.id:null),phase='impor';
+      const fail=detail=>{throw Object.assign(Error('canvas'),{canvasMessage:
+        'Canvas '+(taskId(id)?id:'')+' · '+detail+'. Tidak ada render.'});};
+      const readBack=async()=>{
+        if(!taskId(id)||id===get(key).workflowId)fail('ID tidak berlaku untuk template');
+        const response=await post(key,'/api/workflow/getContent',{workflowId:id,contentType:'0'});
+        if(Number(response.code)!==0)fail('gagal membaca workflow (kode '+Number(response.code)+')');
+        const data=requireSuccess(response,get(key));
+        if(String(data.userId||'')!==session.userId)fail('pemilik berbeda');
+        let content=data.workflowContent;
+        for(let i=0;i<2&&typeof content==='string';i++)content=JSON.parse(content.trim()||'null');
+        const draft=[true,1,'1','true'].includes(data.draft);
+        const blank=content==null||typeof content==='object'&&!Array.isArray(content)&&
+          (!Object.keys(content).length||Array.isArray(content.nodes)&&content.nodes.length===0&&
+            !(content.links?.length||content.groups?.length||content.definitions?.subgraphs?.length));
+        return {content,draft,blank,label:data.workflowName||data.name||''};
       };
-      const matches=content=>content&&isDeepStrictEqual(content.nodes,editor.nodes)&&
-        isDeepStrictEqual(content.links,editor.links)&&isDeepStrictEqual(content.extra?.vanta_export,editor.extra.vanta_export);
-      const last=session.directECanvas;
-      if(last?.digest===digest&&matches(await readBack(last.id)))return {id:last.id,reused:true};
-      const form=new FormData();
-      form.append('workflowFile',Buffer.from(workflowContent),{filename:'VANTA-E60.json',contentType:'application/json'});
-      form.append('workflowName',name);
-      const data=requireSuccess(await post(key,'/api/workflow/upload',form,{form:true,retryAuth:false}),get(key));
-      const id=String(typeof data==='string'?data:data?.workflowId||data?.id||'');
-      if(!taskId(id)||id===session.workflowId||id===last?.id||
-        typeof data==='number'||[data?.workflowId,data?.id].some(x=>typeof x==='number'&&!Number.isSafeInteger(x)))throw Error('workflowId');
+      // Compare ports and executable controls, not canvas zoom or coordinates.
+      // Never replace stored content to normalize a different layout.
+      const difference=content=>{
+        if(!Array.isArray(content?.nodes)||!Array.isArray(content.links))return 'format graf';
+        if(content.nodes.length!==editor.nodes.length)return content.nodes.length+' node, perlu '+editor.nodes.length;
+        if(content.links.length!==editor.links.length)return content.links.length+' sambungan, perlu '+editor.links.length;
+        const sort=links=>links.slice().sort((a,b)=>a[0]-b[0]);
+        if(!isDeepStrictEqual(sort(content.links),sort(editor.links)))return 'jalur sambungan';
+        const nodes=new Map(content.nodes.map(n=>[n.id,n]));
+        for(const expected of editor.nodes){
+          const actual=nodes.get(expected.id);
+          if(!actual||expected.type!==actual.type)return 'jenis node '+expected.id;
+          for(const field of ['mode','inputs','outputs','widgets_values','widgets_values_named']){
+            if(field==='widgets_values_named'&&!actual[field]&&expected.widgets_values)continue;
+            if(!isDeepStrictEqual(actual[field],expected[field]))return 'node '+expected.id+' ('+field+')';
+          }
+        }
+        if(content.extra?.vanta_export&&!isDeepStrictEqual(content.extra.vanta_export,editor.extra?.vanta_export))return 'versi graf';
+        return '';
+      };
+      if(!id){
+        const form=new FormData();
+        form.append('workflowFile',Buffer.from(workflowContent),{filename:'VANTA-E60.json',contentType:'application/json'});
+        form.append('workflowName',name);
+        const data=requireSuccess(await post(key,'/api/workflow/upload',form,{form:true,retryAuth:false}),get(key));
+        const value=typeof data==='string'?data:data?.workflowId||data?.id;
+        if(!taskId(value)||typeof value!=='string'||value===session.workflowId||value===last?.id)
+          fail('ID impor tidak valid. Periksa daftar workflow');
+        id=value;
+        remember(key,{directEPending:{id,digest}});
+      }
       try{
-        // Never write over a different file, even if the service returns
-        // a stale, shared or otherwise unexpected workflow identifier.
-        if(!matches(await readBack(id)))throw Error('content');
-        const promptContent=JSON.stringify({client_id:crypto.randomUUID().replaceAll('-',''),prompt,
-          extra_data:{extra_pnginfo:{workflow:editor}},number:0});
-        const saved=await post(key,'/api/workflow/setContent',{workflowId:id,workflowContent,promptContent,preview:null},{retryAuth:false});
-        if(Number(saved.code)!==0)requireSuccess(saved,get(key));
-        if(!matches(await readBack(id)))throw Error('verification');
-        remember(key,{directECanvas:{id,digest}});
-        return {id,reused:false};
-      }catch{
-        throw Object.assign(Error('canvas'),{canvasMessage:'RunningHub mengembalikan ID '+id+
-          ', tetapi isi Canvas belum terverifikasi. Periksa di akun Anda sebelum menyimpan lagi. Tidak ada render.'});
+        phase='pembacaan awal';
+        const before=await readBack(),reuse=last?.id===id&&last.digest===digest;
+        const mismatch=before.blank?'kosong':difference(before.content);
+        if(mismatch&&!before.blank)fail('isi berbeda pada '+mismatch+'. Graf tidak ditimpa');
+        if(before.blank&&(reuse||!before.draft||
+            (before.label&&!/^VANTA[ -]E60(?:\b|_)/i.test(before.label))))fail('bukan draft E60 kosong yang dapat dilengkapi');
+        if(before.blank||before.draft&&!reuse){
+          phase='penyimpanan';
+          // Preserve any intact imported workflow and its editor coordinates.
+          const raw=before.blank?editor:before.content;
+          const promptContent=JSON.stringify({client_id:crypto.randomUUID().replaceAll('-',''),prompt,
+            extra_data:{extra_pnginfo:{workflow:raw}},number:0});
+          const saved=await post(key,'/api/workflow/setContent',{workflowId:id,workflowContent:JSON.stringify(raw),
+            promptContent,preview:null},{retryAuth:false});
+          if(Number(saved.code)!==0)fail('penyimpanan ditolak (kode '+Number(saved.code)+')');
+          phase='pembacaan ulang';
+          let after=await readBack();
+          if(after.blank){
+            await new Promise(resolve=>setTimeout(resolve,600));
+            after=await readBack();
+          }
+          if(after.blank)fail('isi masih kosong setelah penyimpanan');
+          const diff=difference(after.content);
+          if(diff)fail('hasil pembacaan ulang berbeda pada '+diff);
+        }
+        remember(key,{directECanvas:{id,digest},...(get(key).directEPending?.id===id?{directEPending:null}:{})});
+        return {id,reused:reuse,nodes:editor.nodes.length,links:editor.links.length,completedDraft:before.blank};
+      }catch(cause){
+        if(cause.canvasMessage)throw cause;
+        fail('belum terverifikasi pada tahap '+phase+'. Lanjutkan dengan ID yang sama');
       }
     })().finally(()=>imports.delete(lock));
     imports.set(lock,work);

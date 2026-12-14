@@ -73,7 +73,10 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
     res.set('Cache-Control','no-store');
     try{
       const action=req.body?.action;
-      if(!/^[a-zA-Z0-9_-]{20,128}$/.test(req.headers['x-vanta-device']||'')||!['save','download'].includes(action))return res.status(400).json({error:'Permintaan Canvas tidak valid.'});
+      if(!/^[a-zA-Z0-9_-]{20,128}$/.test(req.headers['x-vanta-device']||'')||!['save','download','resume'].includes(action))return res.status(400).json({error:'Permintaan Canvas tidak valid.'});
+      const resumeId=action==='resume'?String(req.body.canvasId||'').trim():undefined;
+      if(action==='resume'&&(image||video||!/^\d{10,25}$/.test(resumeId)))
+        return res.status(400).json({error:'Masukkan ID template RunningHub tanpa mengunggah media.'});
       const {deviceId,accounts}=getPersistentAccounts(req);
       if(!deviceId)return res.status(400).json({error:'Muat ulang Vanta untuk menyimpan Canvas.'});
       if(!!image!==!!video)return res.status(400).json({error:'Pilih foto dan video agar Canvas sesuai referensi.'});
@@ -82,7 +85,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
         return res.status(400).json({error:'Gunakan JPG, PNG atau WebP hingga 20 MB dan video hingga 100 MB.'});
       const candidates=accounts.filter(a=>isRunningHubWebKey(a.key));
       const account=req.body.accountId==='auto'&&candidates.length===1?candidates[0]:candidates.find(a=>a.id===req.body.accountId);
-      if(action==='save'&&!account)return res.status(400).json({error:'Pilih satu akun RunningHub aktif untuk menyimpan Canvas.'});
+      if(action!=='download'&&!account)return res.status(400).json({error:'Pilih satu akun RunningHub aktif untuk menyimpan Canvas.'});
       const models=getModels();
       if(!models.characterLoraFile||!models.turboLoraFile)return res.status(503).json({error:'Kedua LoRA RunningHub harus tersedia di Vanta sebelum ekspor.'});
       source=image?await prepareDirectEInput(video,'standard',image):directESource();
@@ -103,7 +106,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
       }
       const name='VANTA E60 · '+frames+'f'+(image?'':' · Template');
       stage='save';
-      const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name});
+      const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name,resumeId});
       res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name});
     }catch(error){
       const reason={media:'Periksa foto dan video. Gunakan video 0,25 hingga 149,66 detik yang dapat dibaca.',

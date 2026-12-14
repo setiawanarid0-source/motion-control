@@ -626,3 +626,8 @@ button,input,select{font:inherit}button,a{touch-action:manipulation}.hidden{disp
 #directENotice .direct-e-actions button{width:auto;flex:1 1 auto;margin:0;white-space:normal;min-height:42px;height:auto;padding:10px 12px}
 #directEStatus{overflow-wrap:anywhere;color:#cde9db}
 #directEStatus:empty{display:none}
+#directEResumePanel{margin-top:12px;font-size:12px}
+#directEResumePanel summary{cursor:pointer;color:#cde9db}
+#directEResumePanel label{display:block;margin:12px 0 4px}
+#directEResumePanel input{width:100%;padding:9px;border:1px solid #425b65;border-radius:8px;background:#0a1217;color:#fff;font-size:16px}
+#directEResumePanel button{margin-top:8px;white-space:normal}
