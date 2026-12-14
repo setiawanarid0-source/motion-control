@@ -400,6 +400,9 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
       };
       // Compare ports and executable controls, not canvas zoom or coordinates.
       // Never replace stored content to normalize a different layout.
+      // RH drops link:null on unconnected inputs during import. Restore
+      // that representation only. Never drop a live link or a port.
+      const ports=inputs=>Array.isArray(inputs)?inputs.map(p=>({...p,link:p.link??null})):inputs;
       const difference=content=>{
         if(!Array.isArray(content?.nodes)||!Array.isArray(content.links))return 'format graf';
         if(content.nodes.length!==editor.nodes.length)return content.nodes.length+' node, perlu '+editor.nodes.length;
@@ -410,7 +413,8 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
         for(const expected of editor.nodes){
           const actual=nodes.get(expected.id);
           if(!actual||expected.type!==actual.type)return 'jenis node '+expected.id;
-          for(const field of ['mode','inputs','outputs','widgets_values','widgets_values_named']){
+          if(!isDeepStrictEqual(ports(actual.inputs),ports(expected.inputs)))return 'node '+expected.id+' (inputs)';
+          for(const field of ['mode','outputs','widgets_values','widgets_values_named']){
             if(field==='widgets_values_named'&&!actual[field]&&expected.widgets_values)continue;
             if(!isDeepStrictEqual(actual[field],expected[field]))return 'node '+expected.id+' ('+field+')';
           }

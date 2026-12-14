@@ -37,3 +37,5 @@ Sumber bersama adalah vast/texture-e.js. Gunakan prepareMedia, texturePlan dan t
 ## Pemulihan impor Canvas
 
 RunningHub dapat memberikan ID sebelum draf berisi graf. Vanta menyimpan ID impor beserta hash graf sebelum pemeriksaan, memastikan pemiliknya, melengkapi draf kosong dan memeriksa kembali setiap tipe, port, widget serta sambungan. Saat impor sebelumnya sudah mengembalikan ID template tanpa verifikasi, gunakan **Sudah menerima ID template?** lalu **Verifikasi dan selesaikan template** di kartu tanpa media. Jalur ini tidak pernah membuat ID baru. Jika isi berbeda atau ada edit, hentikan dan bandingkan graf sebelum melanjutkan. Saat dipanggil dengan referensi, jalur Vanta biasa tetap menghitung ulang graf dari kedua file.
+
+Saat membaca kembali, RunningHub dapat membuang properti link bernilai null pada port yang tidak tersambung. Arsip E asli memiliki 189 port kosong tanpa properti tersebut. Perbandingan menganggap port kosong tanpa link sama dengan link null. ID, nama, tipe, nilai widget, port, tautan aktif dan kedua ujungnya tetap diperiksa. Jangan menghapus kabel aktif agar validasi lewat.
