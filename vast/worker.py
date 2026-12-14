@@ -392,6 +392,8 @@ def is_relay(manifest):
 def node_repos(manifest):
     # Keep the two H3 layout implementations out of one process.
     allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
+    if manifest.get('spec',{}).get('directE'):
+        allowed.discard('VideoHelperSuite')
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
 
@@ -424,7 +426,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     if manifest.get('memoryProfile'):
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
-        if manifest.get('spec', {}).get('motionBytes'):
+        if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
 def prepared_wheels(lock):
@@ -622,6 +624,8 @@ def memory_flags(manifest):
     flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
     if is_relay(manifest):
         flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', 'h3-relay', 'ComfyUI-VFI', 'vanta_compact']
+    elif manifest.get('spec',{}).get('directE'):
+        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', 'H3-Motion-Context', 'ComfyUI-VFI', 'vanta_compact']
     # A container can see all host RAM in /proc even with a much lower limit.
     limits = []
     ram = manifest.get('hostRamGiB')
@@ -842,8 +846,8 @@ def render(manifest):
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
                                str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
-        if is_relay(manifest) and resp.json().get('node_errors'):
-            raise RuntimeError('Validasi graf H3 Relay gagal.')
+        if (is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
+            raise RuntimeError('Validasi graf H3 gagal.')
         return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
                             manifest.get('spec', {}).get('h3Segments'))
     finally:

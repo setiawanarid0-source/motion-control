@@ -17,7 +17,7 @@ import comfy.cli_args
 import folder_paths
 from comfy_api.latest._input_impl.video_types import VideoFromFile
 from h3_relay.toolkit import H3RelayWindowPlan, H3RelayWindowInputs, H3RelayFinishWindows
-from compact_nodes import VantaAppendRelay, VantaPhotoRelaySource, VantaStoreSegment
+from compact_nodes import VantaAppendRelay, VantaPhotoRelaySource, VantaStoreSegment, VantaEDriver, VantaEWindow
 
 
 def check(directory):
@@ -27,6 +27,20 @@ def check(directory):
                     '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','0.25',
                     '-c:v','ffv1','-threads','1','-c:a','pcm_s16le',path],check=True)
     ref = torch.arange(98*134*3,dtype=torch.float32).reshape(1,134,98,3)/40000
+    driver, = VantaEDriver().decode(VideoFromFile(path),160,90,6,True)
+    frames,track,guide = VantaEWindow().window(driver,0,6,0)
+    assert tuple(frames.shape)==(6,90,160,3)
+    assert torch.equal(frames.mul(255).round().byte(),driver[0])
+    assert torch.equal(track['waveform'],guide['waveform']) and track['waveform'].shape[-1]==12000
+    assert track['waveform'].abs().max()>0
+    # Shortest continuation. Drop five history frames only from the guide.
+    src = torch.arange(125,dtype=torch.uint8).view(-1,1,1,1)
+    pcm = torch.arange(250000,dtype=torch.float32).view(1,1,-1)
+    seg,sound,new = VantaEWindow().window((src,{'waveform':pcm}),119,6,5)
+    assert torch.equal(seg.mul(255).round().byte(),src[119:])
+    assert torch.equal(sound['waveform'],pcm[...,119*2000:])
+    assert torch.equal(new['waveform'],pcm[...,124*2000:])
+    print('Direct RGB and source audio, including five-frame context, verified')
     prep = VantaPhotoRelaySource()
     data,audio,photo,w,h,count = prep.prepare(VideoFromFile(path),ref,98,134,6,True)
     assert data.shape==(6,160,128,3) and (w,h,count)==(128,160,6)
