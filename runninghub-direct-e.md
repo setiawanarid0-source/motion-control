@@ -1,6 +1,16 @@
 # Vanta • Tekstur E di RunningHub
 
-VANTA-RH-E60-20261214, 14 Desember 2026 WIB. Kandidat untuk pengujian pemilik. Belum ada render atau penerimaan visual baru. Acuan H3 berasal dari commit acfd1b02b5a86b66f1c12b312ca6501e11b70c62, versi akatz-v1.5-texture-e-direct.1+vast-rife60.1. Versi Canvas menambahkan akhiran +runninghub.1. E asli 10 Desember tetap acuan wajah dan gerak. Penurunan tekstur menjelang akhir video masih harus diuji.
+VANTA-RH-E60-20261214, 14 Desember 2026 WIB. Kandidat untuk pengujian pemilik. Belum ada render atau penerimaan visual baru. Acuan H3 berasal dari commit acfd1b02b5a86b66f1c12b312ca6501e11b70c62, versi akatz-v1.5-texture-e-direct.1+vast-rife60.1. Versi awal memakai +runninghub.1. Versi dengan acuan tubuh otomatis memakai +runninghub.2. E asli 10 Desember tetap acuan wajah dan gerak. Penurunan tekstur menjelang akhir video masih harus diuji.
+
+## E60-TUBUH-20261214 · Catatan untuk pemindahan ke Vast
+
+Uji pemilik atas versi pertama menerima konsistensi wajah untuk pembanding. Tampilan tubuh dari video masih terbawa di segmen lanjutan. Pertahankan E asli dan versi pertama untuk pembandingan. Revisi kedua baru diperiksa pada tingkat graf, persiapan media dan sambungan. Belum ada pengukuran waktu GPU atau penerimaan visual untuk revisi kedua.
+
+- Ketika kedua media dipilih, `prepareDirectEInput` menjalankan YuNet lokal pada foto yang orientasinya sudah dibaca Vanta. Tidak ada analisis pose video. Jika ada satu wajah yang cukup jelas dan ruang di bawah dagu, `bodyView` memperkirakan area tubuh menurut posisi dan ukuran wajah. Perkiraan ini bisa meleset pada posisi miring, tubuh tertutup atau potret yang terpotong.
+- `bindPhotoBodyReference` menghubungkan 30 → ImageCrop 35 → ImageScale 36 bila ukuran perlu dikurangi → `ref_images.ref_image_2` di setiap MiniMaxH3ReferenceToVideo. Ukuran acuan kedua kelipatan 32, rasio tetap dan luas maksimal 262.144 piksel. Node 87 menandai acuan ini sebagai detail dari foto yang sama. Node 86 tetap mendeskripsikan foto utuh. Tidak ada tambahan sampler atau pengaturan ulang pose. Referensi kedua tetap memerlukan pemrosesan H3.
+- Template kosong tetap memakai foto utama saja. Saat area tubuh belum bisa dipilih, Vanta memakai graf foto utuh sebelumnya. Unduhan JSON dan penyimpanan Canvas menyatakan apakah acuan tubuh aktif. Ekspor harus diulang dari Vanta saat foto berganti. Label tugas berakhiran **Acuan tubuh** jika input kedua aktif. Jejak waktu per node bergantung pada data progres yang disediakan RunningHub.
+- Untuk Vast, setelah hasil visual diterima, pindahkan cabang foto berikut pemeriksaan ukuran dan instruksi yang sama ke pembangun bersama. Cocokkan port acuan kedua pada seluruh segmen, perbarui versi dan anggaran memori. Saat ini graf Vast dan pencarian GPU tetap memakai versi sebelumnya.
+- Uji berikutnya perlu memeriksa bentuk tubuh dan detail kulit sebelum serta sesudah setiap sambungan, termasuk 5,17 dan 10,13 detik pada klip 15 detik. Ketiga PNG berasal dari sesudah RIFE. Catat hasil yang belum dapat diisolasi bila video 24 FPS tidak tersedia.
 
 ## Penggunaan
 
@@ -27,8 +37,8 @@ Sumber bersama adalah vast/texture-e.js. Gunakan prepareMedia, texturePlan dan t
 
 ## Pemeriksaan dan revisi
 
-- node scripts/test-rh-direct-e.mjs memeriksa dimensi, 40 graf dan 7.046 tautan, dengan audio, tanpa audio, segmen pendek dan panduan bersyarat. Gunakan juga npm run check dan node scripts/test-vast-browser.mjs. Semua pengujian penyedia memakai simulasi.
-- Perbandingan lokal dua referensi yang diizinkan memakai 206 dan 360 frame sumber. Target 515 dan 900 frame RIFE. Kedua graf dasar sama dengan arsip Vast. Keduanya tidak memicu panduan tambahan. Simulasi tidak menilai tekstur.
+- node scripts/test-rh-direct-e.mjs memeriksa dimensi, 109 graf dan 21.964 tautan, dengan audio, tanpa audio, segmen pendek dan panduan bersyarat. Gunakan juga npm run check dan node scripts/test-vast-browser.mjs. Semua pengujian penyedia memakai simulasi.
+- Perbandingan lokal dua referensi yang diizinkan memakai 206 dan 360 frame sumber. Target 515 dan 900 frame RIFE. Kedua graf dasar sama dengan arsip Vast. Keduanya memakai acuan tubuh tanpa panduan pose tambahan pada waktu tertentu. Simulasi tidak menilai tekstur.
 - Perbaikan saat audit meliputi isolasi direktori video tiap permintaan, format foto asli ketika tidak dikonversi dan prefiks PNG agar arsip tetap dikenali tanpa ID node.
 - Untuk setiap uji berikutnya, rekam ID privat, versi, Canvas yang digunakan, dimensi input, FPS, audio, seed, posisi guide, waktu, tagihan dan penilaian awal, sambungan, tengah, akhir. Periksa wajah, tubuh, pakaian, tekstur, senyum, kedip, kamera, sinkronisasi audio dan unduhan.
 - Bandingkan ekspor Canvas sebelum dan sesudah perubahan menurut ID, tipe, input, port dan nilai widget. Pindahkan hanya perubahan semantik yang disetujui ke pembangun bersama. Biarkan pembaca, LoRA, penyimpanan segmen dan encoder spesifik penyedia terpisah. Jalankan tes dan catat hasil sebelum promosi.

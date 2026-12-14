@@ -27,7 +27,7 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
   }
   const editor=JSON.parse(runningHubWorkflowContent(canvas,schema));
   const names={30:'01 · Foto karakter',1000:'02 · Video gerak · 24 FPS',200:'Nama video untuk semua segmen',
-    85:'Model deskripsi foto',86:'Baca foto karakter',87:'Deskripsi foto otomatis',490:'MP4 · 60 FPS',493:'MP4 asli untuk arsip',
+    35:'Acuan tubuh dari foto',36:'Ukuran acuan tubuh',85:'Model deskripsi foto',86:'Baca foto karakter',87:'Deskripsi foto otomatis',490:'MP4 · 60 FPS',493:'MP4 asli untuk arsip',
     496:'Arsip MP4',5108:'Tiga frame PNG',760060:'RIFE · 24 → 60 FPS · skala 1'};
   const byId=new Map(editor.nodes.map(n=>[n.id,n]));
   const drawn=new Set();
@@ -48,7 +48,7 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
   }
   group('VANTA   /   Tekstur E     •     '+s.frames+' frame @24     •     '+s.width+' × '+s.height+'     •     '+(s.hasAudio?'audio':'tanpa audio'),
     [30,1000,200,50],'#277765');
-  group('Model dan foto   /   Turbo8 · Akatz V1.5',[1,2,3,4,6,7,8,9,40,41,31,32,33,34,85,86,87],'#405f8d');
+  group('Model dan foto   /   Turbo8 · Akatz V1.5',[1,2,3,4,6,7,8,9,40,41,31,32,33,34,35,36,85,86,87],'#405f8d');
   for(const [i,seg] of segments.entries()){
     const ids=[0,1,2,3,4,17,5,7,8,16,9,10,11,12,13,18,14,15].map(k=>seg.base+k);
     ids.splice(9,0,700000+i);
@@ -61,7 +61,8 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
   editor.extra.ds={scale:.68,offset:[70,130]};
   editor.extra.vanta_export={revision:DIRECT_REVISION,source_revision:s.revision,frames:s.frames,output_frames:s.outputFrames,
     has_audio:s.hasAudio,photo:[s.photoWidth,s.photoHeight],driver:[s.driverWidth,s.driverHeight],output:[s.width,s.height],
-    fps:24,output_fps:60,guide_frames:s.guideFrames,segments,visual_acceptance:'pending_owner_test'};
+    fps:24,output_fps:60,guide_frames:s.guideFrames,segments,body_reference:source.bodyReference??{active:false,reason:'template'},
+    visual_acceptance:'pending_owner_test'};
   return {editor,graph};
 }
 
@@ -92,6 +93,8 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
       const {frames,outputFrames,hasAudio}=source.direct.spec;
       stage='graph';
       let built=directECanvas({source,...models});
+      const bodyActive=Boolean(source.bodyReference?.active);
+      res.set('X-Vanta-Body-Reference',bodyActive?'active':image?'full-photo':'template');
       if(action==='download'){
         res.attachment('VANTA-Akatz-E60-RunningHub-'+frames+'f.json');
         return res.json(built.editor);
@@ -104,10 +107,10 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
         const videoName=await runningHubWeb.upload(account.key,source.file);
         built=directECanvas({source,...models,imageName,videoName});
       }
-      const name='VANTA E60 · '+frames+'f'+(image?'':' · Template');
+      const name='VANTA E60 · '+frames+'f'+(bodyActive?' · Acuan tubuh':image?'':' · Template');
       stage='save';
       const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name,resumeId});
-      res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name});
+      res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name,bodyActive});
     }catch(error){
       const reason={media:'Periksa foto dan video. Gunakan video 0,25 hingga 149,66 detik yang dapat dibaca.',
         graph:'Graf tidak sesuai dengan versi node RunningHub yang didukung.',

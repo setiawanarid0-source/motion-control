@@ -10,10 +10,13 @@ import {turbo8GraphForInputs,turbo8TemporalPlan,turbo8ExecutionPlan} from './h3-
 import {withIntegratedRife60,integratedRifePlan} from './integrated-rife.js';
 import {withOriginalVideoArchive} from './runninghub-output.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
+import {photoBodyReference,bindPhotoBodyReference} from './h3-akatz-body-reference.js';
 
 export const DIRECT_RECIPE='turbo8-direct-e60';
 export const DIRECT_NAME='MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
-export const DIRECT_REVISION=revision+'+runninghub.1';
+export const DIRECT_BODY_NAME=DIRECT_NAME+' · Acuan tubuh';
+export const DIRECT_PREVIOUS_REVISION=revision+'+runninghub.1';
+export const DIRECT_REVISION=revision+'+runninghub.2';
 export function directESource(direct=texturePlan({frames:360,photoWidth:1080,photoHeight:1920,
   sourceWidth:1080,sourceHeight:1920,hasAudio:true})){
   const s=direct.spec;
@@ -37,11 +40,12 @@ export async function prepareDirectEInput(video,mode,image){
       "scale=w='max(1,round(min("+w+","+h+"*dar)))':h='max(1,round(min("+h+","+w+"/dar)))':flags=bicubic,"+
       'format=rgb24,setsar=1,pad='+w+':'+h+':(ow-iw)/2:(oh-ih)/2:black';
     const common=['-v','error','-protocol_whitelist','file'];
-    await run('ffmpeg',[...common,'-nostdin','-threads','2','-filter_threads','2','-i',video.path,
+    const [bodyReference]=await Promise.all([photoBodyReference(photo,spec),
+      run('ffmpeg',[...common,'-nostdin','-threads','2','-filter_threads','2','-i',video.path,
       '-map','0:v:0','-vf',filter,...(spec.hasAudio?['-map','0:a:0','-af',
         'asetpts=PTS-STARTPTS,aresample=48000,apad=whole_len='+samples+',atrim=end_sample='+samples,
         '-ac','2','-c:a','aac','-b:a','192k']:['-an']),'-c:v','libx264','-threads','2','-preset','fast','-crf','12',
-      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',target],{timeout:240000});
+      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',target],{timeout:240000})]);
     const {stdout}=await run('ffprobe',[...common,'-show_streams','-of','json',target],{timeout:30000});
     const {streams}=JSON.parse(stdout),v=streams.find(x=>x.codec_type==='video'),a=streams.find(x=>x.codec_type==='audio');
     if(v?.width!==w||v.height!==h||Number(v.nb_frames)!==spec.frames||v.avg_frame_rate!=='24/1'||
@@ -50,7 +54,7 @@ export async function prepareDirectEInput(video,mode,image){
     const mime=photo===image.path?image.mimetype.toLowerCase():'image/png';
     const extension={'image/png':'png','image/jpeg':'jpg','image/webp':'webp'}[mime];
     if(!extension)throw Error('photo');
-    return {...source,referenceFile:await file(photo,'photo.'+extension,mime),
+    return {...source,bodyReference,referenceFile:await file(photo,'photo.'+extension,mime),
       file:await file(target,'motion.mp4','video/mp4'),release};
   }catch{await release();throw Error('Video atau audio E tidak sesuai timeline 24 FPS. Belum dikirim ke RunningHub.');}
 }
@@ -62,8 +66,8 @@ export function directEGraphForInputs(options){
   const canonical=textureDelivery(graph,spec),expected=directESource(source.direct);
   for(const [k,v] of Object.entries(expected))if(!same(source[k],v))throw incompatible();
   const out=scaffold(options),{segments}=turbo8TemporalPlan(source);
-  // Provider adapters only. Copy every ordinary H3 node, including prompt,
-  // captioner, sigma shift and aligned image guides, from the canonical graph.
+  // Start with the canonical E graph. The RH-only second photo view is
+  // attached after all segments are built and never mutates the Vast recipe.
   const keep=new Set([6,7,30,490]);
   for(const {base:b} of segments)for(const offset of [0,9,15])keep.add(b+offset);
   for(const [id,node] of Object.entries(canonical)){
@@ -99,6 +103,7 @@ export function directEGraphForInputs(options){
       cfg.positive=[slot,0];cfg.negative=[slot,0];
     }
   }
+  bindPhotoBodyReference(out,segments,spec,source.bodyReference);
   for(const id of [490,493,496])out[id].inputs.filename_prefix='VANTA_E60_'+id;
   // Keep the PNG prefix so RH replies without a node ID still classify correctly.
   out[5108].inputs.filename_prefix='VANTA_AKATZ_3_FRAME_PNG';
@@ -122,6 +127,9 @@ export function directEPlan(source){
   return {...plan,revision:DIRECT_REVISION,sourceRevision:revision,guideFrames:source.direct.spec.guideFrames,
     firstFrameGuide:{...plan.firstFrameGuide,padding:anchor.padding,source:'uploaded_photo'},
     textureReference:{anchor,semantic:view(semanticNode),semanticNode},
+    bodyReference:source.bodyReference?.active?{active:true,width:source.bodyReference.width,
+      height:source.bodyReference.height,node:graph[1005].inputs['ref_images.ref_image_2'][0],
+      segments:plan.segments.length}:source.bodyReference??{active:false,reason:'template'},
     workBudget:{...plan.workBudget,targetSeconds:null,modelFrames:source.direct.spec.h3ModelFrames,
       referencePaddingFrames:source.direct.spec.h3Padding},
     sampling:{...plan.sampling,videoShift:graph[8].inputs.shift_video,audioShift:graph[8].inputs.shift_audio},

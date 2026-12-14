@@ -251,10 +251,11 @@ try{
   }
   const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
   context.h3AkatzTurbo8Model=oldTurbo;
-  for(const mode of ['standard','plus']){
+  for(const mode of ['standard','plus'])for(const active of [false,true]){
     const before=created.length;
+    const bodyReference=active?{active:true,crop:{x:144,y:650,width:768,height:768},width:512,height:512}:undefined;
     await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode,imageFile:media,videoFile:media,
-      h3Source:{...directESource(),file:media,referenceFile:media}});
+      h3Source:{...directESource(),bodyReference,file:media,referenceFile:media}});
     assert.equal(created.length,before+1);
     assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
     const g=created.at(-1);
@@ -266,6 +267,10 @@ try{
     assert.equal(g[1080].inputs.frame_load_cap,122);
     assert.equal(g[1085].inputs.length,124);
     assert.equal(g[1005].inputs.prompt[0],'87');
+    for(const id of [1005,1045,1085]){
+      assert.deepEqual(g[id].inputs['ref_images.ref_image_1'],['32',0]);
+      assert.deepEqual(g[id].inputs['ref_images.ref_image_2'],active?['36',0]:undefined);
+    }
   }
   for(const name of Object.keys(workflowGraphs))assert.ok(html.includes('data-workflow="'+name+'"'));
   assert.equal(createHash('sha256').update(fs.readFileSync(new URL('../h3-akatz-v3-motion.js',import.meta.url))).digest('hex'),

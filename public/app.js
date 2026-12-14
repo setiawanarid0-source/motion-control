@@ -1330,8 +1330,8 @@ function updateDirectE(){
   const both=!!(state.image&&state.video),partial=!!(state.image||state.video)&&!both;
   $('#directESave').textContent=both?'Simpan ke RunningHub dengan referensi':'Simpan template ke RunningHub';
   $('#directEDetail').textContent=partial?'Lengkapi foto dan video untuk menyesuaikan Canvas.':
-    both?'Simpan mengirim foto dan video ke akun RunningHub yang dipilih. Vanta menyesuaikan durasi, audio dan panduan foto. Unduh JSON hanya menyimpan graf.':
-    'Tanpa media, Vanta menyimpan template 15 detik, potret 1080 × 1920 dengan audio. Pilih foto dan video di atas untuk membuat Canvas yang sesuai.';
+    both?'Vanta memakai foto utuh dan menambahkan acuan tubuh jika satu wajah terdeteksi dengan cukup ruang di bawahnya. Simpan mengirim kedua file ke RunningHub. Unduh JSON untuk memeriksa susunan tanpa render.':
+    'Template 15 detik berukuran 1080 × 1920 dengan audio. Pilih foto dan video di Vanta agar acuan tubuh dan durasi bisa disesuaikan.';
   $('#directESave').disabled=partial||state.savingCanvas||!!state.submission;
   $('#directEDownload').disabled=partial||state.savingCanvas;
   $('#directEResumePanel').hidden=both||partial;
@@ -1352,6 +1352,7 @@ async function exportDirectE(action){
     const response=await fetch('/api/workflows/minimaxH3Akatz/direct-e60',{method:'POST',body:data,
       headers:{'X-Vanta-Device':getDeviceId()}});
     if(!response.ok)throw Error((await response.json().catch(()=>({}))).error||'Canvas belum terverifikasi. Periksa sesi RunningHub.');
+    const bodyStatus=response.headers.get('X-Vanta-Body-Reference');
     if(action!=='download'){
       const result=await response.json();
       status.textContent=(result.reused?'Sudah tersimpan':'Tersimpan')+' di '+result.account+' · '+result.name+
@@ -1360,8 +1361,10 @@ async function exportDirectE(action){
       const file=await response.blob(),url=URL.createObjectURL(file),link=document.createElement('a');
       link.href=url;link.download=response.headers.get('Content-Disposition')?.match(/filename="([\w.-]+)"/)?.[1]||'VANTA-Akatz-E60-RunningHub.json';
       link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
-      status.textContent='JSON siap diimpor. Pilih foto di node 30 dan video 24 FPS di node 1000 sesuai durasi template.';
+      status.textContent='JSON siap diimpor. Pilih foto yang sama di node 30 dan video 24 FPS di node 1000 sesuai durasi template.';
     }
+    if(bodyStatus==='active')status.textContent+=' Acuan tubuh dari foto aktif di semua segmen.';
+    if(bodyStatus==='full-photo')status.textContent+=' Vanta memakai foto utuh saja karena area tubuh belum bisa dipastikan.';
     if(image!==state.image||video!==state.video)status.textContent+=' Referensi berubah. Hasil ini memakai pilihan sebelumnya.';
   }catch(error){status.textContent=error.message;}
   finally{state.savingCanvas=false;updateGenerate();}

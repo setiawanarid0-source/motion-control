@@ -147,7 +147,7 @@ try{
     if(url.pathname==='/api/workflows/minimaxH3Akatz/direct-e60'){
       const data=r.postDataBuffer().toString();
       imports.push(data);
-      return route.fulfill({json:{name:'VANTA E60',id:'2110000000000000700',account:'Fixture'}});
+      return route.fulfill({headers:{'X-Vanta-Body-Reference':data.includes('filename=')?'active':'template'},json:{name:'VANTA E60',id:'2110000000000000700',account:'Fixture'}});
     }
     if(url.pathname.startsWith('/api/generate')||url.pathname.startsWith('/api/vast/'))otherPosts.push(url.pathname);
     return route.continue();
@@ -170,6 +170,7 @@ try{
   assert.match(await save.textContent(),/dengan referensi/);
   await save.click();await canvas.locator('#directEStatus').filter({hasText:'2110000000000000700'}).waitFor();
   assert.equal(imports.length,3);
+  assert.match(await canvas.locator('#directEStatus').textContent(),/Acuan tubuh dari foto aktif di semua segmen/);
   assert.ok(!await canvas.locator('#directEResumePanel').isVisible());
   for(const key of ['referenceImage','videoReference','action','accountId'])assert.ok(imports[2].includes('name="'+key+'"'));
   assert.deepEqual(otherPosts,[]);assert.deepEqual(canvasErrors,[]);
