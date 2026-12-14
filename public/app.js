@@ -287,6 +287,7 @@ function renderAccounts(){
 }
 
 function setMedia(kind,file){
+  $('#directEStatus').textContent='';
   state[kind]=file;
   if(!file)$(kind==='image'?'#referenceImage':'#videoReference').value='';
   window.vantaVast?.mediaChanged(kind);
@@ -306,13 +307,14 @@ function updateEstimates(){
   $('#standardCredits').textContent=`~ ${(standardRuntime*.20).toFixed(1)} RH`;
 }
 function updateGenerate(){
+  if(state.workflow==='runninghubE60')updateDirectE();
   // RunningHub accepts independent paid tasks; only the current reference
   // upload/submission is exclusive. Accepted tasks continue in History.
   const ready=Boolean((state.workflow==='rife60'||state.image)&&state.video&&hasReadyRunningHubAccount()&&
     !state.submission);
-  $('#generateBtn').disabled=!ready || state.workflow==='vastAkatzE3';
+  $('#generateBtn').disabled=!ready || state.workflow==='vastAkatzE3'||(state.workflow==='runninghubE60'&&!!state.savingCanvas);
   if(!state.submission)$('#generateBtn').querySelector('span:first-child').textContent=
-    state.workflow==='rife60'?'Interpolasi 60 FPS':'Generate motion';
+    state.workflow==='rife60'?'Interpolasi 60 FPS':state.workflow==='runninghubE60'?'Generate di RunningHub · 60 FPS':'Generate motion';
 }
 function hasReadyRunningHubAccount(){
   const selected=$('#accountSelect')?.value||'auto';
@@ -322,6 +324,7 @@ function readAkatzRecipe(){
   return $('#akatzRecipeSelect')?.value||'turbo8-calibrated';
 }
 function workflowName(){
+  if(state.workflow==='runninghubE60')return 'MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
   if(state.workflow==='minimaxH3AkatzV3')return 'MiniMax H3 · Akatz v3 · 1080p';
   if(state.workflow==='minimaxH3Akatz'){
@@ -619,7 +622,8 @@ async function generate(){
   if(!rife){
     fd.append('referenceImage',state.image);
     fd.append('videoReference',state.video);
-    fd.append('workflow',state.workflow);
+    fd.append('workflow',state.workflow==='runninghubE60'?'minimaxH3Akatz':state.workflow);
+    if(state.workflow==='runninghubE60')fd.append('akatzRecipe','turbo8-direct-e60');
     if(state.workflow==='minimaxH3Akatz')fd.append('akatzRecipe',readAkatzRecipe());
     fd.append('mode',state.mode);
     fd.append('accountId',$('#accountSelect').value||'auto');
@@ -1316,11 +1320,51 @@ $$('.workflow-card').forEach(b=>b.onclick=()=>{
   $('#videoDrop').querySelector('strong').textContent=videoOnly?'Source Video (≤60 FPS)':'Video Reference';
   $('#rifeNotice').classList.toggle('hidden',!videoOnly);
   $('#h3Notice').classList.toggle('hidden',state.workflow!=='minimaxH3');
+  $('#directENotice').classList.toggle('hidden',state.workflow!=='runninghubE60');
   $('#akatzNotice').classList.toggle('hidden',state.workflow!=='minimaxH3Akatz');
   $$('.mode-card').forEach(x=>{x.disabled=false;});
   updateEstimates();updateGenerate();
   if(state.workflow==='rife60')restoreRecentRifeFailure();
 });
+function updateDirectE(){
+  const both=!!(state.image&&state.video),partial=!!(state.image||state.video)&&!both;
+  $('#directESave').textContent=both?'Simpan ke RunningHub dengan referensi':'Simpan template ke RunningHub';
+  $('#directEDetail').textContent=partial?'Lengkapi foto dan video untuk menyesuaikan Canvas.':
+    both?'Simpan mengirim foto dan video ke akun RunningHub yang dipilih. Vanta menyesuaikan durasi, audio dan panduan foto. Unduh JSON hanya menyimpan graf.':
+    'Tanpa media, Vanta menyimpan template 15 detik, potret 1080 × 1920 dengan audio. Pilih foto dan video di atas untuk membuat Canvas yang sesuai.';
+  $('#directESave').disabled=partial||state.savingCanvas||!!state.submission;
+  $('#directEDownload').disabled=partial||state.savingCanvas;
+}
+async function exportDirectE(action){
+  if(state.savingCanvas||state.workflow!=='runninghubE60')return;
+  const image=state.image,video=state.video,accountId=$('#accountSelect').value||'auto';
+  if(!!image!==!!video)return;
+  const data=new FormData();
+  data.append('action',action);data.append('accountId',accountId);
+  if(image){data.append('referenceImage',image);data.append('videoReference',video);}
+  const status=$('#directEStatus');
+  state.savingCanvas=true;updateGenerate();
+  status.textContent=action==='save'?'Menyimpan di RunningHub tanpa render…':'Menyusun JSON…';
+  try{
+    const response=await fetch('/api/workflows/minimaxH3Akatz/direct-e60',{method:'POST',body:data,
+      headers:{'X-Vanta-Device':getDeviceId()}});
+    if(!response.ok)throw Error((await response.json().catch(()=>({}))).error||'Canvas belum terverifikasi. Periksa sesi RunningHub.');
+    if(action==='save'){
+      const result=await response.json();
+      status.textContent=(result.reused?'Sudah tersimpan':'Tersimpan')+' di '+result.account+' · '+result.name+
+        ' · ID '+result.id+'. Buka workflow di RunningHub untuk menguji. Render belum dimulai.';
+    }else{
+      const file=await response.blob(),url=URL.createObjectURL(file),link=document.createElement('a');
+      link.href=url;link.download=response.headers.get('Content-Disposition')?.match(/filename="([\w.-]+)"/)?.[1]||'VANTA-Akatz-E60-RunningHub.json';
+      link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
+      status.textContent='JSON siap diimpor. Pilih foto di node 30 dan video 24 FPS di node 1000 sesuai durasi template.';
+    }
+    if(image!==state.image||video!==state.video)status.textContent+=' Referensi berubah. Hasil ini memakai pilihan sebelumnya.';
+  }catch(error){status.textContent=error.message;}
+  finally{state.savingCanvas=false;updateGenerate();}
+}
+$('#directESave').onclick=()=>exportDirectE('save');
+$('#directEDownload').onclick=()=>exportDirectE('download');
 $('#akatzRecipeSelect')?.addEventListener('change',()=>{
   const descriptions={
     remake:'Resep repo Akatz aktif · 6 langkah. Hasil visual menunggu tes.',
@@ -1351,6 +1395,8 @@ if(launchParams.get('view')==='history'){
   switchView('history');
 }else if(launchParams.get('view')==='vast-accounts'){
   switchView('vast-accounts');
+}else if(launchParams.get('workflow')==='runninghub-e60'){
+  $('[data-workflow="runninghubE60"]').click();
 }else if(['akatz-relay','vastAkatzE3'].includes(launchParams.get('workflow'))){
   $('[data-workflow="vastAkatzE3"]').click();
 }

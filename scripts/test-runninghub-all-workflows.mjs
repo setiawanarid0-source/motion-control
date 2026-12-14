@@ -1,3 +1,4 @@
+import {DIRECT_RECIPE,directEGraphForInputs,directESource} from '../h3-akatz-direct-e.js';
 import {withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS} from '../integrated-rife.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -79,7 +80,7 @@ try{
   workflowGraphs.minimaxH3Akatz={};workflowGraphs.minimaxH3AkatzV3={};
   const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
   const begin=server.indexOf('async function createTask('),end=server.indexOf('const upload = multer(',begin);
-  const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,isRunningHubWebKey,runningHubWeb,workflowGraphs,h3GraphForInputs,akatzGraphForInputs,akatzV3,akatzSeedNodeInfo,withOriginalVideoArchive,
+  const context={DIRECT_RECIPE,directEGraphForInputs,withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,isRunningHubWebKey,runningHubWeb,workflowGraphs,h3GraphForInputs,akatzGraphForInputs,akatzV3,akatzSeedNodeInfo,withOriginalVideoArchive,
     TURBO8_REF2V_MODEL,turbo8GraphForInputs,turbo8SeedNodeInfo,h3AkatzTurbo8Model,remakeGraphForInputs,vaeControlGraph,
     AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,RIFE_TARGET_FPS,rifeGraphForSourceFps,runningHubInstanceType,h3AppearanceModel,h3CharacterModel,h3AkatzModels,
     DATA_DIR:dir,assertH3MotionContextSchema:async()=>{},
@@ -249,6 +250,23 @@ try{
     }
   }
   const html=fs.readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+  context.h3AkatzTurbo8Model=oldTurbo;
+  for(const mode of ['standard','plus']){
+    const before=created.length;
+    await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode,imageFile:media,videoFile:media,
+      h3Source:{...directESource(),file:media,referenceFile:media}});
+    assert.equal(created.length,before+1);
+    assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
+    const g=created.at(-1);
+    assert.equal(g[8].inputs.shift_video,6);
+    assert.equal(g[760060].inputs.target_fps,60);
+    assert.equal(g[490].inputs.frame_rate,60);
+    assert.equal(g[493].class_type,'VideoCombineV2');
+    assert.equal(g[1080].inputs.skip_first_frames,238);
+    assert.equal(g[1080].inputs.frame_load_cap,122);
+    assert.equal(g[1085].inputs.length,124);
+    assert.equal(g[1005].inputs.prompt[0],'87');
+  }
   for(const name of Object.keys(workflowGraphs))assert.ok(html.includes('data-workflow="'+name+'"'));
   assert.equal(createHash('sha256').update(fs.readFileSync(new URL('../h3-akatz-v3-motion.js',import.meta.url))).digest('hex'),
     '91b41ceb399a8ed159b154f18b4305dab043c30eae9fcb9fa77f3b9745a6b40f','The historical v3 source must be preserved');

@@ -1,3 +1,4 @@
+import {DIRECT_RECIPE,directEGraphForInputs} from '../h3-akatz-direct-e.js';
 import {withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS} from '../integrated-rife.js';
 import {withOriginalVideoArchive} from '../runninghub-output.js';
 import {isRunningHubWebKey} from '../runninghub-web-session.js';
@@ -177,7 +178,7 @@ const server=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
 const begin=server.indexOf('async function createTask('),end=server.indexOf('const upload = multer(',begin);
 const calls=[];let payload,submitted=0,uploaded=0;
 const context={withIntegratedRife60,INTEGRATED_RIFE_WORKFLOWS,withOriginalVideoArchive,isRunningHubWebKey,AKATZ_PROFILE,AKATZ_WINDOW_FRAMES,akatzGraphForInputs,akatzSeedNodeInfo,runningHubInstanceType,
-  turbo8GraphForInputs,turbo8SeedNodeInfo,
+  DIRECT_RECIPE,directEGraphForInputs,turbo8GraphForInputs,turbo8SeedNodeInfo,
   h3AkatzTurbo8Model:{ensure:async()=>{calls.push('turbo');return turbo;}},
   DATA_DIR:'/fixture-only',assertH3MotionContextSchema:async()=>{calls.push('schema');},
   workflowGraphs:{minimaxH3Akatz:{revision:AKATZ_REVISION}},

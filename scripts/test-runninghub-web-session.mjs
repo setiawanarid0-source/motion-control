@@ -1251,3 +1251,31 @@ test('invalid editor ports and graphs fail before any workspace or GPU request',
   }
   assert.equal(calls.length,0,'No provider request after invalid prompt or typed connection');
 }));
+
+test('Canvas is imported separately, verified, deduplicated and never submitted',()=>fixture(async({service,setHandler,calls,reopen})=>{
+  const {key}=await service.connect(exported);
+  const id='2110000000000000715',editor={nodes:[{id:30,type:'LoadImage'}],links:[],extra:{vanta_export:{frames:360}}};
+  const input={name:'VANTA E60',editor,prompt:{}};
+  let saved,uploads=0,owner=userId,content=editor;
+  calls.length=0;
+  setHandler(async({url,data})=>{
+    const route=new URL(url).pathname;
+    if(route==='/api/workflow/upload'){uploads++;return {code:0,data:{workflowId:id}};}
+    if(route==='/api/workflow/getContent')return {code:0,data:{userId:owner,workflowContent:JSON.stringify(content),draft:true}};
+    if(route==='/api/workflow/setContent'){saved=data;return {code:0,data:null};}
+    throw Error('Unexpected request '+route);
+  });
+  const [a,b]=await Promise.all([service.saveCanvas(key,input),service.saveCanvas(key,input)]);
+  assert.deepEqual(a,{id,reused:false});assert.deepEqual(b,a);
+  assert.equal(saved.workflowId,id);
+  assert.deepEqual(JSON.parse(saved.workflowContent),editor);
+  assert.deepEqual(JSON.parse(saved.promptContent).prompt,{});
+  assert.deepEqual(await reopen().saveCanvas(key,input),{id,reused:true});
+  assert.equal(uploads,1);
+  owner='2110000000000000815';
+  await assert.rejects(service.saveCanvas(key,input));
+  owner=userId;content={nodes:[{id:30,type:'Changed'}]};
+  await assert.rejects(service.saveCanvas(key,input));
+  assert.equal(calls.filter(r=>r.url.endsWith('/api/workflow/setContent')).length,1);
+  assert.ok(calls.every(r=>new URL(r.url).pathname.startsWith('/api/workflow/')));
+}));

@@ -620,3 +620,9 @@ button,input,select{font:inherit}button,a{touch-action:manipulation}.hidden{disp
 
 /* Keep both result downloads reachable on narrow mobile screens. */
 .result-actions{flex-wrap:wrap;gap:12px}
+
+#directENotice{border-color:#496354;background:#101e1d}
+#directENotice .direct-e-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+#directENotice .direct-e-actions button{width:auto;flex:1 1 auto;margin:0;white-space:normal;min-height:42px;height:auto;padding:10px 12px}
+#directEStatus{overflow-wrap:anywhere;color:#cde9db}
+#directEStatus:empty{display:none}
