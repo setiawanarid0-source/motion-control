@@ -45,6 +45,30 @@ export async function photoBodyReference(path,spec){
   }catch{return skip('detector_unavailable');}
 }
 
+// Trial only. Bounds come from the oriented, unmodified still. The second
+// view must include both sides and the lowest visible part of the person.
+// Search the encoder grid for an enclosing crop with exactly the same ratio.
+export function visibleBodyView(bounds,width,height){
+  if(!Array.isArray(bounds)||bounds.length!==4||!bounds.every(v=>Number.isFinite(v)&&v>=0&&v<=1)||
+      ![width,height].every(n=>Number.isSafeInteger(n)&&n>0)||
+      bounds[0]>=bounds[2]||bounds[1]>=bounds[3])return skip('invalid_bounds');
+  const x=Math.floor(bounds[0]*width),y=Math.floor(bounds[1]*height);
+  const w=Math.ceil(bounds[2]*width)-x,h=Math.ceil(bounds[3]*height)-y;
+  let best=null,score=-1;
+  for(let nx=4;nx<=64;nx++)for(let ny=4;nx*ny<=cap/(32*32);ny++){
+    const unit=Math.max(32,Math.ceil(w/nx),Math.ceil(h/ny));
+    const cw=unit*nx,ch=unit*ny;
+    if(cw>width||ch>height)continue;
+    const value=w*h/(cw*ch)+.18*(nx*ny*32*32)/cap;
+    if(value<=score)continue;
+    score=value;
+    best={active:true,scope:'visible_body',width:nx*32,height:ny*32,
+      crop:{x:clamp(Math.floor(x+(w-cw)/2),width-cw),y:clamp(Math.floor(y+(h-ch)/2),height-ch),
+        width:cw,height:ch}};
+  }
+  return best??skip('unrepresentable_body_crop');
+}
+
 export function bindPhotoBodyReference(graph,segments,spec,view){
   if(!view?.active)return;
   const {crop,width,height}=view;
@@ -65,8 +89,12 @@ export function bindPhotoBodyReference(graph,segments,spec,view){
     ref.inputs['ref_images.ref_image_2']=[resize?'36':'35',0];
   }
   // Keep the primary photo, photo caption and performance instructions intact.
-  graph[87].inputs.string_a='Use <Picture 2> as a detail of the same person in <Picture 1>. '+
-    'Preserve the visible shoulder-to-waist proportions, silhouette, skin markings and garment edges of this person as the body moves. '+
+  const appearance=view.scope==='visible_body'
+    ? 'Use the whole person in <Picture 1> throughout. <Picture 2> shows the same person from the neck down. '+
+      'Keep the visible shoulders, arms, torso, waist, hips, clothing, skin and body proportions of this person through every movement. '
+    : 'Use <Picture 2> as a detail of the same person in <Picture 1>. '+
+      'Preserve the visible shoulder-to-waist proportions, silhouette, skin markings and garment edges of this person as the body moves. ';
+  graph[87].inputs.string_a=appearance+
     'Do not copy tattoos, markings or body proportions from <Video 1>. The crop does not set the pose or framing. '+
     graph[87].inputs.string_a;
 }

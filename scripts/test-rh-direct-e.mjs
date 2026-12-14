@@ -10,8 +10,9 @@ import {texturePlan} from '../vast/texture-e.js';
 import {directESource,directEPlan,DIRECT_RECIPE,DIRECT_REVISION} from '../h3-akatz-direct-e.js';
 import {directECanvas,installDirectECanvas} from '../runninghub-direct-e-canvas.js';
 import {parseAkatzOptions} from '../h3-akatz-options.js';
-import {bodyView,photoBodyReference} from '../h3-akatz-body-reference.js';
+import {bodyView,photoBodyReference,visibleBodyView} from '../h3-akatz-body-reference.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
+execFileSync('python3',['scripts/test-rh-e60-torso.py'],{stdio:'inherit'});
 const models={characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
   turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'};
 const compiled=(frames,hasAudio,w,h,timeline)=>directESource(texturePlan({frames,photoWidth:w,photoHeight:h,
@@ -24,6 +25,8 @@ function verify(source){
   const {spec,graph:v}=source.direct,plan=directEPlan(source);
   assert.equal(plan.revision,DIRECT_REVISION);
   assert.equal(h3NodeClass(760060,plan),'RIFEInterpolation');
+  assert.equal(h3NodeClass(760059,plan),'VRAM_Debug');
+  assert.equal(plan.interpolation.releaseNode,'760059');
   assert.equal(plan.outputFrames,Math.floor(spec.frames*2.5));
   const nodes=new Map(e.nodes.map(n=>[n.id,n]));
   assert.equal(nodes.size,e.nodes.length);
@@ -78,6 +81,11 @@ function verify(source){
     assert.equal(g[b].class_type,'VHS_LoadVideo');
     assert.equal(g[b].inputs.skip_first_frames,seg.loadStart);
     assert.equal(g[b].inputs.frame_load_cap,seg.inputFrames);
+    const loader=nodes.get(b);
+    assert.deepEqual(loader.widgets_values,loader.widgets_values_named);
+    assert.deepEqual(Object.values(loader.widgets_values).slice(0,9),[
+      i?'None':g[b].inputs.video,24,'Disabled',0,0,seg.inputFrames,seg.loadStart,1,'None']);
+    assert.deepEqual(loader.widgets_values.videopreview,{hidden:false,paused:false,params:{}});
     assert.equal(seg.loadStart+seg.contextFrames,count);
     assert.equal(g[b+14].inputs.batch_index,seg.contextFrames);
     assert.equal(g[b+14].inputs.length,seg.frames);
@@ -111,6 +119,28 @@ function verify(source){
     if(guide)for(const port of ['positive','negative'])assert.deepEqual(g[b+10].inputs[port],[String(700000+i),0]);
   }
   assert.equal(count,spec.frames);
+  const before=g[760059],images=before.inputs.image_pass;
+  assert.equal(Object.values(g).filter(n=>n.class_type==='VRAM_Debug').length,1);
+  assert.deepEqual(before.inputs,{image_pass:images,empty_cache:true,gc_collect:true,unload_all_models:true});
+  assert.deepEqual(g[760060].inputs.images,['760059',1]);
+  assert.equal(g[760060].inputs.model_name,'flownet.pkl');
+  assert.equal(g[760060].inputs.use_fp16,true);
+  assert.equal(g[760060].inputs.batch_size,2);
+  // Verify every trimmed window reaches the release step once, in playback order.
+  function windows([id,slot]){
+    assert.equal(slot,0);
+    if(g[id].class_type==='ImageBatch')return [...windows(g[id].inputs.image1),...windows(g[id].inputs.image2)];
+    assert.equal(g[id].class_type,'ImageCrop');
+    return [+id];
+  }
+  assert.deepEqual(windows(images),segments.map(s=>s.base+15));
+  const gate=nodes.get(760059);
+  assert.deepEqual(gate.widgets_values,[true,true,true]);
+  assert.equal(gate.inputs.filter(i=>i.link!=null).length,1);
+  assert.equal(gate.inputs[4].name,'image_pass');assert.equal(gate.outputs[1].name,'image_pass');
+  assert.deepEqual(e.links[gate.inputs[4].link-1].slice(1),[+images[0],0,760059,4,'IMAGE']);
+  assert.equal(gate.outputs[1].links.length,1);
+  assert.deepEqual(e.links[gate.outputs[1].links[0]-1].slice(1),[760059,1,760060,0,'IMAGE']);
   for(const id of [490,493]){
     assert.deepEqual(g[id].inputs.images,['760060',0]);assert.equal(g[id].inputs.frame_rate,60);
     assert.equal(!!g[id].inputs.audio,spec.hasAudio);
@@ -161,6 +191,55 @@ for(const face of [null,detected(800,1200,[320,790,180,270]),detected(1200,800,[
   assert.equal(s.bodyReference.active,false);verify(s);
 }
 const invalid=compiled(360,true,768,1366);
+for(const bounds of [undefined,[],[0,0,1,NaN],[0,.4,1,.2],[.3,.2,1.01,1],[-.01,0,1,1]]){
+  assert.equal(visibleBodyView(bounds,768,1366).active,false);
+}
+for(const [w,h,box] of [[768,1366,[.054,.426,1,1]],[1024,1024,[.10,.20,.90,.98]],
+    [1080,1920,[0,.34,1,1]],[1440,2560,[.24,.22,.71,.89]],[1920,1080,[.08,.22,.75,.97]]]){
+  const view=visibleBodyView(box,w,h),c=view.crop;
+  assert.ok(view.active&&view.scope==='visible_body');
+  assert.ok(c.x<=box[0]*w&&c.y<=box[1]*h&&c.x+c.width>=box[2]*w&&c.y+c.height>=box[3]*h);
+  assert.ok(c.width*view.height===c.height*view.width&&view.width*view.height<=512**2);
+  for(const frames of [6,124,125,360,504,3592])for(const audio of [true,false]){
+    const s=compiled(frames,audio,w,h);
+    s.bodyReference=view;
+    s.torsoInput={version:'visible-body.3',frames};
+    verify(s);
+    const {graph,editor}=directECanvas({...models,source:s});
+    assert.equal(editor.extra.vanta_export.torso_input.version,'visible-body.3');
+    assert.match(graph[87].inputs.string_a,/whole person/);
+    for(const {base} of directEPlan(s).segments){
+      const n=graph[base+5].inputs;
+      const pad=graph[n['ref_images.ref_image_1'][0]];
+      assert.equal(pad.class_type,'ImagePadForOutpaint');
+      const full=graph[pad.inputs.image[0]];
+      assert.equal(full.class_type,'ImageScale');
+      assert.equal(full.inputs.crop,'disabled');
+      assert.deepEqual(full.inputs.image,['30',0]);
+      assert.equal(n['ref_images.ref_image_2'][0],c.width>view.width?'36':'35');
+    }
+  }
+}
+{
+  const s=compiled(360,true,768,1366);
+  s.torsoInput={version:'visible-body.3',frames:360};
+  assert.throws(()=>directEPlan(s),/Pemetaan/);
+  s.bodyReference=visibleBodyView([.054,.426,1,1],768,1366);
+  delete s.torsoInput;
+  assert.throws(()=>directEPlan(s),/Pemetaan/);
+}
+{
+  const s=compiled(360,true,768,1366);
+  s.bodyReference=getView(768,1366);
+  const baseline=directECanvas({...models,source:s});
+  const trial={version:'waist-rgb.2',frames:360,tracked:358,active:150,filled:1,correction:[.01,-.02,0]};
+  s.torsoInput=trial;
+  const revised=directECanvas({...models,source:s});
+  assert.deepEqual(directEPlan(s).torsoInput,trial);
+  assert.deepEqual(revised.editor.extra.vanta_export.torso_input,trial);
+  delete revised.editor.extra.vanta_export.torso_input;
+  assert.deepEqual(revised,baseline);
+}
 for(const patch of [{width:2048},{height:513},{crop:{x:-1,y:0,width:512,height:512}}]){
   invalid.bodyReference={...getView(768,1366),...patch};
   assert.throws(()=>directEPlan(invalid),/acuan tubuh/);
@@ -202,11 +281,23 @@ try{
   assert.equal((await request('resume',[media[0]],'auto',resumeId)).status,400);
   assert.equal((await request('resume',[],'auto',resumeId)).status,200);
   assert.equal(calls.at(-1).resumeId,resumeId);assert.deepEqual(calls.at(-1).prompt,{});
+  // Stub the two ML models only. Exercise the real normalization, graph, upload and cleanup.
+  const prior=process.env.VANTA_FACE_PYTHON;
+  const detector=path.join(dir,'analysis');
+  fs.writeFileSync(detector,`#!/usr/bin/env python3
+import sys, shutil, json
+assert sys.argv[1].endswith('rh-e60-torso.py')
+n=int(sys.argv[5])
+shutil.copyfile(sys.argv[3],sys.argv[4])
+print(json.dumps(dict(frames=n,tracked=n,active=1,interpolated_landmarks=0,correction=[0,0,0],
+    photo_bounds=[.1,.35,.9,.95],skin_reference=True,verified_pairs=n)))
+`,{mode:0o700});
   for(const audio of [false,true]){
     ff(...(audio?['-f','lavfi','-i','sine=frequency=440:duration=0.5','-c:a','aac']:[]),'-threads','1','-c:v','libx264',video);
+    process.env.VANTA_FACE_PYTHON=detector;
     const before=calls.length,download=await request('download',media);
     assert.equal(download.status,200);
-    assert.equal(download.headers.get('X-Vanta-Body-Reference'),'full-photo');
+    assert.equal(download.headers.get('X-Vanta-Body-Reference'),'active');
     const x=await download.json();assert.equal(x.extra.vanta_export.has_audio,audio);
     assert.equal(calls.length,before);
     const r=await request('save',media);assert.equal(r.status,200);
@@ -216,7 +307,19 @@ try{
     assert.equal(calls.at(-1).prompt[1000].inputs.video,'motion.mp4');
     assert.equal(!!calls.at(-1).prompt[490].inputs.audio,audio);
     assert.deepEqual(x.links,calls.at(-1).editor.links);
+    assert.equal(x.extra.vanta_export.torso_input.version,'visible-body.3');
+    assert.deepEqual(x.extra.vanta_export,calls.at(-1).editor.extra.vanta_export);
+    assert.deepEqual(calls.at(-1).prompt[1005].inputs['ref_images.ref_image_2'],['36',0]);
+    process.env.VANTA_FACE_PYTHON=path.join(dir,'unavailable');
+    for(const action of ['save','download']){
+      const blocked=await request(action,media);
+      assert.equal(blocked.status,422);
+      assert.match((await blocked.json()).error,/Acuan tubuh dari foto belum dapat diverifikasi/);
+      assert.equal(calls.length,before+3,'no upload or save on failed verification');
+    }
   }
+  fs.unlinkSync(detector);
+  if(prior!==undefined)process.env.VANTA_FACE_PYTHON=prior;else delete process.env.VANTA_FACE_PYTHON;
   await new Promise(resolve=>setTimeout(resolve,40));
   assert.deepEqual(fs.readdirSync(dir).sort(),['input.png','test.mp4']);
   assert.ok(!fs.existsSync(calls.at(-2).path));

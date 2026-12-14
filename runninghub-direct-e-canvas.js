@@ -1,34 +1,19 @@
-import {readFileSync} from 'node:fs';
 import {unlink} from 'node:fs/promises';
 import {texturePlan} from './vast/texture-e.js';
-import {directESource,directEGraphForInputs,DIRECT_REVISION,prepareDirectEInput} from './h3-akatz-direct-e.js';
+import {directESource,directEGraphForInputs,DIRECT_REVISION,DIRECT_RELEASE_ID,prepareDirectEInput} from './h3-akatz-direct-e.js';
 import {turbo8TemporalPlan} from './h3-akatz-turbo8.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
-const template=JSON.parse(readFileSync(new URL('./workflows/h3-akatz-turbo8-template.json',import.meta.url)));
-const binding=template.nodes.find(n=>n.id===200&&n.type==='WidgetToString');
-const schema={WidgetToString:{inputs:binding.inputs,outputs:binding.outputs,defaults:binding.widgets_values_named,
-  widgetOrder:Object.keys(binding.widgets_values_named)}};
-
 export function directEPreset({frames=360,width=1080,height=1920}={}){
   return directESource(texturePlan({frames:Number(frames),photoWidth:Number(width),photoHeight:Number(height),
     sourceWidth:Number(width),sourceHeight:Number(height),hasAudio:true}));
 }
 export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.png',videoName='UPLOAD_VIDEO_24FPS.mp4',...models}){
   const graph=directEGraphForInputs({source,imageName,videoName,...models});
-  // Single file picker in Canvas, including when the operator replaces a file.
-  // The Vanta submission uses the literal uploaded filename on every loader.
-  const canvas=structuredClone(graph),s=source.direct.spec,{segments}=turbo8TemporalPlan(source);
-  for(const [id,n] of Object.entries(canvas)){
-    const field=n.class_type==='VHS_LoadAudioUpload'?'audio':n.class_type==='VHS_LoadVideo'&&id!=='1000'?'video':null;
-    if(field){
-      canvas[200]??={class_type:'WidgetToString',inputs:{...binding.widgets_values_named,any_input:['1000',0]}};
-      n.inputs[field]=['200',0];
-    }
-  }
-  const editor=JSON.parse(runningHubWorkflowContent(canvas,schema));
+  const canvas=graph,s=source.direct.spec,{segments}=turbo8TemporalPlan(source);
+  const editor=JSON.parse(runningHubWorkflowContent(graph));
   const names={30:'01 · Foto karakter',1000:'02 · Video gerak · 24 FPS',200:'Nama video untuk semua segmen',
     35:'Acuan tubuh dari foto',36:'Ukuran acuan tubuh',85:'Model deskripsi foto',86:'Baca foto karakter',87:'Deskripsi foto otomatis',490:'MP4 · 60 FPS',493:'MP4 asli untuk arsip',
-    496:'Arsip MP4',5108:'Tiga frame PNG',760060:'RIFE · 24 → 60 FPS · skala 1'};
+    496:'Arsip MP4',5108:'Tiga frame PNG',[DIRECT_RELEASE_ID]:'Lepas model H3 · VRAM sebelum dan sesudah',760060:'RIFE · 24 → 60 FPS · skala 1'};
   const byId=new Map(editor.nodes.map(n=>[n.id,n]));
   const drawn=new Set();
   let y=0;
@@ -56,10 +41,11 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
       ids,i%2?'#385b73':'#475687');
   }
   const remaining=editor.nodes.filter(n=>!drawn.has(n.id)).map(n=>n.id);
-  group('Gabung segmen dan interpolasi',[...remaining.filter(id=>canvas[id].class_type==='ImageBatch'&&(id<5100||id>5108)),760060,490,493,494,496],'#277765');
+  group('Gabung segmen dan interpolasi',[...remaining.filter(id=>canvas[id].class_type==='ImageBatch'&&(id<5100||id>5108)),Number(DIRECT_RELEASE_ID),760060,490,493,494,496],'#277765');
   group('Diagnostik   /   awal, tengah, akhir',remaining,'#635387');
   editor.extra.ds={scale:.68,offset:[70,130]};
   editor.extra.vanta_export={revision:DIRECT_REVISION,source_revision:s.revision,frames:s.frames,output_frames:s.outputFrames,
+    ...(source.torsoInput?{torso_input:source.torsoInput}:{}),
     has_audio:s.hasAudio,photo:[s.photoWidth,s.photoHeight],driver:[s.driverWidth,s.driverHeight],output:[s.width,s.height],
     fps:24,output_fps:60,guide_frames:s.guideFrames,segments,body_reference:source.bodyReference??{active:false,reason:'template'},
     visual_acceptance:'pending_owner_test'};
@@ -107,7 +93,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
         const videoName=await runningHubWeb.upload(account.key,source.file);
         built=directECanvas({source,...models,imageName,videoName});
       }
-      const name='VANTA E60 · '+frames+'f'+(bodyActive?' · Acuan tubuh':image?'':' · Template');
+      const name='VANTA E60 · '+frames+'f'+(bodyActive?' · Acuan Foto':' · Template');
       stage='save';
       const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name,resumeId});
       res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name,bodyActive});

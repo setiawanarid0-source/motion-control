@@ -253,16 +253,26 @@ try{
   context.h3AkatzTurbo8Model=oldTurbo;
   for(const mode of ['standard','plus'])for(const active of [false,true]){
     const before=created.length;
-    const bodyReference=active?{active:true,crop:{x:144,y:650,width:768,height:768},width:512,height:512}:undefined;
+    const bodyReference=active?{active:true,scope:'visible_body',crop:{x:144,y:650,width:768,height:768},width:512,height:512}:undefined;
     await context.createTask({apiKey:key,workflowKey:'minimaxH3Akatz',mode,imageFile:media,videoFile:media,
-      h3Source:{...directESource(),bodyReference,file:media,referenceFile:media}});
+      h3Source:{...directESource(),bodyReference,torsoInput:active?{version:"visible-body.3",frames:360}:undefined,file:media,referenceFile:media}});
     assert.equal(created.length,before+1);
     assert.equal(nativeCalls.at(-1).instanceType,mode==='standard'?'default':'plus');
     const g=created.at(-1);
     assert.equal(g[8].inputs.shift_video,6);
     assert.equal(g[760060].inputs.target_fps,60);
+    assert.deepEqual(g[760060].inputs.images,['760059',1]);
+    assert.deepEqual(g[760059],{class_type:'VRAM_Debug',inputs:{
+      image_pass:['49',0],empty_cache:true,gc_collect:true,unload_all_models:true}});
     assert.equal(g[490].inputs.frame_rate,60);
     assert.equal(g[493].class_type,'VideoCombineV2');
+    assert.equal(g[200].class_type,'WidgetToString');
+    assert.deepEqual(g[200].inputs.any_input,['1000',0]);
+    assert.deepEqual(g[1040].inputs.video,['200',0]);
+    assert.deepEqual(g[1080].inputs.video,['200',0]);
+    for(const node of Object.values(g))if(node.class_type==='VHS_LoadAudioUpload')
+      assert.deepEqual(node.inputs.audio,['200',0]);
+    if(active)assert.equal(Object.keys(g).length,80);
     assert.equal(g[1080].inputs.skip_first_frames,238);
     assert.equal(g[1080].inputs.frame_load_cap,122);
     assert.equal(g[1085].inputs.length,124);

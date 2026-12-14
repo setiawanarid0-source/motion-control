@@ -50,7 +50,7 @@ import {installNativePoseInspection,poseValidationSummary} from './h3-native-pos
 import {installAkatzInspection} from './h3-akatz-inspect.js';
 import {installH3ContextInspection,selectContextInspectionTask,assertH3MotionContextSchema} from './h3-context-inspect.js';
 import {installExpressionInspection} from './h3-expression-inspect.js';
-import {DIRECT_RECIPE,DIRECT_NAME,DIRECT_BODY_NAME,prepareDirectEInput,directEPlan,directEGraphForInputs} from './h3-akatz-direct-e.js';
+import {DIRECT_RECIPE,DIRECT_PHOTO_NAME,prepareDirectEInput,directEPlan,directEGraphForInputs} from './h3-akatz-direct-e.js';
 import {installDirectECanvas,directECanvas,directEPreset} from './runninghub-direct-e-canvas.js';
 import {parseAkatzOptions} from './h3-akatz-options.js';
 import {AKATZ_PROFILE,AKATZ_REVISION,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO_ASSET,prepareAkatzInput,akatzGraphForInputs,akatzExecutionPlan,akatzSeedNodeInfo} from './h3-akatz-motion.js';
@@ -1082,7 +1082,7 @@ async function handleGeneration(req,res){
     let rejectedAtCapacity=0;
     let rejectedByBilling=0;
     const submittedWorkflow=workflowKey==='minimaxH3Akatz'?{...workflowMeta[workflowKey],revision:akatzPlan.revision,
-      name:h3Source.akatzRecipe===DIRECT_RECIPE?(akatzPlan.bodyReference.active?DIRECT_BODY_NAME:DIRECT_NAME):
+      name:h3Source.akatzRecipe===DIRECT_RECIPE?DIRECT_PHOTO_NAME:
         h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
         h3Source.akatzRecipe===VAE_CONTROL_RECIPE?'MiniMax H3 · Akatz · Kontrol VAE':
         h3Source.akatzRecipe==='turbo8-ref2v'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 Ref2V F':

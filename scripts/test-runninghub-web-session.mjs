@@ -1339,7 +1339,7 @@ test('Recovery of a known ID never imports another workflow or writes over a sav
   assert.ok(calls.every(r=>/\/(getContent|setContent)$/.test(r.url)));
 }));
 
-test('Canvas import accepts absent null links on all 77 nodes but rejects a missing live link, wrong port or widget',()=>fixture(async({service,setHandler,calls})=>{
+test('Canvas import accepts absent null links on all 78 template nodes but rejects a missing live link, wrong port or widget',()=>fixture(async({service,setHandler,calls})=>{
   const {directECanvas}=await import('../runninghub-direct-e-canvas.js');
   const {editor}=directECanvas({characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
     turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
@@ -1347,8 +1347,8 @@ test('Canvas import accepts absent null links on all 77 nodes but rejects a miss
   const input={name:'VANTA E60',editor,prompt:{},resumeId:id};
   const normalized=()=>JSON.parse(JSON.stringify(editor,(key,value)=>value===null?undefined:value));
   let content=normalized(),writes=0;
-  assert.equal(editor.nodes.flatMap(n=>n.inputs).filter(i=>i.link===null).length,255);
-  assert.equal(content.nodes.flatMap(n=>n.inputs).filter(i=>!Object.hasOwn(i,'link')).length,255);
+  assert.equal(editor.nodes.flatMap(n=>n.inputs).filter(i=>i.link===null).length,260);
+  assert.equal(content.nodes.flatMap(n=>n.inputs).filter(i=>!Object.hasOwn(i,'link')).length,260);
   calls.length=0;
   setHandler(async({url,data})=>{
     assert.equal(data.workflowId,id);
@@ -1356,8 +1356,11 @@ test('Canvas import accepts absent null links on all 77 nodes but rejects a miss
     if(url.endsWith('/setContent')){content=JSON.parse(data.workflowContent);writes++;return {code:0,data:null};}
     throw Error('Unexpected route');
   });
-  assert.deepEqual(await service.saveCanvas(key,input),{id,reused:false,nodes:77,links:134,completedDraft:false});
+  assert.deepEqual(await service.saveCanvas(key,input),{id,reused:false,nodes:78,links:135,completedDraft:false});
   for(const mutate of [
+    n=>{delete n.get(760059).inputs.find(p=>p.name==='image_pass').link;},
+    n=>{n.get(760059).widgets_values_named.unload_all_models=false;},
+    n=>{n.get(760059).widgets_values[2]=false;},
     n=>{delete n.get(490).inputs.find(p=>p.name==='images').link;},
     n=>{n.get(1).inputs[0].type='IMAGE';},
     n=>{n.get(760060).widgets_values_named.target_fps=24;},
