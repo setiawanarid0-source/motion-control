@@ -123,12 +123,14 @@ installDirectECanvas({app,upload:multer({dest:dir}),getPersistentAccounts:()=>({
 const server=app.listen(0,'127.0.0.1');
 try{
   await once(server,'listening');
-  const request=async(action,files=[],account='auto')=>{
+  const request=async(action,files=[],account='auto',canvasId)=>{
     const form=new FormData();form.append('action',action);form.append('accountId',account);
+    if(canvasId)form.append('canvasId',canvasId);
     for(const [name,file,mime] of files)form.append(name,new Blob([fs.readFileSync(file)],{type:mime}),path.basename(file));
     return fetch('http://127.0.0.1:'+server.address().port+'/api/workflows/minimaxH3Akatz/direct-e60',
       {method:'POST',body:form,headers:{'X-Vanta-Device':'a'.repeat(32)}});
   };
+  assert.equal((await request('resume')).status,400);
   assert.equal((await request('generate')).status,400);
   assert.equal((await request('save',[],'unknown')).status,400);
   assert.equal((await request('download')).status,200);assert.equal(calls.length,0);
@@ -140,6 +142,10 @@ try{
   ff('-frames:v','1','-threads','1',photo);
   assert.equal((await request('save',[media[0]])).status,400);
   assert.equal(calls.length,1);
+  const resumeId='2110000000000000717';
+  assert.equal((await request('resume',[media[0]],'auto',resumeId)).status,400);
+  assert.equal((await request('resume',[],'auto',resumeId)).status,200);
+  assert.equal(calls.at(-1).resumeId,resumeId);assert.deepEqual(calls.at(-1).prompt,{});
   for(const audio of [false,true]){
     ff(...(audio?['-f','lavfi','-i','sine=frequency=440:duration=0.5','-c:a','aac']:[]),'-threads','1','-c:v','libx264',video);
     const before=calls.length,download=await request('download',media);

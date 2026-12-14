@@ -1266,11 +1266,11 @@ test('Canvas is imported separately, verified, deduplicated and never submitted'
     throw Error('Unexpected request '+route);
   });
   const [a,b]=await Promise.all([service.saveCanvas(key,input),service.saveCanvas(key,input)]);
-  assert.deepEqual(a,{id,reused:false});assert.deepEqual(b,a);
+  assert.deepEqual(a,{id,reused:false,nodes:1,links:0,completedDraft:false});assert.deepEqual(b,a);
   assert.equal(saved.workflowId,id);
   assert.deepEqual(JSON.parse(saved.workflowContent),editor);
   assert.deepEqual(JSON.parse(saved.promptContent).prompt,{});
-  assert.deepEqual(await reopen().saveCanvas(key,input),{id,reused:true});
+  assert.deepEqual(await reopen().saveCanvas(key,input),{...a,reused:true});
   assert.equal(uploads,1);
   owner='2110000000000000815';
   await assert.rejects(service.saveCanvas(key,input));
@@ -1278,4 +1278,63 @@ test('Canvas is imported separately, verified, deduplicated and never submitted'
   await assert.rejects(service.saveCanvas(key,input));
   assert.equal(calls.filter(r=>r.url.endsWith('/api/workflow/setContent')).length,1);
   assert.ok(calls.every(r=>new URL(r.url).pathname.startsWith('/api/workflow/')));
+}));
+
+test('Completes an owned empty E60 draft, verifies readback and resumes the same ID after a transport failure',()=>fixture(async({service,calls,reopen,setHandler})=>{
+  const {key}=await service.connect(exported);
+  const id='2110000000000000716',editor={nodes:[{id:30,type:'LoadImage',widgets_values:['photo.png']}],links:[],extra:{vanta_export:{frames:360}}};
+  const input={name:'VANTA E60',editor,prompt:{}};
+  let content=null,save=0,read=0,draft=true,label='VANTA E60 · 360f · Template';
+  calls.length=0;
+  setHandler(async({url,data})=>{
+    const route=new URL(url).pathname;
+    if(route==='/api/workflow/upload')return {code:0,data:{workflowId:id}};
+    assert.equal(data.workflowId,id);
+    if(route==='/api/workflow/getContent'){
+      if(++read===1)throw Error('transport');
+      return {code:0,data:{userId,workflowName:label,workflowContent:content,draft}};
+    }
+    if(route==='/api/workflow/setContent'){
+      save++;
+      content=data.workflowContent;
+      return {code:0,data:null};
+    }
+    throw Error('Unexpected request '+route);
+  });
+  await assert.rejects(service.saveCanvas(key,input),err=>err.canvasMessage.includes(id));
+  const receipt=await reopen().saveCanvas(key,input);
+  assert.deepEqual(receipt,{id,reused:false,nodes:1,links:0,completedDraft:true});
+  assert.deepEqual(JSON.parse(content),editor);
+  assert.equal(calls.filter(r=>r.url.endsWith('/api/workflow/upload')).length,1);
+  const resume={...input,resumeId:id};
+  assert.equal((await reopen().saveCanvas(key,resume)).reused,true);
+  content=JSON.stringify({...editor,nodes:[{...editor.nodes[0],widgets_values:['edited.png']}]});
+  await assert.rejects(service.saveCanvas(key,resume),err=>err.canvasMessage.includes('node 30'));
+  content=null;label='My other draft';
+  await assert.rejects(service.saveCanvas(key,resume));
+  assert.equal(save,1);
+  assert.ok(calls.every(r=>new URL(r.url).pathname.startsWith('/api/workflow/')));
+}));
+
+test('Recovery of a known ID never imports another workflow or writes over a saved or unrelated blank canvas',()=>fixture(async({service,calls,setHandler})=>{
+  const {key}=await service.connect(exported);
+  const id='2110000000000000717',editor={nodes:[{id:30,type:'LoadImage'}],links:[],extra:{}};
+  const input={name:'VANTA E60',editor,prompt:{},resumeId:id};
+  let content=null,draft=false,workflowName='VANTA E60',writes=0;
+  calls.length=0;
+  setHandler(async({url,data})=>{
+    const route=new URL(url).pathname;
+    assert.equal(data.workflowId,id);
+    if(route==='/api/workflow/getContent')return {code:0,data:{userId,workflowName,workflowContent:content,draft}};
+    if(route==='/api/workflow/setContent'){writes++;content=data.workflowContent;return {code:0,data:null};}
+    throw Error('Unexpected request '+route);
+  });
+  await assert.rejects(service.saveCanvas(key,input));
+  draft=true;workflowName='Studio';
+  await assert.rejects(service.saveCanvas(key,input));
+  assert.equal(writes,0);
+  workflowName=input.name;
+  assert.equal((await service.saveCanvas(key,input)).completedDraft,true);
+  assert.equal(writes,1);
+  assert.ok(calls.every(r=>/\/(getContent|setContent)$/.test(r.url)));
 }));
