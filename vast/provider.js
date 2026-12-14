@@ -111,23 +111,16 @@ const byDelivery=(a,b)=>a.estimatedSeconds-b.estimatedSeconds || completionCost(
   a.estimate.hostFailures-b.estimate.hostFailures || a.estimate.safety.guardedSeconds-b.estimate.safety.guardedSeconds ||
   (b.availableUntil??Infinity)-(a.availableUntil??Infinity) ||
   byCompletionCost(a,b);
-function motionChoices(pool,seen,checked){
+function motionChoices(pool,seen,checked,spec){
   const fastest=pool[0];
   const cheapest=pool.reduce((a,b)=>completionCost(b)<completionCost(a)?b:a);
-  // Compare against one fixed baseline, before limiting the number of cards.
-  // Allow at most 10% extra time. Each 1% of delay must save more than
-  // 2% of the fastest total. Cross-multiply in seconds and $0.0001 units
-  // so exact ties keep the faster option, including at the 10% boundary.
-  const units=o=>Math.round(completionCost(o)*10000);
-  const time=fastest.estimatedSeconds, cost=units(fastest);
-  let winner=fastest,bestGain=0;
-  for(const o of pool){
-    const delay=o.estimatedSeconds-time;
-    if(delay*10>time)break;
-    const gain=(cost-units(o))*time-2*delay*cost;
-    if(gain>bestGain){winner=o;bestGain=gain;}
-  }
-  const picks=new Set([winner,fastest,cheapest]);
+  // Speed wins within the submitted hard limits. Preserve a one-click
+  // alternative at the duration target even on a crowded price frontier.
+  const blocks=Math.max(1,Math.ceil(Math.round((spec.duration??spec.frames/24)*10)/50));
+  const target=(15+5*blocks)/100;
+  const withinTarget=pool.find(o=>completionCost(o)<=target);
+  const picks=new Set([fastest,cheapest]);
+  if(withinTarget)picks.add(withinTarget);
   let best=completionCost(fastest);
   for(const o of pool){
     if(picks.size>=5)break;
@@ -138,11 +131,11 @@ function motionChoices(pool,seen,checked){
     if(picks.size>=5)break;
     picks.add(o);
   }
-  winner.recommendation=winner!==fastest?'value':fastest===cheapest?'cost':'speed';
-  winner.fitsLease=true;
-  winner.comparison={checked,eligible:pool.length};
-  const choices=[winner,...pool.filter(o=>o!==winner && picks.has(o))];
-  return {offer:winner,choices,repeated:choices.every(o=>seen.has(o.machineId+':'+(o.gpuCount??1)))};
+  fastest.recommendation=fastest===cheapest?'cost':'speed';
+  fastest.fitsLease=true;
+  fastest.comparison={checked,eligible:pool.length};
+  const choices=pool.filter(o=>picks.has(o));
+  return {offer:fastest,choices,repeated:choices.every(o=>seen.has(o.machineId+':'+(o.gpuCount??1)))};
 }
 
 // Compare successive free searches without exposing host identifiers or
@@ -191,7 +184,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
     return {alternatives:[],availability:{checked:priced.length,comparisons,...(example?{example}:{}),lowestTotal:timely && completionCost(timely),
       lowestSeconds:timely?.estimatedSeconds,shortestSeconds:fastest?.estimatedSeconds,shortestTotal:fastest && completionCost(fastest)}};
   }
-  if(motion)return motionChoices(unique,seen,priced.length);
+  if(motion)return motionChoices(unique,seen,priced.length,spec);
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
   // Reserve space for a useful comparison even if the fastest option or

@@ -161,13 +161,13 @@
                 <button type="button" id="vastAuto" hidden>Atur ulang</button>
               </div>
               <div class="vast-limits">
-                <label for="vastBudget">Anggaran total <small>USD per video</small><input id="vastBudget" type="text" inputmode="decimal" placeholder="Otomatis" required></label>
+                <label for="vastBudget">Batas biaya total <small>USD per video</small><input id="vastBudget" type="text" inputmode="decimal" placeholder="Otomatis" required></label>
                 <label for="vastMinutes">Batas sewa awal <small>Menit</small><input id="vastMinutes" type="number" inputmode="numeric" placeholder="Otomatis" min="1" step="1" required></label>
               </div>
               <label class="vast-rate" for="vastHour"><span>Tarif maksimum <small>USD/jam · opsional</small></span><input id="vastHour" type="text" inputmode="decimal" placeholder="Semua tarif"></label>
               <p id="vastTarget" role="status" hidden></p>
-              <p>Vanta membandingkan waktu sampai MP4 diterima dan biaya mesin beserta disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis.</p>
-              <p>Kosongkan tarif maksimum untuk membandingkan semua tarif. Vanta dapat memilih GPU hingga 10% lebih lambat jika setiap tambahan 1% waktu menghemat lebih dari 2% biaya.</p>
+              <p>Vanta memilih GPU yang diperkirakan paling cepat mengirim MP4 dalam batas Anda. Jika waktunya sama, Vanta memilih biaya total terendah.</p>
+              <p>Biaya mencakup mesin dan disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis. Kosongkan tarif maksimum untuk membandingkan semua tarif.</p>
               <p>Vanta meminta pelepasan GPU saat waktu atau anggaran habis. Tagihan Vast.ai mengikuti lama pemakaian aktual.</p>
               <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
@@ -472,7 +472,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261214-value-1" defer></script>
+  <script src="/vast-akatz.js?v=20261214-speed-1" defer></script>
   <script src="/app.js?v=20261213-photo-grid-1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
