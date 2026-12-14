@@ -1338,3 +1338,36 @@ test('Recovery of a known ID never imports another workflow or writes over a sav
   assert.equal(writes,1);
   assert.ok(calls.every(r=>/\/(getContent|setContent)$/.test(r.url)));
 }));
+
+test('Canvas import accepts absent null links on all 77 nodes but rejects a missing live link, wrong port or widget',()=>fixture(async({service,setHandler,calls})=>{
+  const {directECanvas}=await import('../runninghub-direct-e-canvas.js');
+  const {editor}=directECanvas({characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
+    turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'});
+  const {key}=await service.connect(exported),id='2110000000000000730';
+  const input={name:'VANTA E60',editor,prompt:{},resumeId:id};
+  const normalized=()=>JSON.parse(JSON.stringify(editor,(key,value)=>value===null?undefined:value));
+  let content=normalized(),writes=0;
+  assert.equal(editor.nodes.flatMap(n=>n.inputs).filter(i=>i.link===null).length,255);
+  assert.equal(content.nodes.flatMap(n=>n.inputs).filter(i=>!Object.hasOwn(i,'link')).length,255);
+  calls.length=0;
+  setHandler(async({url,data})=>{
+    assert.equal(data.workflowId,id);
+    if(url.endsWith('/getContent'))return {code:0,data:{userId,workflowName:input.name,draft:true,workflowContent:JSON.stringify(content)}};
+    if(url.endsWith('/setContent')){content=JSON.parse(data.workflowContent);writes++;return {code:0,data:null};}
+    throw Error('Unexpected route');
+  });
+  assert.deepEqual(await service.saveCanvas(key,input),{id,reused:false,nodes:77,links:134,completedDraft:false});
+  for(const mutate of [
+    n=>{delete n.get(490).inputs.find(p=>p.name==='images').link;},
+    n=>{n.get(1).inputs[0].type='IMAGE';},
+    n=>{n.get(760060).widgets_values_named.target_fps=24;},
+    n=>{n.get(8).widgets_values[0]=99;},
+    n=>{n.get(490).inputs.find(p=>p.name==='images').link=0;}
+  ]){
+    content=normalized();
+    mutate(new Map(content.nodes.map(n=>[n.id,n])));
+    await assert.rejects(service.saveCanvas(key,input),err=>err.canvasMessage.includes('isi berbeda'));
+  }
+  assert.equal(writes,1);
+  assert.ok(calls.every(c=>/\/(getContent|setContent)$/.test(c.url)));
+}));
