@@ -1,3 +1,5 @@
+import {inventoryPages} from './inventory.js';
+import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
 import {bootstrap} from './startup.js';
@@ -31,6 +33,7 @@ function beforeCutoff(offer,maxMinutes,maxBudget) {
   return maxBudget==null?seconds<=maxMinutes*60:seconds>0 && seconds<maxMinutes*60;
 }
 export function fitsBudget(offer,maxMinutes,maxBudget,now=Date.now()) {
+  if(offer.estimate?.memory?.failed)return false;
   if(maxBudget==null)return !offer.estimate?.photoGrid || beforeCutoff(offer,maxMinutes,maxBudget);
   // Reserve the time needed to close the instance. The uncertainty in the
   // render forecast is shown separately and never changes the deadline.
@@ -114,12 +117,15 @@ const byDelivery=(a,b)=>a.estimatedSeconds-b.estimatedSeconds || completionCost(
 function motionChoices(pool,seen,checked,spec){
   const fastest=pool[0];
   const cheapest=pool.reduce((a,b)=>completionCost(b)<completionCost(a)?b:a);
-  // Speed wins within the submitted hard limits. Preserve a one-click
+  // The old revision selected by speed alone.
+  const ordering=spec.native1080?valueOrder(spec):null;
+  const selected=ordering?pool.reduce((a,b)=>ordering.compare(a,b)<=0?a:b):fastest;
+  // Speed wins within the submitted hard limits for legacy quotes. Preserve a one-click
   // alternative at the duration target even on a crowded price frontier.
   const blocks=Math.max(1,Math.ceil(Math.round((spec.duration??spec.frames/24)*10)/50));
   const target=(15+5*blocks)/100;
   const withinTarget=pool.find(o=>completionCost(o)<=target);
-  const picks=new Set([fastest,cheapest]);
+  const picks=new Set([selected,fastest,cheapest]);
   if(withinTarget)picks.add(withinTarget);
   let best=completionCost(fastest);
   for(const o of pool){
@@ -131,20 +137,24 @@ function motionChoices(pool,seen,checked,spec){
     if(picks.size>=5)break;
     picks.add(o);
   }
-  fastest.recommendation=fastest===cheapest?'cost':'speed';
-  fastest.fitsLease=true;
-  fastest.comparison={checked,eligible:pool.length};
-  const choices=pool.filter(o=>picks.has(o));
-  return {offer:fastest,choices,repeated:choices.every(o=>seen.has(o.machineId+':'+(o.gpuCount??1)))};
+  selected.recommendation=selected===fastest?(fastest===cheapest?'cost':'speed'):selected===cheapest?'saving':'balance';
+  selected.fitsLease=true;
+  selected.comparison={checked,eligible:pool.length,...(ordering?{
+    secondsPerCent:ordering.secondsPerCent,savedSeconds:cheapest.estimatedSeconds-selected.estimatedSeconds,
+    extraCost:Math.round((completionCost(selected)-completionCost(cheapest))*10000)/10000,
+    savedCost:Math.round((completionCost(fastest)-completionCost(selected))*10000)/10000,
+    extraSeconds:selected.estimatedSeconds-fastest.estimatedSeconds}: {})};
+  const choices=[selected,...pool.filter(o=>o!==selected && picks.has(o))];
+  return {offer:selected,choices,repeated:choices.every(o=>seen.has(o.machineId+':'+(o.gpuCount??1)))};
 }
 
 // Compare successive free searches without exposing host identifiers or
 // treating a new ask ID, ordering, or a duplicate API page as new inventory.
-function marketSnapshot(rows) {
+function marketSnapshot(rows,native=false) {
   const digest=values=>createHash('sha256').update(JSON.stringify([...new Set(values)].sort())).digest('hex').slice(0,20);
   const host=o=>[o.machineId,o.gpuCount??1,o.name,o.vram].join(':');
   return {hosts:digest(rows.map(host)),prices:digest(rows.map(o=>[host(o),o.hour].join(':'))),
-    speeds:digest(rows.map(o=>[host(o),o.memoryBandwidth,o.down,o.up,o.diskBW].join(':')))};
+    speeds:digest(rows.map(o=>[host(o),o.memoryBandwidth,o.down,o.up,o.diskBW,...(native?[Math.round((o.availableUntil??0)/60000),o.ram]:[])].join(':')))};
 }
 function compareOutsideLimits(priced){
   const fastest=priced.slice().sort(byDelivery)[0];
@@ -159,6 +169,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   const keys=new Set(), seen=new Set(recent);
   const priced=rows.map(o=>estimateOffer(o,spec,history)).sort((a,b)=>completionCost(a)-completionCost(b) || byCompletionCost(a,b));
   const motion=spec.motionBytes && maxBudget!=null;
+  const review=spec.native1080 && motion?matchReport(priced,maxMinutes,maxBudget):null;
   const unique=(motion?priced.slice().sort(byDelivery):priced).filter(o=>{
     if(!fitsBudget(o,maxMinutes,maxBudget))return false;
     const key=o.machineId+':'+(o.gpuCount ?? 1);
@@ -167,6 +178,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
     return true;
   });
   if(!unique.length){
+    if(review)return {alternatives:[],availability:{checked:priced.length,...review}};
     const comparisons=spec.motionBytes && maxBudget!=null && priced.length>1?compareOutsideLimits(priced):undefined;
     const close=priced.find(o=>o.estimate.safety && o.estimatedCost<=maxBudget && beforeCutoff(o,maxMinutes,maxBudget));
     if(close){
@@ -210,15 +222,24 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
 // Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
   maxHour=hourlyLimit(maxHour,maxBudget);
-  const eligible = (rows,cap) => rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
+  let scan;
+  const eligible = (rows,cap) => {
+    scan=rows.audit;
+    return rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
+  };
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes,maxBudget),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(selected.length){
     const result=shortlist(selected,recent,spec,provider.jobHistory?.(),maxMinutes,maxBudget);
-    if(result.availability && maxBudget!=null)result.availability.market=marketSnapshot(selected);
+    if(result.availability && maxBudget!=null)result.availability.market=marketSnapshot(selected,spec.native1080);
+    if(scan){
+      if(result.availability)Object.assign(result.availability,{scan,incomplete:scan.incomplete});
+      else if(result.offer?.comparison)result.offer.comparison.scan=scan;
+    }
     return result;
   }
   if(maxBudget!=null){
+    if(scan)return {availability:{checked:0,scan,incomplete:scan.incomplete,market:marketSnapshot([])},alternatives:[]};
     const transfer=await provider.transferSummary?.(spec,maxHour,excludedId,maxMinutes).catch(()=>null);
     return {availability:{checked:0,transfer,market:marketSnapshot([])},alternatives:[]};
   }
@@ -383,7 +404,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       body.num_gpus={eq:target.gpuCount ?? 1};
     }
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
-    const queries=[body];
+    let queries=[body];
     if(!target)for(const count of [1,2]){
       queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
     }
@@ -400,14 +421,25 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       // A fast host can finish before the requested maximum, even at a low hourly rate.
       queries.push({...body,duration:{gte:1,lt:minutes*60},order:[['gpu_mem_bw','desc'],['inet_down','desc']]});
     }
-    const batches = await Promise.allSettled(queries.map(listings));
+    let batches,audit;
+    if(spec.native1080 && !target && maxBudget>0){
+      ({queries,batches,audit}=await inventoryPages(body,listings,minutes));
+    }else{
+      batches=await Promise.allSettled(queries.map(listings));
+    }
     const offers = new Map(), blocked=new Set(), now=Date.now();
+    const seen=new Map(), rates=new Set(), below=new Set(), n=needs(spec);
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     for (const [index,batch] of batches.entries()) {
       if (batch.status!=='fulfilled') continue;
       for (const row of batch.value) {
         // Contradictory pages must not turn a paid or unpriced ask into a free one.
         const price=rentalRate(row);
+        if(audit && Number.isSafeInteger(row.id)){
+          seen.set(row.id,row);
+          if(!hasZeroRates(row))rates.add(row.id);
+          if(Number(row.gpu_ram)<n.vramMB)below.add(row.id);
+        }
         if(!hasZeroRates(row) || !Number.isFinite(price) ||
             (offers.has(row.id) && offers.get(row.id).hour!==price)){
           blocked.add(row.id);
@@ -416,7 +448,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
         }
         if(blocked.has(row.id))continue;
         const short=queries[index].duration.lt!=null;
-        const offer = offerInfo(row,spec,short?0:minutes,now);
+        const offer = offerInfo(row,spec,short || audit?0:minutes,now);
         if(short && (!offer?.availableUntil || offer.availableUntil<=now))continue;
         if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
@@ -425,8 +457,19 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     if(spec.motionBytes && target && blocked.has(target.id))
       throw Object.assign(Error('Tarif mesin, disk, atau transfer gratis tidak bisa dikonfirmasi.'),{providerIssue:'quoteChanged',status:409});
     const failed=batches.find((batch,i)=>batch.status==='rejected' && queries[i].duration.lt==null);
-    if(!offers.size && failed)throw failed.reason;
-    return [...offers.values()].sort(compareOffers);
+    if(!offers.size && failed && !audit)throw failed.reason;
+    const result=[...offers.values()].sort(compareOffers);
+    if(audit){
+      const free=[...seen.keys()].filter(id=>!rates.has(id));
+      const low=free.filter(id=>below.has(id)&&!offers.has(id)).length;
+      // Compare the former formula on the *same* 1080 grid. Do not infer
+      // how many listings were on Vast outside the returned pages.
+      const previous=needs({...spec,native1080:false});
+      const extra=result.filter(row=>row.vram*1024<previous.vramMB).length;
+      result.audit={...audit,received:seen.size,free:free.length,low,compatible:result.length,
+        previousClass:previous.vramGiB,extra};
+    }
+    return result;
   }
   async function rent(offer, label, callback, token) {
     if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');

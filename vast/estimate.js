@@ -232,7 +232,7 @@ export function estimateOffer(offer, spec, history=[]) {
     positive(j.spec?.height) && positive(j.phaseMs?.render) && positive(j.phaseMs.rife));
   const lastGood=successes.reduce((at,j)=>Math.max(at,j.started||0),0);
   const incidents=history.filter(j=>j.offer?.memoryProfile===MEMORY_PROFILE && sameHost(j) &&
-    ['technical','interrupted'].includes(failureType(j)));
+    ['technical','interrupted','vram'].includes(failureType(j)));
   const hostFailures=incidents.filter(j=>j.started>lastGood).length;
   // Only compare like-for-like outcomes with their own original prediction.
   // Historical charges may arrive late. Never substitute a missing bill
@@ -245,7 +245,21 @@ export function estimateOffer(offer, spec, history=[]) {
   const deviation=values=>values.length?Math.round((median(values)-1)*1000)/10:null;
   const performance={successes:successes.length,failures:incidents.length,
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
-  const estimate={...render,...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
+  // A sample is evidence of a successful class, never a capacity ceiling.
+  // Restrict OOM suppression to a matching card, host and render shape.
+  const matches=spec.native1080?history.filter(j=>j.offer?.name===offer.name &&
+    j.offer.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
+    Math.floor((j.offer.vram??0)+.5)===Math.floor(offer.vram+.5) &&
+    j.spec?.nativeWidth===spec.nativeWidth && j.spec.nativeHeight===spec.nativeHeight &&
+    j.spec.peakFrames===spec.peakFrames && j.spec.h3Segments===spec.h3Segments &&
+    j.spec.photoWidth===spec.photoWidth && j.spec.photoHeight===spec.photoHeight):[];
+  const proven=matches.filter(j=>j.verified && j.state==='done');
+  const peaks=proven.flatMap(j=>j.sampledMiB?.h3??[]).filter(positive);
+  const memory=spec.native1080?{
+    successes:proven.length,observedMiB:peaks.length?Math.max(...peaks):null,
+    failed:matches.some(j=>sameHost(j)&&failureType(j)==='vram'&&
+      j.started>proven.filter(sameHost).reduce((t,p)=>Math.max(t,p.started),0))}:null;
+  const estimate={...render,...(memory?{memory}:{}),...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
     ...(setup.samples?{sharedSetupSamples:setup.samples,sharedSetupLocal:setup.local,modelGB:readGB}:{}),
     ...(projected.length?{sharedDeliverySamples:projected.length}:{}),
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,

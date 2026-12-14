@@ -165,6 +165,7 @@ try{
   await page.waitForFunction(()=>document.querySelector('#vastPhotoTarget').textContent.includes('2160 × 3840'));
   await vast.click();
   await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.30');
+  assert.match(await page.locator('#vastPhotoTarget').textContent(),/Foto 2160 × 3840 .*Target MP4 1080 × 1920 .*RIFE 60 FPS/);
   assert.equal(await minutes.inputValue(),'25');assert.equal(await hour.inputValue(),'');
   await budget.fill('0,22');await minutes.fill('38');
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('photo')});
@@ -785,6 +786,25 @@ try{
   assert.equal(await hour.inputValue(),'0.85');
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
   assert.equal(generationRequests,beforeComparison);
+  await page.route('**/api/vast/quotes',route=>route.fulfill({json:{
+    state:'no_match',maxHour:.85,maxBudget:.45,maxMinutes:40,photoTarget:{native1080:true,
+      photoWidth:768,photoHeight:1366,width:1080,height:1920,requirements:{vramGiB:24,provisional:true,ramGiB:43,diskGB:104}},
+    availability:{scan:{incomplete:true,failed:1,received:119,free:110,low:24,compatible:75},
+      counts:{time:52,budget:10,both:11,host:1,memory:1},market:{hosts:'a'},
+      comparisons:[{name:'GPU Z',gpuCount:1,seconds:2341,total:.473,labels:['Termurah dalam batas waktu']}]}
+  }}),{times:1});
+  await page.locator('#vastSearch').click();
+  await page.getByText(/Hasil sebagian.*119 penawaran unik/).waitFor();
+  assert.match(await page.locator('#vastOptions').innerText(),/GPU Z.*0,473/s);
+  assert.match(await page.locator('#vastPhotoTarget').innerText(),/Foto 768 × 1366 .*1080 × 1920/);
+  assert.equal(await budget.inputValue(),'0.45');
+  await page.getByRole('button',{name:/Isi batas .*0,48/}).click();
+  assert.equal(await budget.inputValue(),'0.48');
+  assert.equal(await minutes.inputValue(),'40');
+  assert.equal(await hour.inputValue(),'0.85');
+  assert.ok(await page.locator('#vastGenerate').isHidden());
+  assert.equal(generationRequests,beforeComparison);
+  assert.equal(uploads.length,2);
   await page.goto(base+'/?view=vast-accounts');
   await page.getByRole('button',{name:'Ganti kunci'}).waitFor();
   await balance.getByText(/0,00/).waitFor();

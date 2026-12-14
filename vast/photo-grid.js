@@ -7,6 +7,16 @@ export function photoLayout(width,height){
     padTop:Math.floor((nativeHeight-height)/2),pixelFormat:(width%2||height%2)?'yuv444p':'yuv420p'};
 }
 
+// Compose directly on a 1080-line canvas. Snap near-16:9 camera sizes
+// (e.g. 768x1366) to full HD. Other ratios fit without stretching the subject.
+export function motionLayout(photoWidth,photoHeight){
+  photoLayout(photoWidth,photoHeight); // enforce the original input limits too
+  const aspect=Math.max(photoWidth,photoHeight)/Math.min(photoWidth,photoHeight);
+  const long=Math.min(1920,2*Math.round(540*aspect));
+  const layout=photoWidth>photoHeight?photoLayout(long,1080):photoLayout(1080,long);
+  return {...layout,photoWidth,photoHeight,native1080:true};
+}
+
 // Planning estimates, not hardware guarantees. H3 uses one card even on
 // two-card listings. Photo motion replaces the old reference with pose maps.
 // Scale the 17 GiB reference workspace by target and reference token areas
@@ -15,6 +25,18 @@ export function photoRequirements(spec){
   const {nativeWidth:w,nativeHeight:h,frames,peakFrames}=spec;
   const pixels=w*h,mp=pixels/1e6,step=Math.min(1,peakFrames/124);
   const motion=!!spec.motionBytes;
+  if(spec.native1080){
+    // Use Relay's normal offload policy. The sampler workspace is a placement
+    // hint, not an observed GPU peak. H3 and RIFE execute sequentially.
+    const activationGiB=17;
+    const rgb=pixels*12, analysis=1024*1024*12;
+    // Only the current window and decode scratch must be resident. Guide,
+    // pose maps and the assembled timeline are backed by files on disk.
+    const ramGiB=32+Math.ceil((rgb*Math.max(peakFrames*3,48)+analysis*peakFrames)/2**30);
+    const diskGB=Math.max(100,74+Math.ceil(((2*rgb+analysis)*frames+
+      (spec.motionBytes||0)+(spec.inputBytes||0))/1e9));
+    return {activationGiB,ramGiB,diskGB,vramMB:23500,vramGiB:24,provisional:true};
+  }
   // No full RGB video tokens remain in photo motion. Reallocate up to
   // 2 GiB of the old video allowance to the ControlNet stream/prefetch.
   // Never go below the original 17 GiB activation floor or 24 GiB card.

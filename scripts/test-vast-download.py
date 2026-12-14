@@ -79,6 +79,19 @@ class DispatchTest(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], worker.REMOTE + '/heartbeat')
         self.assertFalse(post.call_args.kwargs['allow_redirects'])
 
+    def test_peak_samples_do_not_sum_cards_or_confuse_pose_and_sampler(self):
+        stop = Mock()
+        stop.is_set.return_value = False
+        stop.wait.side_effect = [False, True, True]
+        samples = ['21000,24564\n500,24564', '19999,24564\n600,24564', '9000,24564\n8500,24564']
+        with patch.object(worker,'_resources',(2,8)), patch.object(worker,'_memory_high',{}), \
+             patch.object(worker,'_memory_stage','h3'), patch.object(worker.subprocess,'run',
+                  side_effect=[Mock(stdout=s) for s in samples]):
+            worker.sample_memory(stop)
+            worker._memory_stage = 'pose'
+            worker.sample_memory(stop)
+            self.assertEqual(worker.memory_samples(),{'h3':[21000,600],'pose':[9000,8500]})
+
     def test_device_sample_respects_quota_hides_other_cards_and_survives_nvidia_timeout(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)
