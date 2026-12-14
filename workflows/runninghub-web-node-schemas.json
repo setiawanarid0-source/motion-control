@@ -3165,6 +3165,27 @@
       "controls": {},
       "objectWidgets": false
     },
+    "VRAM_Debug": {
+      "inputs": [
+        {"name": "empty_cache", "type": "BOOLEAN", "widget": {"name": "empty_cache"}},
+        {"name": "gc_collect", "type": "BOOLEAN", "widget": {"name": "gc_collect"}},
+        {"name": "unload_all_models", "type": "BOOLEAN", "widget": {"name": "unload_all_models"}},
+        {"name": "any_input", "type": "*", "shape": 7},
+        {"name": "image_pass", "type": "IMAGE", "shape": 7},
+        {"name": "model_pass", "type": "MODEL", "shape": 7}
+      ],
+      "outputs": [
+        {"name": "any_output", "type": "*"},
+        {"name": "image_pass", "type": "IMAGE"},
+        {"name": "model_pass", "type": "MODEL"},
+        {"name": "freemem_before", "type": "INT"},
+        {"name": "freemem_after", "type": "INT"}
+      ],
+      "widgetOrder": ["empty_cache", "gc_collect", "unload_all_models"],
+      "defaults": {"empty_cache": true, "gc_collect": true, "unload_all_models": false},
+      "controls": {},
+      "objectWidgets": false
+    },
     "RIFEInterpolation": {
       "inputs": [
         {

@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {texturePlan,textureDelivery,prepareMedia,revision} from './vast/texture-e.js';
 import {AKATZ_PROFILE} from './h3-akatz-motion.js';
 import {turbo8GraphForInputs,turbo8TemporalPlan,turbo8ExecutionPlan} from './h3-akatz-turbo8.js';
-import {withIntegratedRife60,integratedRifePlan} from './integrated-rife.js';
+import {withIntegratedRife60,integratedRifePlan,INTEGRATED_RIFE_ID} from './integrated-rife.js';
 import {withOriginalVideoArchive} from './runninghub-output.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
 import {photoBodyReference,bindPhotoBodyReference} from './h3-akatz-body-reference.js';
@@ -15,8 +15,10 @@ import {photoBodyReference,bindPhotoBodyReference} from './h3-akatz-body-referen
 export const DIRECT_RECIPE='turbo8-direct-e60';
 export const DIRECT_NAME='MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
 export const DIRECT_BODY_NAME=DIRECT_NAME+' · Acuan tubuh';
-export const DIRECT_PREVIOUS_REVISION=revision+'+runninghub.1';
-export const DIRECT_REVISION=revision+'+runninghub.2';
+export const DIRECT_FIRST_REVISION=revision+'+runninghub.1';
+export const DIRECT_PREVIOUS_REVISION=revision+'+runninghub.2';
+export const DIRECT_REVISION=revision+'+runninghub.3';
+export const DIRECT_RELEASE_ID='760059';
 export function directESource(direct=texturePlan({frames:360,photoWidth:1080,photoHeight:1920,
   sourceWidth:1080,sourceHeight:1920,hasAudio:true})){
   const s=direct.spec;
@@ -108,6 +110,17 @@ export function directEGraphForInputs(options){
   // Keep the PNG prefix so RH replies without a node ID still classify correctly.
   out[5108].inputs.filename_prefix='VANTA_AKATZ_3_FRAME_PNG';
   const result=withOriginalVideoArchive(withIntegratedRife60(out));
+  // Only this RunningHub recipe owns the handoff. Follow the actual final
+  // IMAGE edge: a single window has no ImageBatch, longer clips can have many.
+  const rife=result[INTEGRATED_RIFE_ID],frames=rife.inputs.images;
+  if(result[DIRECT_RELEASE_ID]||rife.class_type!=='RIFEInterpolation'||
+    !Array.isArray(frames)||frames[1]!==0||!['ImageBatch','ImageCrop'].includes(result[frames[0]]?.class_type))
+    throw incompatible();
+  result[DIRECT_RELEASE_ID]={class_type:'VRAM_Debug',inputs:{
+    image_pass:frames,empty_cache:true,gc_collect:true,unload_all_models:true
+  }};
+  // Output 0 is a wildcard. Only output 1 passes the decoded images through.
+  rife.inputs.images=[DIRECT_RELEASE_ID,1];
   // This checks actual editor port types as well as the API graph.
   runningHubWorkflowContent(result);
   return result;
@@ -125,6 +138,7 @@ export function directEPlan(source){
   };
   const anchor=view(32),semanticNode=graph[1005].inputs['ref_images.ref_image_1'][0];
   return {...plan,revision:DIRECT_REVISION,sourceRevision:revision,guideFrames:source.direct.spec.guideFrames,
+    interpolation:{...plan.interpolation,releaseNode:DIRECT_RELEASE_ID,unloadBeforeRife:true},
     firstFrameGuide:{...plan.firstFrameGuide,padding:anchor.padding,source:'uploaded_photo'},
     textureReference:{anchor,semantic:view(semanticNode),semanticNode},
     bodyReference:source.bodyReference?.active?{active:true,width:source.bodyReference.width,

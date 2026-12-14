@@ -1,13 +1,25 @@
 import {readFileSync} from 'node:fs';
 import {unlink} from 'node:fs/promises';
 import {texturePlan} from './vast/texture-e.js';
-import {directESource,directEGraphForInputs,DIRECT_REVISION,prepareDirectEInput} from './h3-akatz-direct-e.js';
+import {directESource,directEGraphForInputs,DIRECT_REVISION,DIRECT_RELEASE_ID,prepareDirectEInput} from './h3-akatz-direct-e.js';
 import {turbo8TemporalPlan} from './h3-akatz-turbo8.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
 const template=JSON.parse(readFileSync(new URL('./workflows/h3-akatz-turbo8-template.json',import.meta.url)));
 const binding=template.nodes.find(n=>n.id===200&&n.type==='WidgetToString');
 const schema={WidgetToString:{inputs:binding.inputs,outputs:binding.outputs,defaults:binding.widgets_values_named,
   widgetOrder:Object.keys(binding.widgets_values_named)}};
+
+// A manual import of a partial VHS widget object can shift the first
+// window's length into skip_first_frames. Supply the editor's native order
+// and preview fields. The live filename link still wins on later windows.
+function videoWidgets(node){
+  const w=node.widgets_values_named;
+  return {video:w.video??'None',force_rate:w.force_rate,force_size:w.force_size,
+    custom_width:w.custom_width,custom_height:w.custom_height,
+    frame_load_cap:w.frame_load_cap,skip_first_frames:w.skip_first_frames,
+    select_every_nth:w.select_every_nth,format:w.format,'choose video to upload':'image',
+    videopreview:{hidden:false,paused:false,params:{}}};
+}
 
 export function directEPreset({frames=360,width=1080,height=1920}={}){
   return directESource(texturePlan({frames:Number(frames),photoWidth:Number(width),photoHeight:Number(height),
@@ -26,9 +38,12 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
     }
   }
   const editor=JSON.parse(runningHubWorkflowContent(canvas,schema));
+  for(const node of editor.nodes){
+    if(node.type==='VHS_LoadVideo')node.widgets_values=node.widgets_values_named=videoWidgets(node);
+  }
   const names={30:'01 · Foto karakter',1000:'02 · Video gerak · 24 FPS',200:'Nama video untuk semua segmen',
     35:'Acuan tubuh dari foto',36:'Ukuran acuan tubuh',85:'Model deskripsi foto',86:'Baca foto karakter',87:'Deskripsi foto otomatis',490:'MP4 · 60 FPS',493:'MP4 asli untuk arsip',
-    496:'Arsip MP4',5108:'Tiga frame PNG',760060:'RIFE · 24 → 60 FPS · skala 1'};
+    496:'Arsip MP4',5108:'Tiga frame PNG',[DIRECT_RELEASE_ID]:'Lepas model H3 · VRAM sebelum dan sesudah',760060:'RIFE · 24 → 60 FPS · skala 1'};
   const byId=new Map(editor.nodes.map(n=>[n.id,n]));
   const drawn=new Set();
   let y=0;
@@ -56,7 +71,7 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
       ids,i%2?'#385b73':'#475687');
   }
   const remaining=editor.nodes.filter(n=>!drawn.has(n.id)).map(n=>n.id);
-  group('Gabung segmen dan interpolasi',[...remaining.filter(id=>canvas[id].class_type==='ImageBatch'&&(id<5100||id>5108)),760060,490,493,494,496],'#277765');
+  group('Gabung segmen dan interpolasi',[...remaining.filter(id=>canvas[id].class_type==='ImageBatch'&&(id<5100||id>5108)),Number(DIRECT_RELEASE_ID),760060,490,493,494,496],'#277765');
   group('Diagnostik   /   awal, tengah, akhir',remaining,'#635387');
   editor.extra.ds={scale:.68,offset:[70,130]};
   editor.extra.vanta_export={revision:DIRECT_REVISION,source_revision:s.revision,frames:s.frames,output_frames:s.outputFrames,

@@ -261,6 +261,9 @@ try{
     const g=created.at(-1);
     assert.equal(g[8].inputs.shift_video,6);
     assert.equal(g[760060].inputs.target_fps,60);
+    assert.deepEqual(g[760060].inputs.images,['760059',1]);
+    assert.deepEqual(g[760059],{class_type:'VRAM_Debug',inputs:{
+      image_pass:['49',0],empty_cache:true,gc_collect:true,unload_all_models:true}});
     assert.equal(g[490].inputs.frame_rate,60);
     assert.equal(g[493].class_type,'VideoCombineV2');
     assert.equal(g[1080].inputs.skip_first_frames,238);

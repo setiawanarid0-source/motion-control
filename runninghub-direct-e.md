@@ -1,10 +1,19 @@
 # Vanta • Tekstur E di RunningHub
 
-VANTA-RH-E60-20261214, 14 Desember 2026 WIB. Kandidat untuk pengujian pemilik. Belum ada render atau penerimaan visual baru. Acuan H3 berasal dari commit acfd1b02b5a86b66f1c12b312ca6501e11b70c62, versi akatz-v1.5-texture-e-direct.1+vast-rife60.1. Versi awal memakai +runninghub.1. Versi dengan acuan tubuh otomatis memakai +runninghub.2. E asli 10 Desember tetap acuan wajah dan gerak. Penurunan tekstur menjelang akhir video masih harus diuji.
+VANTA-RH-E60-20261214, 14 Desember 2026 WIB. Acuan H3 berasal dari commit acfd1b02b5a86b66f1c12b312ca6501e11b70c62, versi akatz-v1.5-texture-e-direct.1+vast-rife60.1. Versi awal memakai +runninghub.1. Versi dengan acuan tubuh otomatis memakai +runninghub.2. E asli 10 Desember tetap acuan wajah dan gerak. Penerimaan visual oleh pemilik dicatat terpisah.
+
+## E60-MEM-20261214 · Pelepasan model sebelum RIFE
+
+Uji Standard revisi kedua terputus saat server RunningHub restart. Jejak terakhir teramati di RIFE. Laporan penyedia tidak memastikan penyebab restart atau kondisi memori mesin.
+
+- Revisi `+runninghub.3` menyisipkan satu `VRAM_Debug` KJNodes 760059 di jalur IMAGE terakhir setelah dekode dan pemotongan. Masuk melalui `image_pass` di port 4, keluar melalui `image_pass` di port 1 menuju RIFE 760060. Pada satu jendela sumbernya ImageCrop. Pada beberapa jendela sumbernya ImageBatch terakhir. RIFE harus menunggu tahap ini, termasuk saat hasil diambil lewat arsip atau PNG.
+- Aktifkan `unload_all_models`, `gc_collect` dan `empty_cache`. Frame yang masih dipakai tetap membutuhkan memori. Bila penyedia mengirim dua angka VRAM bebas lewat peristiwa `executed`, Vanta mencatat `rife_vram` dalam byte. Selisihnya mencakup semua tindakan node. Ketiadaan data tidak berarti nol. Tugas yang dimulai langsung di Canvas tidak membuka pemantau Vanta.
+- Pada impor manual, periksa tiga nilai loader, yaitu jumlah frame, posisi awal dan interval pengambilan. Ekspor Canvas menulis widget VHS lengkap dalam urutan asli agar angka tidak berpindah kolom. Contoh 360 frame memakai pasangan awal dan panjang 0/124, 119/124 dan 238/122, dengan interval 1. Sisa bersih setelah pemotongan 124 + 119 + 117. Pada salinan yang disimpan ulang editor menampilkan 24, 60, skala 1 dan flownet.pkl. Batch 2 dan FP16 tetap diminta dalam graf eksekusi Vanta, tetapi belum terbaca kembali dari editor.
+- Untuk membandingkan dengan b667664, sambungkan kembali input gambar 760060 ke sumber gambar 760059, lalu keluarkan 760059 dari salinan pemeriksaan. Semua node, nilai dan sambungan graf eksekusi yang tersisa harus cocok. Simpan acuan lama. Batalkan revisi ini di Git untuk kembali ke +runninghub.2 bila perlu. Jangan mengirim ulang tugas lama secara otomatis.
 
 ## E60-TUBUH-20261214 · Catatan untuk pemindahan ke Vast
 
-Uji pemilik atas versi pertama menerima konsistensi wajah untuk pembanding. Tampilan tubuh dari video masih terbawa di segmen lanjutan. Pertahankan E asli dan versi pertama untuk pembandingan. Revisi kedua baru diperiksa pada tingkat graf, persiapan media dan sambungan. Belum ada pengukuran waktu GPU atau penerimaan visual untuk revisi kedua.
+Uji pemilik atas versi pertama menerima konsistensi wajah untuk pembanding. Tampilan tubuh dari video masih terbawa di segmen lanjutan. Pertahankan E asli dan versi pertama untuk pembandingan. Revisi kedua belum menghasilkan MP4 yang dapat dinilai.
 
 - Ketika kedua media dipilih, `prepareDirectEInput` menjalankan YuNet lokal pada foto yang orientasinya sudah dibaca Vanta. Tidak ada analisis pose video. Jika ada satu wajah yang cukup jelas dan ruang di bawah dagu, `bodyView` memperkirakan area tubuh menurut posisi dan ukuran wajah. Perkiraan ini bisa meleset pada posisi miring, tubuh tertutup atau potret yang terpotong.
 - `bindPhotoBodyReference` menghubungkan 30 → ImageCrop 35 → ImageScale 36 bila ukuran perlu dikurangi → `ref_images.ref_image_2` di setiap MiniMaxH3ReferenceToVideo. Ukuran acuan kedua kelipatan 32, rasio tetap dan luas maksimal 262.144 piksel. Node 87 menandai acuan ini sebagai detail dari foto yang sama. Node 86 tetap mendeskripsikan foto utuh. Tidak ada tambahan sampler atau pengaturan ulang pose. Referensi kedua tetap memerlukan pemrosesan H3.
@@ -37,7 +46,7 @@ Sumber bersama adalah vast/texture-e.js. Gunakan prepareMedia, texturePlan dan t
 
 ## Pemeriksaan dan revisi
 
-- node scripts/test-rh-direct-e.mjs memeriksa dimensi, 109 graf dan 21.964 tautan, dengan audio, tanpa audio, segmen pendek dan panduan bersyarat. Gunakan juga npm run check dan node scripts/test-vast-browser.mjs. Semua pengujian penyedia memakai simulasi.
+- node scripts/test-rh-direct-e.mjs memeriksa dimensi, 109 graf dan 22.073 tautan, dengan audio, tanpa audio, segmen pendek dan panduan bersyarat. Gunakan juga npm run check dan node scripts/test-vast-browser.mjs. Pengujian otomatis memakai simulasi untuk layanan penyedia.
 - Perbandingan lokal dua referensi yang diizinkan memakai 206 dan 360 frame sumber. Target 515 dan 900 frame RIFE. Kedua graf dasar sama dengan arsip Vast. Keduanya memakai acuan tubuh tanpa panduan pose tambahan pada waktu tertentu. Simulasi tidak menilai tekstur.
 - Perbaikan saat audit meliputi isolasi direktori video tiap permintaan, format foto asli ketika tidak dikonversi dan prefiks PNG agar arsip tetap dikenali tanpa ID node.
 - Untuk setiap uji berikutnya, rekam ID privat, versi, Canvas yang digunakan, dimensi input, FPS, audio, seed, posisi guide, waktu, tagihan dan penilaian awal, sambungan, tengah, akhir. Periksa wajah, tubuh, pakaian, tekstur, senyum, kedip, kamera, sinkronisasi audio dan unduhan.

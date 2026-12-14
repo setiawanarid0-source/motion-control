@@ -2,7 +2,7 @@
 // Diagnostics never include provider URLs, binary frames, prompts or credentials.
 import {akatzNodeClass} from './h3-akatz-motion.js';
 import {turbo8NodeClass} from './h3-akatz-turbo8.js';
-import {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION} from './h3-akatz-direct-e.js';
+import {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION,DIRECT_RELEASE_ID} from './h3-akatz-direct-e.js';
 import {REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION,remakeNodeClass} from './h3-akatz-remake.js';
 import {isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
 const BASE_NODES={1:'UNETLoader',2:'CLIPLoader',3:'VAELoader',4:'VAELoader',5:'LoraLoaderModelOnly',
@@ -13,7 +13,7 @@ const WINDOW_NODES=['VHS_LoadVideo','ImageFromBatch','RepeatImageBatch','ImageBa
   'MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide','ImageFromBatch','MiniMaxH3AddGuide',
   'RandomNoise','CFGGuider','SamplerCustomAdvanced','VAEDecode','ImageFromBatch','ImageCrop'];
 export function h3NodeClass(node,plan){
-  if([DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,'akatz-texture-native-vae-control-v1'].includes(plan?.revision))return plan.nodeClasses?.[String(node)]||null;
+  if([DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION,'akatz-texture-native-vae-control-v1'].includes(plan?.revision))return plan.nodeClasses?.[String(node)]||null;
   if([REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION].includes(plan?.revision))return remakeNodeClass(node,plan);
   const turboNode=turbo8NodeClass(node,plan);
   if(turboNode)return turboNode;
@@ -82,6 +82,14 @@ export function observeRegisteredH3Progress({taskId,url,registry,monitor}){
       ...(task.motionFlyPreviewPrefix?{motionFlyPreviewPrefix:task.motionFlyPreviewPrefix}:{})},url);
   }catch{return false;}
 }
+// KJNodes reports two comma-grouped byte counts. Never log free-form text.
+function vramReadings(output){
+  if(!Array.isArray(output?.text)||output.text.length!==1)return;
+  const value=output.text[0];
+  if(typeof value!=='string'||value.length>48||!/^\d{1,3}(?:,\d{3}){0,5}x\d{1,3}(?:,\d{3}){0,5}$/.test(value))return;
+  const [beforeBytes,afterBytes]=value.replaceAll(',','').split('x').map(Number);
+  if([beforeBytes,afterBytes].every(n=>Number.isSafeInteger(n)&&n<=2**44))return {beforeBytes,afterBytes};
+}
 export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>Date.now(),emit,diagnosticText,nodeOutput}){
   let current=null,startedAt=0,partial=true,lastValue=null,finished=false;
   const send=(event,fields={})=>emit({taskId:String(taskId),event,...fields});
@@ -101,7 +109,11 @@ export function createExecutionTrace({taskId,plan,nodeClass=h3NodeClass,now=()=>
     let message;try{message=JSON.parse(raw);}catch{return;}
     if(!message||typeof message!=='object'||Array.isArray(message))return;
     const data=message.data&&typeof message.data==='object'&&!Array.isArray(message.data)?message.data:{};
-    if(message.type==='executed'&&plan?.inferenceProfile==='native-photo-inventory-check'&&String(data.node)==='495'&&diagnosticText){
+    if(message.type==='executed'&&plan?.revision===DIRECT_REVISION&&nodeId(data.node)===DIRECT_RELEASE_ID&&
+      nodeClass(DIRECT_RELEASE_ID,plan)==='VRAM_Debug'){
+      const readings=vramReadings(data.output);
+      if(readings)send('rife_vram',{node:DIRECT_RELEASE_ID,nodeClass:'VRAM_Debug',...readings});
+    }else if(message.type==='executed'&&plan?.inferenceProfile==='native-photo-inventory-check'&&String(data.node)==='495'&&diagnosticText){
       const text=data.output?.text;
       if(Array.isArray(text)&&text.length===1&&typeof text[0]==='string'&&text[0].length>0&&text[0].length<=8000){
         try{diagnosticText({taskId:String(taskId),text:text[0]});}catch{}

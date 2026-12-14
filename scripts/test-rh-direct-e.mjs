@@ -24,6 +24,8 @@ function verify(source){
   const {spec,graph:v}=source.direct,plan=directEPlan(source);
   assert.equal(plan.revision,DIRECT_REVISION);
   assert.equal(h3NodeClass(760060,plan),'RIFEInterpolation');
+  assert.equal(h3NodeClass(760059,plan),'VRAM_Debug');
+  assert.equal(plan.interpolation.releaseNode,'760059');
   assert.equal(plan.outputFrames,Math.floor(spec.frames*2.5));
   const nodes=new Map(e.nodes.map(n=>[n.id,n]));
   assert.equal(nodes.size,e.nodes.length);
@@ -78,6 +80,11 @@ function verify(source){
     assert.equal(g[b].class_type,'VHS_LoadVideo');
     assert.equal(g[b].inputs.skip_first_frames,seg.loadStart);
     assert.equal(g[b].inputs.frame_load_cap,seg.inputFrames);
+    const loader=nodes.get(b);
+    assert.deepEqual(loader.widgets_values,loader.widgets_values_named);
+    assert.deepEqual(Object.values(loader.widgets_values).slice(0,9),[
+      i?'None':g[b].inputs.video,24,'Disabled',0,0,seg.inputFrames,seg.loadStart,1,'None']);
+    assert.deepEqual(loader.widgets_values.videopreview,{hidden:false,paused:false,params:{}});
     assert.equal(seg.loadStart+seg.contextFrames,count);
     assert.equal(g[b+14].inputs.batch_index,seg.contextFrames);
     assert.equal(g[b+14].inputs.length,seg.frames);
@@ -111,6 +118,28 @@ function verify(source){
     if(guide)for(const port of ['positive','negative'])assert.deepEqual(g[b+10].inputs[port],[String(700000+i),0]);
   }
   assert.equal(count,spec.frames);
+  const before=g[760059],images=before.inputs.image_pass;
+  assert.equal(Object.values(g).filter(n=>n.class_type==='VRAM_Debug').length,1);
+  assert.deepEqual(before.inputs,{image_pass:images,empty_cache:true,gc_collect:true,unload_all_models:true});
+  assert.deepEqual(g[760060].inputs.images,['760059',1]);
+  assert.equal(g[760060].inputs.model_name,'flownet.pkl');
+  assert.equal(g[760060].inputs.use_fp16,true);
+  assert.equal(g[760060].inputs.batch_size,2);
+  // Verify every trimmed window reaches the release step once, in playback order.
+  function windows([id,slot]){
+    assert.equal(slot,0);
+    if(g[id].class_type==='ImageBatch')return [...windows(g[id].inputs.image1),...windows(g[id].inputs.image2)];
+    assert.equal(g[id].class_type,'ImageCrop');
+    return [+id];
+  }
+  assert.deepEqual(windows(images),segments.map(s=>s.base+15));
+  const gate=nodes.get(760059);
+  assert.deepEqual(gate.widgets_values,[true,true,true]);
+  assert.equal(gate.inputs.filter(i=>i.link!=null).length,1);
+  assert.equal(gate.inputs[4].name,'image_pass');assert.equal(gate.outputs[1].name,'image_pass');
+  assert.deepEqual(e.links[gate.inputs[4].link-1].slice(1),[+images[0],0,760059,4,'IMAGE']);
+  assert.equal(gate.outputs[1].links.length,1);
+  assert.deepEqual(e.links[gate.outputs[1].links[0]-1].slice(1),[760059,1,760060,0,'IMAGE']);
   for(const id of [490,493]){
     assert.deepEqual(g[id].inputs.images,['760060',0]);assert.equal(g[id].inputs.frame_rate,60);
     assert.equal(!!g[id].inputs.audio,spec.hasAudio);
