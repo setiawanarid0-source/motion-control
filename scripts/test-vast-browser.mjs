@@ -697,6 +697,7 @@ try{
   // The forecast margin is advisory. Keep a valid offer selectable even
   // when the slower scenario would miss the deadline. Never click rent.
   await page.unroute('**/api/vast/quotes',watchQuotes);
+  let valueExample=false;
   await page.route('**/api/vast/quotes',route=>{
     const terms=route.request().postDataJSON();
     const base=quotes.at(-1);
@@ -710,9 +711,17 @@ try{
     const a=candidate(501,'RTX 5090',1447,.6566,.2649,.2782);
     a.comparison={checked:19,eligible:2};
     const b=candidate(502,'RTX 4090',1770,.49,.2416,.2538);
+    if(valueExample){
+      const winner=candidate(503,'GPU B',1260,.18*3600/1265,.18,.189);
+      const fastest=candidate(504,'GPU A',1200,.29*3600/1205,.29,.3045);
+      const cheapest=candidate(505,'GPU C',1500,.16*3600/1505,.16,.168);
+      Object.assign(winner,{recommendation:'value',storageHour:.04,disk:100,comparison:{checked:21,eligible:3}});
+      return route.fulfill({json:{...base,...terms,spec:{...base.spec,motionBytes:6571835378},
+        offer:winner,choices:[winner,fastest,cheapest],state:'quoted',expires:Date.now()+300000}});
+    }
     return route.fulfill({json:{...base,...terms,spec:{...base.spec,motionBytes:6571835378},
       offer:a,choices:[a,b],state:'quoted',expires:Date.now()+300000}});
-  },{times:1});
+  },{times:2});
   await page.locator('#vastSearch').click();
   await page.locator('#vastSelection').getByText('Tercepat dalam anggaran').waitFor();
   assert.match(await page.locator('#vastSpecs').innerText(),/24 menit 7 detik.*0,2649/s);
@@ -721,6 +730,19 @@ try{
   await page.locator('#vastList input[value="502"]').check();
   assert.match(await page.locator('#vastLeaseNote').innerText(),/Cadangan waktu terbatas/);
   assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
+  valueExample=true;
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastSelection').getByText(/Lebih hemat dengan sedikit tambahan waktu/).waitFor();
+  assert.match(await page.locator('#vastComparison').innerText(),/Hemat .*0,110 .*1 menit .*GPU tercepat .*GPU A.*20 menit.*0,290/);
+  assert.match(await page.locator('#vastSpecs').innerText(),/Transfer masuk dan keluar\s+Gratis · US\$0/);
+  assert.match(await page.locator('#vastHardware').textContent(),/Disk termasuk dalam tarif.*0,04.*100 GB/);
+  await page.locator('#vastAlternatives summary').click();
+  assert.match(await page.locator('#vastList').innerText(),/GPU B.*Pilihan Vanta.*GPU A.*Tercepat.*GPU C.*Paling hemat/s);
+  await page.locator('#vastList input[value="504"]').check();
+  assert.match(await page.locator('#vastComparison').innerText(),/0,110 lebih mahal dan 1 menit lebih cepat/);
+  await page.locator('#vastReturn').click();
+  assert.match(await page.locator('#vastGpuName').innerText(),/GPU B/);
+  assert.ok(await page.locator('#vastGenerate').isEnabled());
   assert.equal(generationRequests,beforeComparison);
   assert.equal(uploads.length,2);
 
