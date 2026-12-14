@@ -35,7 +35,11 @@ def check(directory):
     assert data.max()>0 and data[0,15:20].max()==0
     _,silence,*_=prep.prepare(VideoFromFile(path),ref,98,134,6,False)
     assert silence['waveform'].abs().max()==0
-    for n in (6,124,125,168,206,360,504):
+    # A small reference is never spatially enlarged into a full-HD frame.
+    analysis,track,original,w,h,_ = prep.prepare(VideoFromFile(path),ref,1080,1476,6,True,True,98,134)
+    assert torch.equal(original,photo) and (w,h)==(1088,1504)
+    assert max(analysis.shape[1:3]) <= 1024 and torch.equal(track['waveform'],audio['waveform'])
+    for n in (6,124,125,168,206,360,504,720,1440):
         entries,*_=H3RelayWindowPlan().plan(n,'124','18',904239)
         source=torch.arange(n).float().view(n,1,1,1).expand(n,32,32,3)
         state=None
@@ -116,6 +120,13 @@ def check_motion():
     other, _ = VantaMotionMap().map_poses(photo,frames,torch.ones_like(pan),box)
     assert torch.equal(maps,other) and maps.max()>0 and maps[:,155:].max()==0
     assert not torch.equal(maps[1],maps[2])
+    # Only rescale pose coordinates. The moving person's RGB, body width
+    # and clothing must not turn into a full-frame image reference.
+    from vanta_compact.motion_nodes import project_portrait
+    marks = project_portrait(landmarks(photo[0]),192,224,1080,1260)
+    assert abs((marks[5,0]-marks[2,0])-360)<.01
+    native, _ = VantaMotionMap().map_poses(photo,frames,torch.zeros_like(pan),box,192,224,1080,1260)
+    assert native.shape==(n,1280,1088,3) and not torch.equal(native[1],native[2])
     for count in (6,124,125,206,360,504,3592):
         entries, *_ = H3RelayWindowPlan().plan(count,'124','18',904239)
         for entry in entries:

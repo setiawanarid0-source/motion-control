@@ -1,0 +1,73 @@
+// All queries use the existing authenticated Vast list endpoint. Only lists,
+// never leases. Keep partial results and make truncation visible to the caller.
+const pageSize=100, extraPages=6;
+const by=(key,dir='desc')=>[[key,dir],['inet_down','desc']];
+const splitKeys=['dph_total','inet_down','gpu_mem_bw','disk_bw','cpu_cores_effective','gpu_ram'];
+
+function split(query,rows){
+  for(const key of splitKeys){
+    const values=rows.map(r=>Number(r[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
+    if(values.length<2 || values[0]===values.at(-1))continue;
+    // Strictly disjoint ranges. Splitting only by price loses whole clusters
+    // of identically priced GPUs, so fall through to bandwidth and disk.
+    // A sorted page is a prefix of the range. Advance past most known
+    // values and leave both partitions non-empty even on a tied page.
+    const cut=values[Math.floor(values.length*.8)];
+    const pivot=cut===values[0]?values.find(v=>v>values[0]):cut;
+    const range=query[key]??{};
+    if(range.eq!=null || pivot<=(range.gte??0) || pivot>=(range.lt??Infinity) || pivot>(range.lte??Infinity))continue;
+    const {lte,...lo}=range;
+    return [{...query,[key]:{...lo,lt:pivot}},{...query,[key]:{...range,gte:pivot}}];
+  }
+}
+
+// Prove coverage on the primary partition only. The extra orderings also
+// find candidates when Vast limits a page or throttles an individual query.
+export async function inventoryPages(body,listings,minutes){
+  const base={...body,limit:pageSize};
+  const wide={...base};
+  delete wide.gpu_ram;
+  delete wide.cpu_ram;
+  const batch=[], queue=[];
+  let failed=0, full=0, unresolved=0;
+  async function collect(queries,partition=false){
+    const results=await Promise.allSettled(queries.map(q=>listings(q)));
+    for(const [i,result] of results.entries()){
+      const query=queries[i];
+      batch.push({query,result});
+      if(result.status!=='fulfilled'){
+        failed++;
+        continue;
+      }
+      if(result.value.length<pageSize)continue;
+      full++;
+      if(!partition)continue;
+      const pair=split(query,result.value);
+      if(pair)queue.push(...pair);
+      else unresolved++;
+    }
+  }
+  // Duration is an upper bound on a job, not a minimum host lifetime.
+  // When Vast omits duration from a result, only a full-window query can
+  // prove availability. Include explicit short listings on every search.
+  await collect([wide,
+    {...base,external:{eq:true},order:by('dlperf_per_dphtotal')},
+    {...base,duration:{gte:1,lt:minutes*60},order:by('gpu_mem_bw')}
+  ],true);
+  const throttled=()=>batch.some(b=>b.result.reason?.providerStatus===429);
+  if((failed || full) && !throttled()){
+    await collect([
+      {...base,num_gpus:{eq:1},order:by('dlperf')},
+      {...base,num_gpus:{eq:2},order:by('dlperf')},
+      {...base,order:by('gpu_mem_bw')},
+      {...base,order:[['inet_down','desc'],['disk_bw','desc']]}
+    ]);
+  }
+  for(let n=0;queue.length&&n<extraPages;n+=2){
+    if(throttled())break;
+    await collect(queue.splice(0,2),true);
+  }
+  const capped=unresolved+queue.length;
+  return {queries:batch.map(b=>b.query),batches:batch.map(b=>b.result),
+    audit:{requests:batch.length,failed,full,capped,incomplete:Boolean(failed||capped)}};
+}

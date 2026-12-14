@@ -244,21 +244,25 @@ class VantaPhotoRelaySource:
         dim = ('INT', {'min':64, 'max':8192})
         return {'required':{'video':('VIDEO',), 'photo':('IMAGE',), 'width':dim,'height':dim,
                             'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)},
-                'optional':{'motion_analysis':('BOOLEAN',{'default':False})}}
+                'optional':{'motion_analysis':('BOOLEAN',{'default':False}),
+                            'photo_width':dim,'photo_height':dim}}
     RETURN_TYPES = ('IMAGE','AUDIO','IMAGE','INT','INT','INT')
     FUNCTION = 'prepare'
     CATEGORY = 'Vanta'
 
-    def prepare(self, video, photo, width, height, frames, audio, motion_analysis=False):
+    def prepare(self, video, photo, width, height, frames, audio, motion_analysis=False,
+                photo_width=None, photo_height=None):
         import torch.nn.functional as F
-        if tuple(photo.shape) != (1,height,width,3):
+        pw, ph = photo_width or width, photo_height or height
+        if tuple(photo.shape) != (1,ph,pw,3):
             raise ValueError('Dimensi foto setelah orientasi EXIF berubah.')
         source = video.get_stream_source()
         if not isinstance(source, str) or any(video.get_active_trim_window()):
             raise ValueError('Gunakan file referensi utuh untuk H3 Relay.')
         dx, dy = (-width)%32, (-height)%32
-        if dx or dy:
-            border = (dx//2,dx-dx//2,dy//2,dy-dy//2)
+        px, py = (-pw)%32, (-ph)%32
+        if px or py:
+            border = (px//2,px-px//2,py//2,py-py//2)
             photo = F.pad(photo.movedim(-1,1),border,mode='replicate').movedim(1,-1)
         # Only pose/camera analysis uses a bounded working copy. Never rescale
         # the reference photo or video output. Keep the same axes as the photo.

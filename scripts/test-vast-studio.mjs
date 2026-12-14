@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-grid.js';
-import {relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
+import {priorMotionPlan as relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions, fitsBudget, rentalWindowMs } from '../vast/provider.js';
@@ -2695,4 +2695,186 @@ test('an explicit transfer charge closes the selected motion lease, even during 
   await jobs.tick();await jobs.tick();
   assert.deepEqual(closed,[55]);assert.equal(starts,0);
   assert.match(j.error,/transfer berbayar/);
+});
+
+// The older relayPlan fixtures above reproduce the saved pre-1080 revision.
+// Use the public planner for every new job here.
+import {relayPlan as nativePlan,priorMotionRevision} from '../vast/relay.js';
+import {valueOrder,matchReport} from '../vast/motion-choice.js';
+const nativeInputs=(seconds=15,photoWidth=768,photoHeight=1366)=>({frames:seconds*24,photoWidth,photoHeight,
+  sourceWidth:478,sourceHeight:854,hasAudio:true});
+const currentCard=(id,changes={})=>({...listing,id,machine_id:id,gpu_name:'RTX 4090',gpu_ram:24564,
+  inet_down:2800,gpu_mem_bw:1008,disk_bw:5500,dph_total:.42,...changes});
+
+test('1080 H3 plans separate the portrait, pose canvas and output, with identical RIFE settings',()=>{
+  const sizes=[[768,1366,1080,1920],[1080,1920,1080,1920],[1152,2048,1080,1920],[2048,1152,1920,1080],
+    [1440,2560,1080,1920],[1024,1024,1080,1080],[1500,2000,1080,1440],[1001,2197,1080,1920]];
+  for(const [pw,ph,w,h] of sizes)for(const seconds of [.25,2,5,7,10,15,21,30,60]){
+    const inputs=nativeInputs(seconds,pw,ph),{graph,spec:s}=nativePlan(inputs);
+    const prior=relayPlan(inputs),current=relayDelivery(graph,s);
+    assert.equal(prior.spec.revision,priorMotionRevision);
+    assert.equal(s.revision,revision);
+    assert.notEqual(s.revision,prior.spec.revision);
+    assert.deepEqual([s.width,s.height,s.photoWidth,s.photoHeight,s.outputFrames],[w,h,pw,ph,seconds*60]);
+    assert.deepEqual(current['490'],relayDelivery(prior.graph,prior.spec)['490']);
+    for(const key of ['adapter','turbo','sampler','history','decode','append','finish'])
+      assert.deepEqual(current[key],prior.graph[key]);
+    assert.deepEqual(graph.dimensions.inputs.image,['motion',0]);
+    assert.deepEqual(graph.reference_conditioning.inputs['ref_images.ref_image_0'],['prepare',2]);
+    assert.equal(graph.reference_conditioning.inputs['ref_videos.ref_video_0'],undefined);
+    assert.equal(graph.window.inputs.anchor,undefined);
+    assert.equal(graph.prepare.inputs.photo_width,pw);
+    assert.equal(graph.motion.inputs.width,w);
+    assert.equal(graph.motion.inputs.height,h);
+    assert.equal(graph.sampling_memory.inputs.activation_memory_gib,17);
+    assert.equal(s.h3ModelFrames-s.h3Padding-s.h3Segments+1,s.frames);
+    assert.throws(()=>relayDelivery(graph,{...s,photoWidth:pw+3}));
+    assert.throws(()=>relayDelivery(graph,{...s,revision:priorMotionRevision}));
+    assert.throws(()=>relayDelivery(graph,{...s,h3Segments:6+s.h3Segments}));
+  }
+});
+
+test('photo dimensions no longer simulate render VRAM and two GPUs cannot pool memory',()=>{
+  const plans=[[768,1366],[1152,2048],[2160,3840]].map(([w,h])=>nativePlan(nativeInputs(15,w,h)).spec);
+  for(const spec of plans){
+    assert.deepEqual(needs(spec),needs(plans[0]));
+    assert.equal(needs(spec).provisional,true);
+    const ok=offerInfo(currentCard(1),spec,30);
+    assert.ok(ok && fitsPhotoHardware(ok,spec));
+    assert.equal(offerInfo(currentCard(2,{num_gpus:2,gpu_ram:16384}),spec,30),null);
+    assert.equal(estimateOffer(ok,spec).estimate.memory.successes,0);
+    assert.equal(estimateOffer(ok,spec).estimate.renderPixels,1088*1920);
+    const dual=offerInfo(currentCard(3,{num_gpus:2}),spec,30);
+    assert.equal(estimateOffer(dual,spec).estimate.overlap,0);
+    assert.equal(estimateOffer(dual,spec).estimatedSeconds,estimateOffer(ok,spec).estimatedSeconds);
+  }
+  const longer=needs(nativePlan(nativeInputs(60)).spec);
+  assert.equal(longer.vramMB,needs(plans[0]).vramMB);
+  assert.ok(longer.diskGB>needs(plans[0]).diskGB);
+});
+
+test('both real preference examples and dominance are stable across offer permutations',()=>{
+  const sample=(minutes,totalCost)=>({estimatedSeconds:minutes*60,estimate:{safety:{totalCost,releaseSeconds:5}}});
+  const {compare,secondsPerCent}=valueOrder({duration:15});
+  assert.equal(secondsPerCent,120);
+  for(const [offers,expected] of [
+    [[[28,.25],[24,.27],[21,.29],[20,.34]],24],
+    [[[24,.27],[21,.28],[18,.29],[15,.32]],18]
+  ]){
+    const pool=offers.map(args=>sample(...args));
+    for(let i=0;i<4;i++){
+      pool.push(pool.shift());
+      assert.equal(pool.slice().sort(compare)[0].estimatedSeconds,expected*60);
+    }
+    assert.equal([...pool,sample(14,.21)].sort(compare)[0].estimatedSeconds,14*60);
+  }
+  assert.ok(valueOrder({duration:30}).secondsPerCent>secondsPerCent);
+  const targets=[sample(29,.31),sample(30,.29),sample(31,.36),sample(24,.3),
+    {...sample(12,.15),availableUntil:1001+720000}];
+  const report=matchReport(targets,30,.30,1000);
+  assert.deepEqual(report.counts,{host:1,time:1,budget:1,both:1,within:1,memory:0});
+  assert.ok(report.comparisons.every(x=>x.seconds!==720));
+});
+
+test('inventory rescues a fast free host beyond the first hundred and never rents while quoting',async()=>{
+  const spec=nativePlan(nativeInputs()).spec,asked=[];
+  const cards=Array.from({length:201},(_,i)=>currentCard(i+1,{inet_down:200+i*50,
+    dph_total:.5,gpu_mem_bw:i===100?2300:550}));
+  // Simulate a provider which ignores all secondary sort keys.
+  const provider=createVastProvider(()=>'local',async(url,req)=>{
+    assert.match(url,/bundles$/);
+    const q=JSON.parse(req.body);
+    asked.push(q);
+    const valid=cards.filter(row=>['inet_down','dph_total','duration','num_gpus'].every(key=>{
+      const n=key==='duration'?3600:row[key], f=q[key]||{};
+      return n>=(f.gte??0) && n<(f.lt??Infinity) && n<=(f.lte??Infinity) && (!f.eq || f.eq===n);
+    }));
+    return Response.json({offers:valid.slice(0,100)});
+  });
+  const result=await findGpuOptions(provider,spec,null,30,null,[],undefined,.35);
+  assert.equal(result.offer?.id,101);
+  assert.equal(result.offer.comparison.scan.received,201);
+  assert.equal(result.offer.comparison.scan.extra,201);
+  assert.equal(result.offer.comparison.scan.previousClass,32);
+  assert.ok(asked.some(q=>q.inet_down?.gte));
+  assert.ok(asked.every(q=>q.inet_down_cost.eq===0 && q.inet_up_cost.eq===0 && !q.dph_total));
+  assert.ok(asked.length<=13);
+});
+
+test('partial or conflicting inventory gives precise counts and no unsafe alternatives',async()=>{
+  const spec=nativePlan(nativeInputs()).spec;
+  const query=async pages=>{
+    let i=0;
+    const p=createVastProvider(()=>'local',async(url,req)=>{
+      assert.match(url,/bundles$/);
+      const offers=pages[i++]??[];
+      return offers===429?Response.json({},{status:429}):Response.json({offers});
+    });
+    return findGpuOptions(p,spec,null,30,null,[],undefined,.35);
+  };
+  const rows=[currentCard(1,{gpu_ram:16384}), currentCard(2,{duration:30}), currentCard(3,{inet_down_cost:.1}),
+    currentCard(4,{inet_up_cost:undefined}),currentCard(5,{internet_down_cost_per_tb:2}),
+    currentCard(6,{dph_total:2,inet_down:9000,gpu_mem_bw:2200}),currentCard(7,{dph_total:.2})];
+  const {offer:a,availability:r}=await query([rows,429]);
+  assert.equal(a,undefined);
+  assert.equal(r.incomplete,true);
+  assert.deepEqual([r.scan.received,r.scan.free,r.scan.low,r.checked],[7,4,1,3]);
+  assert.equal(r.counts.host,1);
+  assert.equal(r.counts.budget,1);
+  assert.equal(r.counts.time,1);
+  assert.equal(r.comparisons.length,2);
+  const miss=await query([[currentCard(8)],[currentCard(8,{inet_up_cost:1})]]);
+  assert.equal(miss.availability.scan.free,0);
+  assert.equal(miss.offer,undefined);
+});
+
+test('native 1080 uses measured memory for this configuration only and suppresses a known OOM on the same machine',async()=>{
+  const {spec}=nativePlan(nativeInputs());
+  const host=offerInfo(currentCard(1),spec);
+  const sample={offer:host,spec,started:1000,state:'failed',failure:'vram'};
+  const ok={...sample,started:2000,verified:true,state:'done',sampledMiB:{h3:[21800]}};
+  assert.ok(estimateOffer(host,spec,[sample]).estimate.memory.failed);
+  assert.equal(estimateOffer(host,spec,[ok,sample]).estimate.memory.observedMiB,21800);
+  const options=history=>findGpuOptions({jobHistory:()=>history,search:async()=>[host]},spec,null,90,null,[],undefined,2);
+  assert.equal((await options([sample])).offer,undefined);
+  assert.equal((await options([ok,sample])).offer.id,1);
+  assert.equal((await options([{...sample,offer:{...host,machineId:42}}])).offer.id,1);
+  assert.equal((await options([{...sample,spec:{...spec,revision:priorMotionRevision}}])).offer.id,1);
+});
+
+test('real quote path keeps cheapest and fastest next to the balanced pick on the 1080 grid',async()=>{
+  const {spec}=nativePlan(nativeInputs());
+  const history=[],offers=[];
+  for(const [index,minutes,cost] of [[1,28,.25],[2,24,.27],[3,21,.29],[4,20,.34]]){
+    const gpu=offerInfo(currentCard(index,{gpu_name:'Class '+index,dph_total:cost*3600/(minutes*60+5)}),spec);
+    offers.push(gpu);
+    history.push({offer:gpu,spec,verified:true,state:'done',started:10,elapsed:minutes*60000,
+      phaseMs:{boot:60000,setup:120000,render:(minutes-5)*60000,rife:60000,transfer:60000}});
+  }
+  let leases=0;
+  const provider={search:async()=>offers,jobHistory:()=>history,rent:async()=>leases++};
+  const found=await findGpuOptions(provider,spec,null,30,null,[],undefined,.35);
+  assert.equal(found.offer.id,2);
+  assert.equal(found.offer.recommendation,'balance');
+  assert.equal(found.offer.comparison.savedSeconds,240);
+  assert.equal(found.offer.comparison.extraCost,.02);
+  assert.ok(found.choices.some(o=>o.id===4)&&found.choices.some(o=>o.id===1));
+  assert.ok(found.choices.every(o=>o.estimate.safety.totalCost<=.35));
+  const bounded=await findGpuOptions(provider,spec,null,24,null,[],undefined,.27);
+  assert.equal(bounded.offer,undefined);
+  assert.equal(leases,0);
+});
+
+test('a truncated market is reported, time-limited hosts need an explicit remaining duration',async()=>{
+  const spec=nativePlan(nativeInputs()).spec;
+  const rows=Array.from({length:100},(_,i)=>currentCard(i+1,{gpu_mem_bw:2050,inet_down:9000}));
+  const provider=createVastProvider(()=>'local',async(url,req)=>{
+    const query=JSON.parse(req.body);
+    if(query.duration.lt)return Response.json({offers:[currentCard(500,{dph_total:.01,inet_down:12000,gpu_mem_bw:2500})]});
+    return Response.json({offers:rows});
+  });
+  const found=await findGpuOptions(provider,spec,null,30,null,[],undefined,.35);
+  assert.notEqual(found.offer.id,500);
+  assert.ok(found.offer.comparison.scan.capped>0 && found.offer.comparison.scan.incomplete);
+  assert.equal(found.offer.comparison.eligible,100);
 });

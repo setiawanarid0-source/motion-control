@@ -2,7 +2,7 @@
 // Preserve the immutable upstream template for legacy jobs. All new quotes use
 // the isolated photo/pose graph. Attach delivery only after finish.
 import { bindPhotoMotion, motionBytes } from './photo-motion.js';
-import { photoLayout,photoRequirements } from './photo-grid.js';
+import { motionLayout,photoLayout,photoRequirements } from './photo-grid.js';
 import { readFileSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -13,7 +13,8 @@ import { promisify, isDeepStrictEqual } from 'node:util';
 import { validateH3Probe, prepareH3Reference } from '../minimax-h3-motion.js';
 
 const run = promisify(execFile);
-export const revision = 'akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
+export const revision = 'akatz-v1.5-relay2-motion1080.1+vast-rife60.1';
+export const priorMotionRevision = 'akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
 export const photoRelayRevision = 'akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
 export const fixedRelayRevision = 'akatz-v1.5-relay2-sam31-96ea3407+vast-rife60.1';
 const raw = readFileSync(new URL('./relay/H3-Character-Swap-Relay-V2.api.json', import.meta.url));
@@ -53,11 +54,16 @@ function boundGraph(spec){
   graph.reference.inputs.image='photo.png';
   graph.source.inputs.file='guide.mp4';
   if(spec.revision===fixedRelayRevision)return graph;
-  if(![revision,photoRelayRevision].includes(spec.revision) || !spec.photoGrid)throw Error('Revisi foto tidak cocok. Cari GPU lagi.');
-  if(spec.revision===revision && (spec.motionBytes!==motionBytes || spec.samBytes!=null))
+  const native=spec.revision===revision, motion=native || spec.revision===priorMotionRevision;
+  if(![revision,priorMotionRevision,photoRelayRevision].includes(spec.revision) || !spec.photoGrid)throw Error('Revisi foto tidak cocok. Cari GPU lagi.');
+  if(motion && (spec.motionBytes!==motionBytes || spec.samBytes!=null))
     throw Error('Spesifikasi kontrol gerak tidak sesuai. Cari GPU lagi.');
-  const layout=photoLayout(spec.width,spec.height);
+  if(native!==!!spec.native1080)throw Error('Revisi kanvas tidak sesuai. Cari GPU lagi.');
+  const layout=native?motionLayout(spec.photoWidth,spec.photoHeight):photoLayout(spec.width,spec.height);
   const windows=relayWindows(spec.frames);
+  if(native && (spec.h3ModelFrames!==windows.reduce((s,w)=>s+w.size,0) ||
+      spec.h3Segments!==windows.length || spec.h3Padding!==windows.at(-1).padding ||
+      spec.duration!==spec.frames/24 || spec.fps!==60))throw Error('Rencana waktu H3 berubah. Cari GPU lagi.');
   if(Object.entries(layout).some(([k,v])=>spec[k]!==v) ||
       spec.peakFrames!==Math.max(...windows.map(w=>w.size)) ||
       spec.outputFrames!==Math.floor(spec.frames*5/2))
@@ -68,12 +74,30 @@ function boundGraph(spec){
   graph.reference_conditioning.inputs['ref_images.ref_image_0']=['prepare',2];
   graph.append.class_type='VantaAppendRelay';
   graph.sampling_memory.inputs.activation_memory_gib=Math.min(128,photoRequirements(spec).activationGiB);
-  return spec.revision===revision ? bindPhotoMotion(graph) : graph;
+  if(!motion)return graph;
+  bindPhotoMotion(graph);
+  if(native){
+    // A smaller portrait remains a smaller reference image. The pose map
+    // defines the full latent canvas. No video RGB or enlarged first frame.
+    const dims={photo_width:spec.photoWidth,photo_height:spec.photoHeight};
+    Object.assign(graph.prepare.inputs,dims);
+    Object.assign(graph.motion.inputs,dims,{width:spec.width,height:spec.height});
+    graph.dimensions.inputs.image=['motion',0];
+    // History 0 ignores the anchor (first_frame_guide=false). Later windows
+    // consume the previous generated frames. Skip the unused Lanczos resize.
+    delete graph.window.inputs.anchor;
+    graph.window.inputs.resize_anchor=false;
+  }
+  return graph;
 }
 
-export function relayPlan({frames,photoWidth,photoHeight,sourceWidth,sourceHeight,hasAudio}){
+export const relayPlan=inputs=>plan(inputs,revision);
+// Preserve old plans for reproducibility and in-flight leases only.
+export const priorMotionPlan=inputs=>plan(inputs,priorMotionRevision);
+function plan({frames,photoWidth,photoHeight,sourceWidth,sourceHeight,hasAudio},version){
   const windows=relayWindows(frames);
-  const spec={revision,photoGrid:true,...photoLayout(photoWidth,photoHeight),
+  const layout=version===revision?motionLayout:photoLayout;
+  const spec={revision:version,photoGrid:true,...layout(photoWidth,photoHeight),
     sourceWidth,sourceHeight,frames,hasAudio,duration:frames/24,fps:60,outputFrames:Math.floor(frames*5/2),
     peakFrames:Math.max(...windows.map(w=>w.size)),
     h3ModelFrames:windows.reduce((sum,w)=>sum+w.size,0),h3Segments:windows.length,

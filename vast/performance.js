@@ -9,6 +9,7 @@ const hostIssues=new Set(['driver','disk','hardware','offline','exited','stopped
 export function failureType(j) {
   if(j.state!=='failed' || j.verified || j.definitelyRejected)return null;
   if(j.leaseExpired || j.error==='Batas waktu sewa tercapai.')return 'timeout';
+  if(j.failure==='vram' || /CUDA out of memory|CUDA error: out of memory|VRAM\) tidak cukup|torch\.OutOfMemoryError/i.test(j.error||''))return 'vram';
   if(j.failure==='technical' || j.failure==='interrupted')return j.failure;
   if(hostIssues.has(j.startup) && j.error?.startsWith(startupText(j.startup)+'.'))return 'technical';
   if(/^Proses ComfyUI berhenti\b/i.test(j.error||''))return 'interrupted';
@@ -56,17 +57,20 @@ function sample(j) {
   };
   return {started:j.started,state:j.state,verified,failure,phaseMs,
     ...(preparation?{preparation}:{}),
+    ...(s.native1080 && j.sampledMiB?{sampledMiB:j.sampledMiB}:{}),
     ...(elapsed?{releaseMs:Math.max(0,j.releasedAt-j.started-elapsed)}:{}),
     ...(failure==='timeout'?{leaseExpired:true,deadline:j.deadline}:{}),
     spec:{width:s.width,height:s.height,frames:s.frames,
       ...(legacyRife60?{legacyRife60:true}:{}),
       ...(typeof s.revision==='string' && /^[a-zA-Z0-9.+_-]{1,120}$/.test(s.revision)?{revision:s.revision}:{}),
       ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
+      ...(s.native1080?{native1080:true,peakFrames:s.peakFrames,photoWidth:s.photoWidth,photoHeight:s.photoHeight}:{}),
       ...(s.photoGrid?{photoGrid:true,nativeWidth:s.nativeWidth,nativeHeight:s.nativeHeight}:{}),
       ...(positive(s.motionBytes)?{motionBytes:s.motionBytes,h3Segments:s.h3Segments}:{}),
       ...(positive(s.samBytes)?{samBytes:s.samBytes,h3Segments:s.h3Segments}:{}),
       ...(positive(s.photoEncoderBytes)?{photoEncoderBytes:s.photoEncoderBytes}:{})},
     offer:{machineId:o.machineId,name:o.name.slice(0,100),gpuCount:o.gpuCount??1,
+      ...(positive(o.vram)?{vram:o.vram}:{}),
       memoryProfile:o.memoryProfile.slice(0,64),compact16:!!o.compact16,
       ...(positive(o.down)?{down:o.down}:{}),...(positive(o.up)?{up:o.up}:{}),
       ...(positive(o.diskBW)?{diskBW:o.diskBW}:{}),

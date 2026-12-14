@@ -38,6 +38,19 @@ function usageSample(raw,count,at) {
   return Object.keys(safe).length?{at,...safe}:null;
 }
 
+// Observed device use, not an allocation requirement. No filenames or IDs.
+function sampledMemory(j,report){
+  if(!j.spec?.native1080 || !report?.sampledMiB)return {};
+  const sampledMiB={...j.sampledMiB};
+  for(const key of ['setup','pose','h3','decode','rife']){
+    const values=report.sampledMiB[key];
+    if(Array.isArray(values) && values.length===(j.offer.gpuCount??1) &&
+        values.every(n=>Number.isSafeInteger(n) && n>=0 && n<=Math.ceil(j.offer.vram*1024*1.05)))
+      sampledMiB[key]=values.map((n,i)=>Math.max(n,sampledMiB[key]?.[i]??0));
+  }
+  return Object.keys(sampledMiB).length?{sampledMiB}:{};
+}
+
 // A host can publish a fresh ask ID. Only renew approval for the same machine,
 // GPU configuration, disk and price ceiling. A different host always needs a new click.
 function matchSelection(rows, selected, maxHour) {
@@ -300,7 +313,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   function heartbeat(j,report){
     if(!j.started || j.releasedAt || j.verified || j.state==='releasing' || clock()>=j.deadline)return;
-    const now=clock(),patch={heartbeatAt:now,lastWorker:now};
+    const now=clock(),patch={heartbeatAt:now,lastWorker:now,...sampledMemory(j,report)};
     if(['boot','renting','reconcile'].includes(j.state))Object.assign(patch,{state:'setup',startup:'setup'});
     const usage=usageSample(report?.resources,j.offer?.gpuCount??1,now);
     if(usage)patch.resources=usage;
@@ -341,6 +354,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if (!phases.has(stage)) throw bad('Tahap worker tidak valid.');
     if (j.state === 'returning' || j.state === 'releasing' || j.verified) return;
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
+    if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
     if (stage === 'failed') save(j,{state:'releasing',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
       const step=report?.value, total=report?.max;
@@ -494,7 +508,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
-      resources:j.resources,forecast:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
+      resources:j.resources,sampledMiB:j.sampledMiB,forecast:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.maxBudget==null?DEFAULT_MAX_HOUR:null),availability:j.availability,
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,

@@ -285,17 +285,33 @@ def _gaze(gray, raw, mapped):
         mapped[joint,:2] = eye[:,:2].mean(axis=0)+direction[0]*horizontal+direction[1]*vertical
 
 
+def project_portrait(portrait, photo_width, photo_height, width, height):
+    # The portrait is padded to its own 32px grid, independently of the H3
+    # canvas. Transform coordinates only. Keep the image pixels untouched.
+    center = np.array([photo_width/2 + (-photo_width % 32)//2,
+                       photo_height/2 + (-photo_height % 32)//2])
+    target = np.array([width/2 + (-width % 32)//2, height/2 + (-height % 32)//2])
+    visible = portrait[:, 2] > 0
+    scale = min(width / photo_width, height / photo_height)
+    mapped = portrait.copy()
+    mapped[visible,:2] = (portrait[visible,:2]-center)*scale + target
+    return mapped
+
+
 class VantaMotionMap:
     """The image output is drawn from coordinates on black, never from driver pixels."""
     @classmethod
     def INPUT_TYPES(cls):
         return {'required': {'photo': ('POSE_KEYPOINT',), 'poses': ('POSE_KEYPOINT',),
-                             'analysis': ('IMAGE',), 'boxes': ('BOUNDING_BOX',)}}
+                             'analysis': ('IMAGE',), 'boxes': ('BOUNDING_BOX',)},
+                'optional': {key: ('INT', {'min':64, 'max':8192}) for key in
+                             ('photo_width','photo_height','width','height')}}
     RETURN_TYPES = ('IMAGE', 'VANTA_CAMERA')
     FUNCTION = 'map_poses'
     CATEGORY = 'Vanta'
 
-    def map_poses(self, photo, poses, analysis, boxes):
+    def map_poses(self, photo, poses, analysis, boxes, photo_width=None, photo_height=None,
+                  width=None, height=None):
         from comfy_extras.pose.keypoint_draw import KeypointDraw
         from . import _file_frames
         n, ah, aw, _ = analysis.shape
@@ -303,9 +319,15 @@ class VantaMotionMap:
                 (p['canvas_width'],p['canvas_height']) != (aw,ah) for p in poses):
             raise ValueError('Jumlah atau dimensi pose tidak cocok dengan video gerak.')
         w, h = photo[0]['canvas_width'], photo[0]['canvas_height']
+        portrait = landmarks(photo[0])
+        if width is not None:
+            if (w,h) != (photo_width+(-photo_width)%32, photo_height+(-photo_height)%32):
+                raise ValueError('Kanvas pose foto berubah.')
+            portrait = project_portrait(portrait, photo_width, photo_height, width, height)
+            w, h = width+(-width)%32, height+(-height)%32
         camera = camera_track(analysis,boxes)
         raw = np.stack([landmarks(p) for p in poses])
-        points = retarget(landmarks(photo[0]),raw,
+        points = retarget(portrait,raw,
                           camera,(w,h),(aw,ah))
         drawer = KeypointDraw()
         maps = _file_frames('vanta-motion-',n,h,w)

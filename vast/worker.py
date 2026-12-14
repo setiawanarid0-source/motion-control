@@ -126,11 +126,43 @@ def device_report():
     return metrics
 
 
+_memory_stage = 'setup'
+_memory_high = {}
+
+
+def sample_memory(stop):
+    # Device-wide samples, not allocator peaks. Keep each card separate.
+    # Independent of heartbeat cadence so a slow HTTP request cannot stall it.
+    while not stop.is_set():
+        stage = _memory_stage
+        try:
+            result = subprocess.run(['nvidia-smi','--query-gpu=memory.used,memory.total',
+                                     '--format=csv,noheader,nounits'], capture_output=True,
+                                    text=True, timeout=1.5, check=True)
+            readings = [tuple(map(int,row.split(','))) for row in result.stdout.strip().splitlines()]
+            if stage == _memory_stage and len(readings) == _resources[0] and all(
+                    0 <= used <= total for used,total in readings):
+                with _stats_lock:
+                    prev = _memory_high.get(stage, [0]*len(readings))
+                    _memory_high[stage] = [max(old,new[0]) for old,new in zip(prev,readings)]
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass
+        if stop.wait(3):
+            return
+
+
+def memory_samples():
+    with _stats_lock:
+        return dict(_memory_high)
+
+
 def report_connection(stop):
     # Keep slow model downloads and long GPU kernels distinct from a dead worker.
     while not stop.is_set():
         try:
             report = stats()
+            if _memory_high:
+                report["sampledMiB"] = memory_samples()
             try:
                 if (usage := device_report()):
                     report['resources'] = usage
@@ -685,6 +717,15 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         segments[node] = relay_nodes[node]
                     active_node = node
                     kind = graph.get(display, {}).get('class_type')
+                    global _memory_stage
+                    if kind in ('VantaRifeEncode', 'RIFEInterpolation'):
+                        _memory_stage = 'rife'
+                    elif kind == 'VAEDecode':
+                        _memory_stage = 'decode'
+                    elif kind in ('RTDETR_detect','SDPoseKeypointExtractor','VantaMotionMap'):
+                        _memory_stage = 'pose'
+                    elif kind in ('SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','H3RelayApplyHistory'):
+                        _memory_stage = 'h3'
                     if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
                         phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
@@ -834,7 +875,10 @@ def read_receipt(response, sha, size):
 
 
 def deliver(path):
-    event('transfer')
+    if _memory_high:
+        event('transfer', progress={'sampledMiB': memory_samples()})
+    else:
+        event('transfer')
     h = hashlib.sha256()
     size = path.stat().st_size
     if not size:
@@ -928,7 +972,15 @@ def run_job():
             except requests.RequestException:
                 pass
         marker.touch()
-        render(manifest).replace(final)
+        if manifest.get('spec',{}).get('native1080'):
+            stop_sample = threading.Event()
+            threading.Thread(target=sample_memory,args=(stop_sample,),daemon=True).start()
+            try:
+                render(manifest).replace(final)
+            finally:
+                stop_sample.set()
+        else:
+            render(manifest).replace(final)
     deliver(final)
 
 
