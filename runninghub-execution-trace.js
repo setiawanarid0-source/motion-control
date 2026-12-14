@@ -2,7 +2,7 @@
 // Diagnostics never include provider URLs, binary frames, prompts or credentials.
 import {akatzNodeClass} from './h3-akatz-motion.js';
 import {turbo8NodeClass} from './h3-akatz-turbo8.js';
-import {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION,DIRECT_RELEASE_ID} from './h3-akatz-direct-e.js';
+import {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_PHOTO_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION,DIRECT_RELEASE_ID} from './h3-akatz-direct-e.js';
 import {REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION,remakeNodeClass} from './h3-akatz-remake.js';
 import {isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
 const BASE_NODES={1:'UNETLoader',2:'CLIPLoader',3:'VAELoader',4:'VAELoader',5:'LoraLoaderModelOnly',
@@ -186,7 +186,7 @@ function createWorkflowExecutionMonitor({supports,nodeClass,WebSocketImpl=global
 }
 export function createH3ExecutionMonitor(options={}){
   return createWorkflowExecutionMonitor({...options,nodeClass:h3NodeClass,
-    supports:task=>task?.workflow===DIRECT_NAME||task?.workflow===DIRECT_BODY_NAME||
+    supports:task=>task?.workflow===DIRECT_PHOTO_NAME||task?.workflow===DIRECT_NAME||task?.workflow===DIRECT_BODY_NAME||
       /^MiniMax H3 · (?:Motion Control|Akatz V1\.5 Native|Akatz Turbo8)(?: ·|$)/.test(String(task?.workflow))});
 }
 export function rifeNodeClass(node){return ({1:'VHS_LoadVideo',2:'RIFEInterpolation',3:'VHS_VideoCombine',

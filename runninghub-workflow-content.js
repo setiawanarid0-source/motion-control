@@ -9,6 +9,17 @@ const edge=value=>Array.isArray(value)&&value.length===2&&typeof value[0]==='str
 const fail=message=>Object.assign(new Error(message),{code:'RH_WEB_INVALID_GRAPH',definitelyRejected:true});
 const compatible=(a,b)=>a==='*'||b==='*'||a===b||String(a).split(',').includes(b)||String(b).split(',').includes(a);
 
+// A manual import of a partial VHS widget object can shift the first
+// window's length into skip_first_frames. Supply the editor's native order
+// and preview fields. The live filename link still wins on later windows.
+function videoWidgets(w){
+  return {video:w.video??'None',force_rate:w.force_rate,force_size:w.force_size,
+    custom_width:w.custom_width,custom_height:w.custom_height,
+    frame_load_cap:w.frame_load_cap,skip_first_frames:w.skip_first_frames,
+    select_every_nth:w.select_every_nth,format:w.format,'choose video to upload':'image',
+    videopreview:{hidden:false,paused:false,params:{}}};
+}
+
 export function runningHubWorkflowContent(graph,editorSchemas={}){
   if(!graph||typeof graph!=='object'||Array.isArray(graph)||!Object.keys(graph).length)
     throw fail('Graf workflow kosong atau tidak valid. Task belum dikirim.');
@@ -33,12 +44,15 @@ export function runningHubWorkflowContent(graph,editorSchemas={}){
       values.push(name===null?null:clone(named[name]??schema.defaults[name]??null));
       if(schema.controls?.[name])values.push(schema.controls[name]);
     }
+    // E60 uses a single video picker for every segment and for audio.
+    const vhs=api.class_type==='VHS_LoadVideo'&&graph[760059]?.class_type==='VRAM_Debug'&&
+      graph[760060]?.class_type==='RIFEInterpolation'?videoWidgets(named):null;
     const index=nodes.size;
     nodes.set(id,{id:Number(id),type:api.class_type,pos:[index%6*400,Math.floor(index/6)*340],
       size:[350,280],flags:{},mode:0,order:index,inputs:ports,
       outputs:clone(schema.outputs).map((output,slot)=>({...output,slot_index:slot,links:[]})),
       properties:{'Node name for S&R':api.class_type},
-      widgets_values:schema.objectWidgets?clone(named):values,widgets_values_named:named,
+      widgets_values:vhs??(schema.objectWidgets?clone(named):values),widgets_values_named:vhs??named,
       ...(api._meta?.title?{title:api._meta.title}:{})});
   }
   const links=[];

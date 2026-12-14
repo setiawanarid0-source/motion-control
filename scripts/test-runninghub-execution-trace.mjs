@@ -198,7 +198,7 @@ ordinaryTrace.message(captionEvent('495',['must not be captured']));assert.equal
 
 // E60 uses its own name and dynamically compiled node map. A missed name
 // prevents even a valid stream from opening. No live socket is used here.
-const {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION}=await import('../h3-akatz-direct-e.js');
+const {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_PHOTO_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION,DIRECT_FIRST_REVISION}=await import('../h3-akatz-direct-e.js');
 const readings=[];
 const gateTrace=createExecutionTrace({taskId:task.taskId,plan:{revision:DIRECT_REVISION,nodeClasses:{760059:'VRAM_Debug'}},emit:e=>readings.push(e)});
 for(const bad of ['1x2x3','private prompt','1,00x220','1x400\nsecret','2x999,999,999,999,999',null]){
@@ -208,7 +208,7 @@ gateTrace.message(captionEvent(86,['420x900']));
 gateTrace.message(captionEvent(760059,['1,073,741,824x8,589,934,592']));
 assert.deepEqual(readings,[{taskId:String(task.taskId),event:'rife_vram',node:'760059',nodeClass:'VRAM_Debug',
   beforeBytes:1073741824,afterBytes:8589934592}]);
-for(const [workflow,revision] of [[DIRECT_NAME,DIRECT_FIRST_REVISION],[DIRECT_NAME,DIRECT_PREVIOUS_REVISION],[DIRECT_NAME,DIRECT_REVISION],[DIRECT_BODY_NAME,DIRECT_REVISION]]){
+for(const [workflow,revision] of [[DIRECT_NAME,DIRECT_FIRST_REVISION],[DIRECT_NAME,DIRECT_PREVIOUS_REVISION],[DIRECT_NAME,DIRECT_REVISION],[DIRECT_BODY_NAME,DIRECT_REVISION],[DIRECT_PHOTO_NAME,DIRECT_REVISION]]){
   const records=[],watch=createH3ExecutionMonitor({WebSocketImpl:Socket,now:()=>clock,log:r=>records.push(r)});
   const inputDiagnostics={revision,nodeClasses:{1051:'SamplerCustomAdvanced',760060:'RIFEInterpolation'}};
   assert.equal(watch.observe({...task,workflow,inputDiagnostics},url),true);

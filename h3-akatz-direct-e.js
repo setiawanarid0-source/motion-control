@@ -11,11 +11,12 @@ import {turbo8GraphForInputs,turbo8TemporalPlan,turbo8ExecutionPlan} from './h3-
 import {withIntegratedRife60,integratedRifePlan,INTEGRATED_RIFE_ID} from './integrated-rife.js';
 import {withOriginalVideoArchive} from './runninghub-output.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
-import {photoBodyReference,bindPhotoBodyReference,visibleBodyView} from './h3-akatz-body-reference.js';
+import {bindPhotoBodyReference,visibleBodyView} from './h3-akatz-body-reference.js';
 
 export const DIRECT_RECIPE='turbo8-direct-e60';
 export const DIRECT_NAME='MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
 export const DIRECT_BODY_NAME=DIRECT_NAME+' · Acuan tubuh';
+export const DIRECT_PHOTO_NAME=DIRECT_NAME+' · Acuan Foto';
 export const DIRECT_FIRST_REVISION=revision+'+runninghub.1';
 export const DIRECT_PREVIOUS_REVISION=revision+'+runninghub.2';
 export const DIRECT_REVISION=revision+'+runninghub.3';
@@ -30,7 +31,7 @@ export function directESource(direct=texturePlan({frames:360,photoWidth:1080,pho
     totalFrames:s.frames,fps:24,hasAudio:s.hasAudio,duration:s.duration,driverCanvas:[s.driverWidth,s.driverHeight]};
 }
 const run=promisify(execFile);
-async function trialDriver(photo,input,output,{frames,photoWidth,photoHeight}){
+async function prepareBodyDriver(photo,input,output,{frames,photoWidth,photoHeight}){
   try{
     const script=fileURLToPath(new URL('./scripts/rh-e60-torso.py',import.meta.url));
     const {stdout}=await run(process.env.VANTA_FACE_PYTHON||'/opt/vanta-face/bin/python',
@@ -48,6 +49,14 @@ async function trialDriver(photo,input,output,{frames,photoWidth,photoHeight}){
   }catch(error){
     const code=error.stderr?.trim().match(/ValueError: ([a-z_]+)$/)?.[1]??error.message;
     const detail={
+      unreliable_photo:'Gunakan foto satu orang dengan bahu dan tubuh terlihat jelas.',
+      uncertain_subject:'Gunakan satu subjek yang terlihat jelas.',
+      insufficient_area:'Subjek terlalu kecil di dalam bingkai.',
+      unreliable_torso:'Bahu dan tubuh belum terbaca dengan jelas.',
+      insufficient_calibration:'Sudut tubuh di video sulit dibandingkan dengan foto.',
+      insufficient_coverage:'Gerak tubuh tidak cukup terlihat di sepanjang video.',
+      detector_checksum:'Model analisis Vanta perlu diperiksa.',
+      different_segmentation_labels:'Model analisis Vanta tidak sesuai.',
       shoulders_not_improved:'Ukuran bahu pada salinan gerak belum mendekati foto.',
       insufficient_verification:'Terlalu sedikit frame yang bisa dibandingkan.',
       insufficient_visible_body:'Bagian tubuh di foto kurang terlihat.',
@@ -56,12 +65,14 @@ async function trialDriver(photo,input,output,{frames,photoWidth,photoHeight}){
       uncertain_track:'Posisi tubuh tidak terbaca secara berkelanjutan.',
       motion_cut:'Terdeteksi perpindahan subjek atau potongan mendadak.',
     };
-    const why=Object.hasOwn(detail,code)?' '+detail[code]:'';
-    const message='Salinan uji tubuh belum dapat diverifikasi.'+why+' Referensi belum dikirim ke RunningHub.';
+    const why=Object.hasOwn(detail,code)?' '+detail[code]:
+      error.code==='ENOENT'||/FileNotFoundError|ModuleNotFoundError/.test(error.stderr||'')?' Model analisis Vanta belum tersedia.':
+      error.killed?' Waktu analisis habis.':'';
+    const message='Acuan tubuh dari foto belum dapat diverifikasi.'+why+' Referensi belum dikirim ke RunningHub.';
     throw Object.assign(Error(message),{canvasMessage:message});
   }
 }
-export async function prepareDirectEInput(video,mode,image,{torsoTrial=false}={}){
+export async function prepareDirectEInput(video,mode,image){
   const {graph,spec,photo,release:releaseMedia}=await prepareMedia(video,image);
   let dir;
   const release=async()=>{await Promise.all([releaseMedia(),dir&&rm(dir,{recursive:true,force:true})]);};
@@ -74,16 +85,15 @@ export async function prepareDirectEInput(video,mode,image,{torsoTrial=false}={}
       "scale=w='max(1,round(min("+w+","+h+"*dar)))':h='max(1,round(min("+h+","+w+"/dar)))':flags=bicubic,"+
       'format=rgb24,setsar=1,pad='+w+':'+h+':(ow-iw)/2:(oh-ih)/2:black';
     const common=['-v','error','-protocol_whitelist','file'];
-    const [legacyView]=await Promise.all([torsoTrial?null:photoBodyReference(photo,spec),
-      run('ffmpeg',[...common,'-nostdin','-threads','2','-filter_threads','2','-i',video.path,
+    await run('ffmpeg',[...common,'-nostdin','-threads','2','-filter_threads','2','-i',video.path,
       '-map','0:v:0','-vf',filter,...(spec.hasAudio?['-map','0:a:0','-af',
         'asetpts=PTS-STARTPTS,aresample=48000,apad=whole_len='+samples+',atrim=end_sample='+samples,
         '-ac','2','-c:a','aac','-b:a','192k']:['-an']),'-c:v','libx264','-threads','2','-preset','fast','-crf','12',
-      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',driver],{timeout:240000})]);
-    const target=torsoTrial?join(dir,'motion-trial.mp4'):driver;
-    const trial=torsoTrial?await trialDriver(photo,driver,target,spec):null;
-    const bodyReference=trial?.view??legacyView;
-    if(trial)source.torsoInput=trial.report;
+      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',driver],{timeout:240000});
+    // Both generation modes and Canvas use the same verified RGB driver.
+    const target=join(dir,'motion-body.mp4');
+    const {view:bodyReference,report}=await prepareBodyDriver(photo,driver,target,spec);
+    source.torsoInput=report;
     const {stdout}=await run('ffprobe',[...common,'-show_streams','-of','json',target],{timeout:30000});
     const {streams}=JSON.parse(stdout),v=streams.find(x=>x.codec_type==='video'),a=streams.find(x=>x.codec_type==='audio');
     if(v?.width!==w||v.height!==h||Number(v.nb_frames)!==spec.frames||v.avg_frame_rate!=='24/1'||
@@ -164,6 +174,14 @@ export function directEGraphForInputs(options){
   }};
   // Output 0 is a wildcard. Only output 1 passes the decoded images through.
   rife.inputs.images=[DIRECT_RELEASE_ID,1];
+  // Keep the reference filename in one place, just like the tested Canvas.
+  for(const [id,n] of Object.entries(result)){
+    const field=n.class_type==='VHS_LoadAudioUpload'?'audio':n.class_type==='VHS_LoadVideo'&&id!=='1000'?'video':null;
+    if(!field)continue;
+    result[200]??={class_type:'WidgetToString',inputs:{id:1000,widget_name:'video',return_all:false,
+      node_title:'',allowed_float_decimals:2,any_input:['1000',0]}};
+    n.inputs[field]=['200',0];
+  }
   // This checks actual editor port types as well as the API graph.
   runningHubWorkflowContent(result);
   return result;

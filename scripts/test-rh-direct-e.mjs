@@ -281,13 +281,23 @@ try{
   assert.equal((await request('resume',[media[0]],'auto',resumeId)).status,400);
   assert.equal((await request('resume',[],'auto',resumeId)).status,200);
   assert.equal(calls.at(-1).resumeId,resumeId);assert.deepEqual(calls.at(-1).prompt,{});
-  const prior=process.env.VANTA_RH_E60_TORSO_TEST;
-  delete process.env.VANTA_RH_E60_TORSO_TEST;
+  // Stub the two ML models only. Exercise the real normalization, graph, upload and cleanup.
+  const prior=process.env.VANTA_FACE_PYTHON;
+  const detector=path.join(dir,'analysis');
+  fs.writeFileSync(detector,`#!/usr/bin/env python3
+import sys, shutil, json
+assert sys.argv[1].endswith('rh-e60-torso.py')
+n=int(sys.argv[5])
+shutil.copyfile(sys.argv[3],sys.argv[4])
+print(json.dumps(dict(frames=n,tracked=n,active=1,interpolated_landmarks=0,correction=[0,0,0],
+    photo_bounds=[.1,.35,.9,.95],skin_reference=True,verified_pairs=n)))
+`,{mode:0o700});
   for(const audio of [false,true]){
     ff(...(audio?['-f','lavfi','-i','sine=frequency=440:duration=0.5','-c:a','aac']:[]),'-threads','1','-c:v','libx264',video);
+    process.env.VANTA_FACE_PYTHON=detector;
     const before=calls.length,download=await request('download',media);
     assert.equal(download.status,200);
-    assert.equal(download.headers.get('X-Vanta-Body-Reference'),'full-photo');
+    assert.equal(download.headers.get('X-Vanta-Body-Reference'),'active');
     const x=await download.json();assert.equal(x.extra.vanta_export.has_audio,audio);
     assert.equal(calls.length,before);
     const r=await request('save',media);assert.equal(r.status,200);
@@ -297,15 +307,19 @@ try{
     assert.equal(calls.at(-1).prompt[1000].inputs.video,'motion.mp4');
     assert.equal(!!calls.at(-1).prompt[490].inputs.audio,audio);
     assert.deepEqual(x.links,calls.at(-1).editor.links);
-    assert.equal(calls.at(-1).editor.extra.vanta_export.torso_input,undefined);
-    process.env.VANTA_RH_E60_TORSO_TEST='1';
-    const blocked=await request('save',media);
-    assert.equal(blocked.status,422);
-    assert.match((await blocked.json()).error,/Salinan uji tubuh/);
-    assert.equal(calls.length,before+3,'no upload or save for an unverifiable trial');
-    delete process.env.VANTA_RH_E60_TORSO_TEST;
+    assert.equal(x.extra.vanta_export.torso_input.version,'visible-body.3');
+    assert.deepEqual(x.extra.vanta_export,calls.at(-1).editor.extra.vanta_export);
+    assert.deepEqual(calls.at(-1).prompt[1005].inputs['ref_images.ref_image_2'],['36',0]);
+    process.env.VANTA_FACE_PYTHON=path.join(dir,'unavailable');
+    for(const action of ['save','download']){
+      const blocked=await request(action,media);
+      assert.equal(blocked.status,422);
+      assert.match((await blocked.json()).error,/Acuan tubuh dari foto belum dapat diverifikasi/);
+      assert.equal(calls.length,before+3,'no upload or save on failed verification');
+    }
   }
-  if(prior!==undefined)process.env.VANTA_RH_E60_TORSO_TEST=prior;
+  fs.unlinkSync(detector);
+  if(prior!==undefined)process.env.VANTA_FACE_PYTHON=prior;else delete process.env.VANTA_FACE_PYTHON;
   await new Promise(resolve=>setTimeout(resolve,40));
   assert.deepEqual(fs.readdirSync(dir).sort(),['input.png','test.mp4']);
   assert.ok(!fs.existsSync(calls.at(-2).path));

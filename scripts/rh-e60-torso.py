@@ -1,4 +1,4 @@
-"""Prepare the RGB driver for an isolated RunningHub E60 Canvas trial.
+"""Prepare the RGB driver for RunningHub E60 generation and Canvas export.
 
 Estimate one small, bounded torso adjustment from the photo and the clip.
 Reduce cool dark markings on the visible waist of the driver, keeping
@@ -384,7 +384,10 @@ def align(frame, labels, points, tone, correction):
     yf, xf = np.indices((h, w), dtype=np.float32)
     dx = cv.resize(dx, (w, h)) * w / labels.shape[1]
     dy = cv.resize(dy, (w, h)) * h / labels.shape[0]
-    result = cv.remap(source, xf + dx, yf + dy, cv.INTER_LINEAR, borderMode=cv.BORDER_REPLICATE)
+    # OpenCV needs float32 maps, including on older NumPy builds.
+    result = cv.remap(source, (xf + dx).astype(np.float32, copy=False),
+                      (yf + dy).astype(np.float32, copy=False), cv.INTER_LINEAR,
+                      borderMode=cv.BORDER_REPLICATE)
     keep = cv.resize(keep.astype(np.uint8), (w, h), interpolation=cv.INTER_NEAREST) > 0
     result[keep] = frame[keep]
     return result, alpha, seen

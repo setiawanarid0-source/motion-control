@@ -3165,6 +3165,79 @@
       "controls": {},
       "objectWidgets": false
     },
+    "WidgetToString": {
+      "inputs": [
+        {
+          "name": "id",
+          "type": "INT",
+          "widget": {
+            "name": "id"
+          },
+          "link": null
+        },
+        {
+          "name": "widget_name",
+          "type": "STRING",
+          "widget": {
+            "name": "widget_name"
+          },
+          "link": null
+        },
+        {
+          "name": "return_all",
+          "type": "BOOLEAN",
+          "widget": {
+            "name": "return_all"
+          },
+          "link": null
+        },
+        {
+          "name": "any_input",
+          "type": "*",
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "node_title",
+          "type": "STRING",
+          "widget": {
+            "name": "node_title"
+          },
+          "shape": 7,
+          "link": null
+        },
+        {
+          "name": "allowed_float_decimals",
+          "type": "INT",
+          "widget": {
+            "name": "allowed_float_decimals"
+          },
+          "shape": 7,
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "STRING",
+          "type": "STRING",
+          "links": []
+        }
+      ],
+      "defaults": {
+        "id": 1000,
+        "widget_name": "video",
+        "return_all": false,
+        "node_title": "",
+        "allowed_float_decimals": 2
+      },
+      "widgetOrder": [
+        "id",
+        "widget_name",
+        "return_all",
+        "node_title",
+        "allowed_float_decimals"
+      ]
+    },
     "VRAM_Debug": {
       "inputs": [
         {"name": "empty_cache", "type": "BOOLEAN", "widget": {"name": "empty_cache"}},

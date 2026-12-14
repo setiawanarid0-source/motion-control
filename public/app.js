@@ -324,7 +324,7 @@ function readAkatzRecipe(){
   return $('#akatzRecipeSelect')?.value||'turbo8-calibrated';
 }
 function workflowName(){
-  if(state.workflow==='runninghubE60')return 'MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
+  if(state.workflow==='runninghubE60')return 'MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS · Acuan Foto';
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
   if(state.workflow==='minimaxH3AkatzV3')return 'MiniMax H3 · Akatz v3 · 1080p';
   if(state.workflow==='minimaxH3Akatz'){
@@ -1329,9 +1329,9 @@ $$('.workflow-card').forEach(b=>b.onclick=()=>{
 function updateDirectE(){
   const both=!!(state.image&&state.video),partial=!!(state.image||state.video)&&!both;
   $('#directESave').textContent=both?'Simpan ke RunningHub dengan referensi':'Simpan template ke RunningHub';
-  $('#directEDetail').textContent=partial?'Lengkapi foto dan video untuk menyesuaikan Canvas.':
-    both?'Vanta memakai foto utuh dan menambahkan acuan tubuh jika satu wajah terdeteksi dengan cukup ruang di bawahnya. Simpan mengirim kedua file ke RunningHub. Unduh JSON untuk memeriksa susunan tanpa render.':
-    'Template 15 detik berukuran 1080 × 1920 dengan audio. Pilih foto dan video di Vanta agar acuan tubuh dan durasi bisa disesuaikan.';
+  $('#directEDetail').textContent=partial?'Lengkapi foto dan video. Pilih satu orang dengan bahu dan tubuh terlihat jelas.':
+    both?'Tekan Generate untuk memproses kedua referensi dan merender. Jika tubuh sulit terbaca, Vanta berhenti sebelum mengirim tugas. Untuk memeriksa Canvas tanpa render, pilih Simpan atau Unduh JSON.':
+    'Pilih foto dan video satu orang dengan bahu dan tubuh terlihat jelas. Durasi mengikuti video. Tanpa referensi, tombol di bawah hanya menyiapkan template 15 detik.';
   $('#directESave').disabled=partial||state.savingCanvas||!!state.submission;
   $('#directEDownload').disabled=partial||state.savingCanvas;
   $('#directEResumePanel').hidden=both||partial;
@@ -1361,7 +1361,7 @@ async function exportDirectE(action){
       const file=await response.blob(),url=URL.createObjectURL(file),link=document.createElement('a');
       link.href=url;link.download=response.headers.get('Content-Disposition')?.match(/filename="([\w.-]+)"/)?.[1]||'VANTA-Akatz-E60-RunningHub.json';
       link.click();setTimeout(()=>URL.revokeObjectURL(url),30000);
-      status.textContent='JSON siap diimpor. Pilih foto yang sama di node 30 dan video 24 FPS di node 1000 sesuai durasi template.';
+      status.textContent=image?'JSON berisi susunan node tanpa media. Pilih Simpan untuk membuka Canvas dengan kedua referensi yang sudah diproses.':'JSON siap diimpor. Pilih foto yang sama di node 30 dan video 24 FPS di node 1000 sesuai durasi template.';
     }
     if(bodyStatus==='active')status.textContent+=' Acuan tubuh dari foto aktif di semua segmen.';
     if(bodyStatus==='full-photo')status.textContent+=' Vanta memakai foto utuh saja karena area tubuh belum bisa dipastikan.';

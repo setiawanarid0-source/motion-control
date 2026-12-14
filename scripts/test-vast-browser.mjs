@@ -175,6 +175,25 @@ try{
   for(const key of ['referenceImage','videoReference','action','accountId'])assert.ok(imports[2].includes('name="'+key+'"'));
   assert.deepEqual(otherPosts,[]);assert.deepEqual(canvasErrors,[]);
   assert.ok(await canvas.locator('#directENotice').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  // Check the Generate form against a local interception only.
+  assert.match(await canvas.locator('[data-workflow="runninghubE60"]').textContent(),/Acuan Foto/);
+  const submissions=[];
+  await canvas.route('**/api/generate',route=>{
+    submissions.push(route.request().postDataBuffer().toString());
+    return route.fulfill({status:400,json:{error:'Local test stopped before upload'}});
+  });
+  for(const mode of ['standard','plus']){
+    await canvas.locator('[data-mode="'+mode+'"]').click();
+    const sent=canvas.waitForResponse(r=>new URL(r.url()).pathname==='/api/generate');
+    await canvas.locator('#generateBtn').click();
+    await sent;
+    const data=submissions.at(-1);
+    for(const [field,value] of Object.entries({mode,workflow:'minimaxH3Akatz',akatzRecipe:'turbo8-direct-e60'}))
+      assert.ok(data.includes('name="'+field+'"\r\n\r\n'+value+'\r\n'),field);
+    for(const field of ['referenceImage','videoReference'])assert.ok(data.includes('name="'+field+'"; filename='));
+  }
+  assert.equal(submissions.length,2);
+  assert.deepEqual(otherPosts,[]);assert.deepEqual(canvasErrors,[]);
   await canvas.locator('[data-workflow="minimaxH3Akatz"]').click();
   assert.ok(!await save.isVisible());
   await canvas.close();

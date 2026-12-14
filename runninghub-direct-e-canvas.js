@@ -1,46 +1,16 @@
-import {readFileSync} from 'node:fs';
 import {unlink} from 'node:fs/promises';
 import {texturePlan} from './vast/texture-e.js';
 import {directESource,directEGraphForInputs,DIRECT_REVISION,DIRECT_RELEASE_ID,prepareDirectEInput} from './h3-akatz-direct-e.js';
 import {turbo8TemporalPlan} from './h3-akatz-turbo8.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
-const template=JSON.parse(readFileSync(new URL('./workflows/h3-akatz-turbo8-template.json',import.meta.url)));
-const binding=template.nodes.find(n=>n.id===200&&n.type==='WidgetToString');
-const schema={WidgetToString:{inputs:binding.inputs,outputs:binding.outputs,defaults:binding.widgets_values_named,
-  widgetOrder:Object.keys(binding.widgets_values_named)}};
-
-// A manual import of a partial VHS widget object can shift the first
-// window's length into skip_first_frames. Supply the editor's native order
-// and preview fields. The live filename link still wins on later windows.
-function videoWidgets(node){
-  const w=node.widgets_values_named;
-  return {video:w.video??'None',force_rate:w.force_rate,force_size:w.force_size,
-    custom_width:w.custom_width,custom_height:w.custom_height,
-    frame_load_cap:w.frame_load_cap,skip_first_frames:w.skip_first_frames,
-    select_every_nth:w.select_every_nth,format:w.format,'choose video to upload':'image',
-    videopreview:{hidden:false,paused:false,params:{}}};
-}
-
 export function directEPreset({frames=360,width=1080,height=1920}={}){
   return directESource(texturePlan({frames:Number(frames),photoWidth:Number(width),photoHeight:Number(height),
     sourceWidth:Number(width),sourceHeight:Number(height),hasAudio:true}));
 }
 export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.png',videoName='UPLOAD_VIDEO_24FPS.mp4',...models}){
   const graph=directEGraphForInputs({source,imageName,videoName,...models});
-  // Single file picker in Canvas, including when the operator replaces a file.
-  // The Vanta submission uses the literal uploaded filename on every loader.
-  const canvas=structuredClone(graph),s=source.direct.spec,{segments}=turbo8TemporalPlan(source);
-  for(const [id,n] of Object.entries(canvas)){
-    const field=n.class_type==='VHS_LoadAudioUpload'?'audio':n.class_type==='VHS_LoadVideo'&&id!=='1000'?'video':null;
-    if(field){
-      canvas[200]??={class_type:'WidgetToString',inputs:{...binding.widgets_values_named,any_input:['1000',0]}};
-      n.inputs[field]=['200',0];
-    }
-  }
-  const editor=JSON.parse(runningHubWorkflowContent(canvas,schema));
-  for(const node of editor.nodes){
-    if(node.type==='VHS_LoadVideo')node.widgets_values=node.widgets_values_named=videoWidgets(node);
-  }
+  const canvas=graph,s=source.direct.spec,{segments}=turbo8TemporalPlan(source);
+  const editor=JSON.parse(runningHubWorkflowContent(graph));
   const names={30:'01 · Foto karakter',1000:'02 · Video gerak · 24 FPS',200:'Nama video untuk semua segmen',
     35:'Acuan tubuh dari foto',36:'Ukuran acuan tubuh',85:'Model deskripsi foto',86:'Baca foto karakter',87:'Deskripsi foto otomatis',490:'MP4 · 60 FPS',493:'MP4 asli untuk arsip',
     496:'Arsip MP4',5108:'Tiga frame PNG',[DIRECT_RELEASE_ID]:'Lepas model H3 · VRAM sebelum dan sesudah',760060:'RIFE · 24 → 60 FPS · skala 1'};
@@ -105,10 +75,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
       if(action!=='download'&&!account)return res.status(400).json({error:'Pilih satu akun RunningHub aktif untuk menyimpan Canvas.'});
       const models=getModels();
       if(!models.characterLoraFile||!models.turboLoraFile)return res.status(503).json({error:'Kedua LoRA RunningHub harus tersedia di Vanta sebelum ekspor.'});
-      // Only the isolated Canvas save can opt in. Downloads are templates,
-      // and the regular generation path never enables this trial.
-      const torsoTrial=action==='save'&&process.env.VANTA_RH_E60_TORSO_TEST==='1';
-      source=image?await prepareDirectEInput(video,'standard',image,{torsoTrial}):directESource();
+      source=image?await prepareDirectEInput(video,'standard',image):directESource();
       const {frames,outputFrames,hasAudio}=source.direct.spec;
       stage='graph';
       let built=directECanvas({source,...models});
@@ -126,7 +93,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
         const videoName=await runningHubWeb.upload(account.key,source.file);
         built=directECanvas({source,...models,imageName,videoName});
       }
-      const name='VANTA E60 · '+frames+'f'+(source.torsoInput?' · Uji tubuh':bodyActive?' · Acuan tubuh':image?'':' · Template');
+      const name='VANTA E60 · '+frames+'f'+(bodyActive?' · Acuan Foto':' · Template');
       stage='save';
       const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name,resumeId});
       res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name,bodyActive});
