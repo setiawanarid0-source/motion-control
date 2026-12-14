@@ -10,7 +10,7 @@ import {texturePlan} from '../vast/texture-e.js';
 import {directESource,directEPlan,DIRECT_RECIPE,DIRECT_REVISION} from '../h3-akatz-direct-e.js';
 import {directECanvas,installDirectECanvas} from '../runninghub-direct-e-canvas.js';
 import {parseAkatzOptions} from '../h3-akatz-options.js';
-import {bodyView,photoBodyReference} from '../h3-akatz-body-reference.js';
+import {bodyView,photoBodyReference,visibleBodyView} from '../h3-akatz-body-reference.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
 execFileSync('python3',['scripts/test-rh-e60-torso.py'],{stdio:'inherit'});
 const models={characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
@@ -191,6 +191,43 @@ for(const face of [null,detected(800,1200,[320,790,180,270]),detected(1200,800,[
   assert.equal(s.bodyReference.active,false);verify(s);
 }
 const invalid=compiled(360,true,768,1366);
+for(const bounds of [undefined,[],[0,0,1,NaN],[0,.4,1,.2],[.3,.2,1.01,1],[-.01,0,1,1]]){
+  assert.equal(visibleBodyView(bounds,768,1366).active,false);
+}
+for(const [w,h,box] of [[768,1366,[.054,.426,1,1]],[1024,1024,[.10,.20,.90,.98]],
+    [1080,1920,[0,.34,1,1]],[1440,2560,[.24,.22,.71,.89]],[1920,1080,[.08,.22,.75,.97]]]){
+  const view=visibleBodyView(box,w,h),c=view.crop;
+  assert.ok(view.active&&view.scope==='visible_body');
+  assert.ok(c.x<=box[0]*w&&c.y<=box[1]*h&&c.x+c.width>=box[2]*w&&c.y+c.height>=box[3]*h);
+  assert.ok(c.width*view.height===c.height*view.width&&view.width*view.height<=512**2);
+  for(const frames of [6,124,125,360,504,3592])for(const audio of [true,false]){
+    const s=compiled(frames,audio,w,h);
+    s.bodyReference=view;
+    s.torsoInput={version:'visible-body.3',frames};
+    verify(s);
+    const {graph,editor}=directECanvas({...models,source:s});
+    assert.equal(editor.extra.vanta_export.torso_input.version,'visible-body.3');
+    assert.match(graph[87].inputs.string_a,/whole person/);
+    for(const {base} of directEPlan(s).segments){
+      const n=graph[base+5].inputs;
+      const pad=graph[n['ref_images.ref_image_1'][0]];
+      assert.equal(pad.class_type,'ImagePadForOutpaint');
+      const full=graph[pad.inputs.image[0]];
+      assert.equal(full.class_type,'ImageScale');
+      assert.equal(full.inputs.crop,'disabled');
+      assert.deepEqual(full.inputs.image,['30',0]);
+      assert.equal(n['ref_images.ref_image_2'][0],c.width>view.width?'36':'35');
+    }
+  }
+}
+{
+  const s=compiled(360,true,768,1366);
+  s.torsoInput={version:'visible-body.3',frames:360};
+  assert.throws(()=>directEPlan(s),/Pemetaan/);
+  s.bodyReference=visibleBodyView([.054,.426,1,1],768,1366);
+  delete s.torsoInput;
+  assert.throws(()=>directEPlan(s),/Pemetaan/);
+}
 {
   const s=compiled(360,true,768,1366);
   s.bodyReference=getView(768,1366);

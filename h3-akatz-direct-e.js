@@ -11,7 +11,7 @@ import {turbo8GraphForInputs,turbo8TemporalPlan,turbo8ExecutionPlan} from './h3-
 import {withIntegratedRife60,integratedRifePlan,INTEGRATED_RIFE_ID} from './integrated-rife.js';
 import {withOriginalVideoArchive} from './runninghub-output.js';
 import {runningHubWorkflowContent} from './runninghub-workflow-content.js';
-import {photoBodyReference,bindPhotoBodyReference} from './h3-akatz-body-reference.js';
+import {photoBodyReference,bindPhotoBodyReference,visibleBodyView} from './h3-akatz-body-reference.js';
 
 export const DIRECT_RECIPE='turbo8-direct-e60';
 export const DIRECT_NAME='MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS';
@@ -30,20 +30,34 @@ export function directESource(direct=texturePlan({frames:360,photoWidth:1080,pho
     totalFrames:s.frames,fps:24,hasAudio:s.hasAudio,duration:s.duration,driverCanvas:[s.driverWidth,s.driverHeight]};
 }
 const run=promisify(execFile);
-async function trialDriver(photo,input,output,frames,view){
+async function trialDriver(photo,input,output,{frames,photoWidth,photoHeight}){
   try{
-    if(!view?.active)throw Error('photo');
     const script=fileURLToPath(new URL('./scripts/rh-e60-torso.py',import.meta.url));
     const {stdout}=await run(process.env.VANTA_FACE_PYTHON||'/opt/vanta-face/bin/python',
       [script,photo,input,output,String(frames),process.env.VANTA_E60_MODELS||'/opt/vanta-face'],
       {timeout:90000+frames*1000,maxBuffer:65536,env:{...process.env,OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
-    const {frames:count,tracked,active,interpolated_landmarks:filled,correction}=JSON.parse(stdout);
+    const {frames:count,tracked,active,interpolated_landmarks:filled,correction,
+      photo_bounds:bounds,skin_reference:skin,verified_pairs:paired}=JSON.parse(stdout);
+    const view=visibleBodyView(bounds,photoWidth,photoHeight);
+    if(!view.active)throw Error('invalid_body_view');
     if(count!==frames||![tracked,active,filled].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=frames)||
-      tracked<frames*.85||active>tracked||filled>frames*.04||!Array.isArray(correction)||
+      typeof skin!=='boolean'||(!skin&&active!==0)||active>tracked||filled>frames*.04||
+      !Number.isSafeInteger(paired)||paired<Math.min(6,frames)||paired>frames||!Array.isArray(correction)||
       correction.length!==3||!correction.every(v=>Number.isFinite(v)&&Math.abs(v)<=.09))throw Error('report');
-    return {version:'waist-rgb.2',frames,tracked,active,filled,correction};
-  }catch{
-    const message='Salinan uji tubuh belum dapat diverifikasi. Referensi belum dikirim ke RunningHub.';
+    return {view,report:{version:'visible-body.3',frames,tracked,active,filled,correction,skin,paired}};
+  }catch(error){
+    const code=error.stderr?.trim().match(/ValueError: ([a-z_]+)$/)?.[1]??error.message;
+    const detail={
+      shoulders_not_improved:'Ukuran bahu pada salinan gerak belum mendekati foto.',
+      insufficient_verification:'Terlalu sedikit frame yang bisa dibandingkan.',
+      insufficient_visible_body:'Bagian tubuh di foto kurang terlihat.',
+      invalid_body_view:'Bagian tubuh tidak muat dalam acuan kedua.',
+      ambiguous_subject:'Terdeteksi lebih dari satu orang.',
+      uncertain_track:'Posisi tubuh tidak terbaca secara berkelanjutan.',
+      motion_cut:'Terdeteksi perpindahan subjek atau potongan mendadak.',
+    };
+    const why=Object.hasOwn(detail,code)?' '+detail[code]:'';
+    const message='Salinan uji tubuh belum dapat diverifikasi.'+why+' Referensi belum dikirim ke RunningHub.';
     throw Object.assign(Error(message),{canvasMessage:message});
   }
 }
@@ -60,14 +74,16 @@ export async function prepareDirectEInput(video,mode,image,{torsoTrial=false}={}
       "scale=w='max(1,round(min("+w+","+h+"*dar)))':h='max(1,round(min("+h+","+w+"/dar)))':flags=bicubic,"+
       'format=rgb24,setsar=1,pad='+w+':'+h+':(ow-iw)/2:(oh-ih)/2:black';
     const common=['-v','error','-protocol_whitelist','file'];
-    const [bodyReference]=await Promise.all([photoBodyReference(photo,spec),
+    const [legacyView]=await Promise.all([torsoTrial?null:photoBodyReference(photo,spec),
       run('ffmpeg',[...common,'-nostdin','-threads','2','-filter_threads','2','-i',video.path,
       '-map','0:v:0','-vf',filter,...(spec.hasAudio?['-map','0:a:0','-af',
         'asetpts=PTS-STARTPTS,aresample=48000,apad=whole_len='+samples+',atrim=end_sample='+samples,
         '-ac','2','-c:a','aac','-b:a','192k']:['-an']),'-c:v','libx264','-threads','2','-preset','fast','-crf','12',
       '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',driver],{timeout:240000})]);
     const target=torsoTrial?join(dir,'motion-trial.mp4'):driver;
-    if(torsoTrial)source.torsoInput=await trialDriver(photo,driver,target,spec.frames,bodyReference);
+    const trial=torsoTrial?await trialDriver(photo,driver,target,spec):null;
+    const bodyReference=trial?.view??legacyView;
+    if(trial)source.torsoInput=trial.report;
     const {stdout}=await run('ffprobe',[...common,'-show_streams','-of','json',target],{timeout:30000});
     const {streams}=JSON.parse(stdout),v=streams.find(x=>x.codec_type==='video'),a=streams.find(x=>x.codec_type==='audio');
     if(v?.width!==w||v.height!==h||Number(v.nb_frames)!==spec.frames||v.avg_frame_rate!=='24/1'||
@@ -129,6 +145,9 @@ export function directEGraphForInputs(options){
       cfg.positive=[slot,0];cfg.negative=[slot,0];
     }
   }
+  const visible=source.bodyReference?.scope==='visible_body';
+  if(visible!==(source.torsoInput?.version==='visible-body.3')||
+      (visible&&!source.bodyReference.active))throw incompatible();
   bindPhotoBodyReference(out,segments,spec,source.bodyReference);
   for(const id of [490,493,496])out[id].inputs.filename_prefix='VANTA_E60_'+id;
   // Keep the PNG prefix so RH replies without a node ID still classify correctly.

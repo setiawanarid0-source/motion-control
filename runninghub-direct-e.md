@@ -74,3 +74,15 @@ Uji terpisah `waist-rgb.1` memproses salinan RGB sesudah konversi ke 24 FPS. Ked
 ### Uji lanjutan lokal
 
 Uji Standard versi `waist-rgb.1` selesai dalam 24 menit. Tanda besar berkurang tetapi ada tanda kecil di awal dan proporsi belum stabil. Tetap gunakan commit 7597469 untuk mereproduksi versi yang diuji di Canvas. Salinan `waist-rgb.2` dalam cabang ini memperhalus batas gelap dan menambah penyesuaian horizontal di garis bahu. Belum ada render H3 untuk salinan lanjutan ini. Jangan promosikan tanpa pemeriksaan hasil.
+
+## E60-TUBUH-FOTO-20261214 · Tubuh pada foto di setiap segmen
+
+Status **uji Canvas**. Dua render Standard sebelumnya menggunakan acuan foto utuh dan bidang kedua hasil perkiraan dari kotak wajah. Pada uji kedua masih ada bekas di awal video. Garis tengah bahu dilindungi dari perubahan dan koreksi di bagian dalam tubuh melemah di garis luar. Menghitung besarnya koreksi belum membuktikan ukurannya berubah.
+
+Pada penyimpanan Canvas uji dengan kedua media, `visible-body.3` memakai batas yang terbaca dari foto setelah orientasi diperbaiki. Ikuti cara aktivasi uji terpisah di atas. Jangan gunakan salinan dari percobaan sebelumnya. Simpan ulang kedua media jika fotonya berubah.
+
+- Foto utuh dari 30 tetap masuk ke jalur E utama. Bidang kedua memakai 35 dan, bila perlu, 36. Cakup bahu, lengan, pakaian sampai bagian tubuh terakhir yang tampak. Ukur batas ini dari foto saja. Pilih kisi kelipatan 32 tanpa memotong batas tersebut, mengubah rasio atau memperbesar bidang kedua. Pertahankan batas luas 512 × 512 untuk acuan tambahan. Hentikan penyimpanan jika tidak ada bidang yang muat.
+- Pada setiap segmen, H3 menerima dua tampilan orang yang sama dan urutan video RGB langsung. Perintah di 87 menegaskan peran acuan. Kamera, gerak, ekspresi dan audio tetap dari sumber video. Titik bantu lokal tidak masuk ke H3. Jangan mengganti gerak dengan peta pose.
+- Ukuran bahu dan panggul dibandingkan terhadap jarak antartelinga dalam proyeksi gambar. Abaikan ukuran panggul jika tidak cukup terlihat. Koreksi relatif dibatasi 9% per arah untuk seluruh klip. Batas luar tubuh boleh bergerak, termasuk rambut terurai di bahu. Wajah dan tangan yang terdeteksi melintas dilindungi. Jika baju menutup pinggang di foto, koreksi bentuk tetap dapat bekerja tanpa mengarang warna kulit.
+- Periksa ulang pasangan frame di waktu yang sama sesudah pengodean panduan. Untuk perbedaan lebar bahu yang cukup besar, hentikan proses sebelum unggah bila median tidak bergerak cukup ke arah foto atau galat median tidak berkurang. Perbandingan ini peka terhadap sudut kepala, posisi tangan dan gerak. Tidak membuktikan hasil H3, ketepatan anatomi atau hilangnya tato.
+- Menonaktifkan `VANTA_RH_E60_TORSO_TEST` mengembalikan jalur sebelumnya. Tidak ada perubahan pada Generate reguler, Vast, sampler, pelepasan model, RIFE, audio atau keluaran. Uji berbayar tambahan belum diotorisasi. Pertahankan hasil uji sebelumnya untuk perbandingan.
