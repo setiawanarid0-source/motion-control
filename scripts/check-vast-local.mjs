@@ -50,9 +50,21 @@ try{
   const start=performance.now();
   const src=await (await call('/o/sources',{method:'POST',headers,body})).json();
   const preparedMs=Math.round(performance.now()-start);
-  const getQuote=maxMinutes=>post('quotes',{maxMinutes,maxBudget:2,maxHour:null,sourceId:src.id});
-  assert.equal((await getQuote(90)).maxMinutes,90);
-  const quote=await getQuote(60), job='jobs/'+quote.id;
+  // The offline machine can take longer than an hour for a 60 s clip.
+  // Verify rejection first. Independently exercise receipt of a full-length
+  // synthetic file with an in-memory provider and simulated clock limits.
+  const getQuote=maxMinutes=>post('quotes',{maxMinutes,maxBudget:2,maxHour:null,sourceId:src.id,includeAlternatives:true});
+  const standard=await getQuote(60);
+  assert.equal(standard.maxMinutes,60);
+  assert.equal(leases,0);
+  const limited=standard.state==='no_match';
+  if(limited){
+    assert.equal(standard.availability.counts.time,1);
+    assert.equal(standard.offer,undefined);
+  }
+  const quote=limited?await getQuote(Math.ceil(src.duration*2)+60):standard;
+  assert.equal(quote.state,'quoted');
+  const job='jobs/'+quote.id;
   assert.equal(blobs.size,2);assert.equal(leases,0);
   await Promise.all([1,2].map(()=>post(job+'/generate',{offerId:quote.offer.id})));
   assert.equal(leases,1);
@@ -94,7 +106,7 @@ try{
   assert.equal(timeline.filter(v=>v==='released').length,1);
   const state=(await (await call('/o/jobs')).json()).jobs.find(j=>j.id===quote.id);
   assert.equal(state.state,'done');assert.equal(state.output.frames,outputFrames);
-  console.log(JSON.stringify({mode:'LOCAL_COLOR_BARS',preparedMs,deliveryMs:Math.round(performance.now()-t),
+  console.log(JSON.stringify({mode:'LOCAL_COLOR_BARS',limited,preparedMs,deliveryMs:Math.round(performance.now()-t),
     width,height,duration,outputFrames,hasAudio,samplers,leases,releases,timeline,sameHash:true}));
 }finally{
   server.close();fs.rmSync(dir,{recursive:true,force:true});
