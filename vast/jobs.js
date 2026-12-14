@@ -3,7 +3,7 @@ import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
 import { createPerformanceHistory, deliveryElapsed } from './performance.js';
 import { liveForecast } from './estimate.js';
-import { estimateOffer, findGpuOptions, fitsLimits, fitsBudget, hourlyLimit, rentalWindowMs, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
+import { estimateOffer, findGpuOptions, fitsLimits, fitsBudget, hourlyLimit, rentalWindowMs, limitedMargin, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 
@@ -164,7 +164,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     const {offer,choices,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId,[],checkedRows,j.maxBudget);
     source(j.id);
     if (!offer) return save(j,{alternatives,availability,notice:reason+' Belum ada GPU pengganti dalam batas yang dipilih.'});
-    return save(j,{state:'quoted',offer,choices,expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
+    return save(j,{state:'quoted',offer,choices,quotedAt:clock(),expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
       notice:reason+' Tinjau penawaran baru sebelum menekan Generate.'});
   }
   async function generate(j, version=1, refreshOnly=false, offerId) {
@@ -202,7 +202,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(!selected)throw bad('Pilih GPU dari penawaran terbaru.',409);
     const cap=hourlyLimit(j.maxHour,j.maxBudget);
     if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,cap) || !fitsPhotoHardware(selected,j.spec) ||
-        !fitsBudget(selected,j.maxMinutes,j.maxBudget))
+        !fitsBudget(selected,j.maxMinutes,j.maxBudget,clock()))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const existing=activeRental(j);
@@ -231,11 +231,14 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(!fitsPhotoHardware(current,j.spec))
       return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
     const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
-    if(!fitsBudget(offer,j.maxMinutes,j.maxBudget))
-      return await replaceOffer(j,'Estimasi terbaru beserta cadangan melebihi anggaran atau batas waktu sewa.');
+    if(!fitsBudget(offer,j.maxMinutes,j.maxBudget,clock()))
+      return await replaceOffer(j,'Estimasi terbaru melebihi anggaran atau waktu yang tersedia.');
     const guard=j.maxBudget!=null?offer.estimate?.safety:null;
-    if(Number.isFinite(credit) && credit<(guard?.guardedCost??offer.estimatedCost))
+    if(Number.isFinite(credit) && credit<(guard?Math.min(j.maxBudget,guard.guardedCost):offer.estimatedCost))
       throw bad('GPU belum disewa. Saldo Vast.ai kurang dari perkiraan biaya penyelesaian video ini.',409);
+    if(guard && limitedMargin(offer,j.maxMinutes,j.maxBudget,clock()) &&
+        !limitedMargin(selected,j.maxMinutes,j.maxBudget,j.quotedAt??j.created))
+      return await replaceOffer(j,'Waktu cadangan berkurang saat GPU diperiksa ulang.');
     if(guard && (offer.estimatedCost>selected.estimate.safety.guardedCost ||
         offer.estimatedSeconds>selected.estimate.safety.guardedSeconds))
       return await replaceOffer(j,'Waktu atau biaya penyelesaian naik saat GPU diperiksa ulang.');
@@ -245,7 +248,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     const concurrent=activeRental(j);
     if(concurrent)return concurrent;
     const token=randomBytes(32).toString('base64url');
-    const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes,j.maxBudget);
+    const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes,j.maxBudget,started);
+    if(guard && deadline-started<offer.estimatedSeconds*1000)
+      return await replaceOffer(j,'Waktu mesin tidak cukup untuk menyelesaikan MP4.',offer.id);
     if(j.spec.motionBytes && j.mediaExpires!=null && j.mediaExpires<=started+(guard?.guardedSeconds??offer.estimatedSeconds)*1000)
       throw bad('GPU belum disewa. Referensi akan kedaluwarsa terlalu cepat. Unggah ulang foto dan video.',410);
     if(offer.availableUntil!=null && offer.availableUntil<deadline)
@@ -257,8 +262,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(selected.estimatedSeconds<=j.maxMinutes*60 && offer.estimatedSeconds>j.maxMinutes*60)
       return await replaceOffer(j,'Estimasi terbaru melewati batas sewa awal.');
     // A lost response must reconcile this intent. It must never start a second lease.
+    const hostDeadline=!!guard && deadline-started<j.maxMinutes*60000 && deadline===offer.availableUntil-guard.releaseSeconds*1000;
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
-      budgetDeadline:deadline-started<j.maxMinutes*60000,monitorWorker:true,pendingFirstStart:true});
+      hostDeadline,budgetDeadline:!hostDeadline && deadline-started<j.maxMinutes*60000,monitorWorker:true,pendingFirstStart:true});
     try {
       const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token);
       save(j,{instance,...(j.state==='renting'?{state:'boot',startup:j.startup || 'checking'}:{})});
@@ -479,8 +485,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
       resources:j.resources,forecast:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.maxBudget==null?DEFAULT_MAX_HOUR:null),availability:j.availability,
-      maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,
-      rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
+      maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
+      rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,deliveredMs:deliveryElapsed(j),
@@ -495,7 +501,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       if (!j.upload && j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
       if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
-        const limit=j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
+        const limit=j.hostDeadline?'Batas ketersediaan mesin':j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
         const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
         save(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')});
       }

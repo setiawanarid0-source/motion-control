@@ -16,12 +16,13 @@ export const PRICING_POLICY = 'hourly-free-transfer';
 export function hourlyLimit(maxHour,maxBudget) {
   return maxHour ?? (maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
 }
-export function rentalWindowMs(offer,maxMinutes,maxBudget) {
+export function rentalWindowMs(offer,maxMinutes,maxBudget,now=Date.now()) {
   const requested=maxMinutes*60000;
   if(maxBudget==null)return requested;
   // Request release early enough for the provider to close the lease.
   const closeMs=(offer.estimate?.safety?.releaseSeconds??0)*1000;
-  return Math.max(0,Math.min(requested,Math.floor(maxBudget*3600000/offer.hour)-closeMs));
+  const hostMs=offer.estimate?.safety && offer.availableUntil!=null?offer.availableUntil-now-closeMs:Infinity;
+  return Math.max(0,Math.min(requested,Math.floor(maxBudget*3600000/offer.hour)-closeMs,hostMs));
 }
 // For a total budget, delivery must precede the cutoff. Preserve the
 // inclusive time comparison on older hourly-only photo quotes.
@@ -29,13 +30,19 @@ function beforeCutoff(offer,maxMinutes,maxBudget) {
   const seconds=offer.estimatedSeconds;
   return maxBudget==null?seconds<=maxMinutes*60:seconds>0 && seconds<maxMinutes*60;
 }
-export function fitsBudget(offer,maxMinutes,maxBudget) {
+export function fitsBudget(offer,maxMinutes,maxBudget,now=Date.now()) {
   if(maxBudget==null)return !offer.estimate?.photoGrid || beforeCutoff(offer,maxMinutes,maxBudget);
-  const guard=offer.estimate?.safety;
-  const seconds=guard?.guardedSeconds??offer.estimatedSeconds;
+  // Reserve the time needed to close the instance. The uncertainty in the
+  // render forecast is shown separately and never changes the deadline.
   return maxBudget>0 && Number.isFinite(maxBudget) && offer.estimatedCost<=maxBudget &&
-    beforeCutoff(offer,maxMinutes,maxBudget) && (!guard || guard.guardedCost<=maxBudget) &&
-    seconds<maxMinutes*60 && seconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget);
+    beforeCutoff(offer,maxMinutes,maxBudget) && completionCost(offer)<=maxBudget &&
+    offer.estimatedSeconds*1000<=rentalWindowMs(offer,maxMinutes,maxBudget,now);
+}
+const completionCost=o=>o.estimate?.safety?.totalCost??o.estimatedCost;
+export function limitedMargin(o,minutes,budget,now=Date.now()){
+  const s=o.estimate?.safety;
+  return !!s && budget!=null && (s.guardedCost>budget || s.guardedSeconds>=minutes*60 ||
+    s.guardedSeconds*1000>rentalWindowMs(o,minutes,budget,now));
 }
 const nominal16 = 15800, nominal24 = 23500; // Listings report usable MiB, e.g. a 4090 often reports 24564.
 
@@ -98,18 +105,31 @@ function recommend(pool,maxMinutes) {
   return choice;
 }
 
-// Compare only admissible offers. Minimize the larger relative penalty vs
-// the lowest cost and shortest ETA. Break ties by total cost then speed.
-function balancedOffer(pool){
-  const healthy=pool.filter(o=>!o.estimate.hostFailures);
-  const candidates=healthy.length?healthy:pool;
-  const cost=Math.min(...candidates.map(o=>o.estimate.safety.guardedCost));
-  const time=Math.min(...candidates.map(o=>o.estimate.safety.guardedSeconds));
-  const penalty=({estimate:{safety:s}})=>Math.max(s.guardedCost/cost,s.guardedSeconds/time);
-  const choice=candidates.reduce((a,b)=>penalty(b)<penalty(a)?b:a);
-  choice.recommendation=choice===pool[0]?'cost':pool[0].estimate.hostFailures?'risk':'balanced';
-  choice.fitsLease=true;
-  return choice;
+// A previously seen offer is still eligible. Keep both ends of the
+// time/cost frontier even if the five cheapest offers are all slow.
+const byDelivery=(a,b)=>a.estimatedSeconds-b.estimatedSeconds || completionCost(a)-completionCost(b) ||
+  a.estimate.hostFailures-b.estimate.hostFailures || a.estimate.safety.guardedSeconds-b.estimate.safety.guardedSeconds ||
+  (b.availableUntil??Infinity)-(a.availableUntil??Infinity) ||
+  byCompletionCost(a,b);
+function motionChoices(pool,seen,checked){
+  const fastest=pool[0];
+  const cheapest=pool.reduce((a,b)=>completionCost(b)<completionCost(a)?b:a);
+  const picks=new Set([fastest,cheapest]);
+  let best=completionCost(fastest);
+  for(const o of pool){
+    if(picks.size>=5)break;
+    if(completionCost(o)<best){picks.add(o);best=completionCost(o);}
+  }
+  // Retain backups on different machines if there are few trade-offs.
+  for(const o of pool){
+    if(picks.size>=5)break;
+    picks.add(o);
+  }
+  fastest.recommendation=fastest===cheapest?'cost':'speed';
+  fastest.fitsLease=true;
+  fastest.comparison={checked,eligible:pool.length};
+  const choices=[...picks].sort(byDelivery);
+  return {offer:fastest,choices,repeated:choices.every(o=>seen.has(o.machineId+':'+(o.gpuCount??1)))};
 }
 
 // Compare successive free searches without exposing host identifiers or
@@ -121,19 +141,19 @@ function marketSnapshot(rows) {
     speeds:digest(rows.map(o=>[host(o),o.memoryBandwidth,o.down,o.up,o.diskBW].join(':')))};
 }
 function compareOutsideLimits(priced){
-  const fastest=priced.reduce((a,b)=>b.estimatedSeconds<a.estimatedSeconds?b:a);
-  const balanced=balancedOffer(priced);
-  return [...new Set([priced[0],balanced,fastest])].map(o=>({
-    labels:[o===priced[0]?'Paling hemat':'',o===balanced?'Seimbang':'',o===fastest?'Tercepat':''].filter(Boolean),
-    name:o.name,gpuCount:o.gpuCount,seconds:o.estimatedSeconds,total:o.estimatedCost
+  const fastest=priced.slice().sort(byDelivery)[0];
+  return [...new Set([fastest,priced[0]])].map(o=>({
+    labels:[o===priced[0]?'Paling hemat':'',o===fastest?'Tercepat':''].filter(Boolean),
+    name:o.name,gpuCount:o.gpuCount,seconds:o.estimatedSeconds,total:completionCost(o)
   }));
 }
 
 // Keep each host / card-count combination once, even if Vast changes its listing ID.
 function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   const keys=new Set(), seen=new Set(recent);
-  const priced=rows.map(o=>estimateOffer(o,spec,history)).sort(byCompletionCost);
-  const unique=priced.filter(o=>{
+  const priced=rows.map(o=>estimateOffer(o,spec,history)).sort((a,b)=>completionCost(a)-completionCost(b) || byCompletionCost(a,b));
+  const motion=spec.motionBytes && maxBudget!=null;
+  const unique=(motion?priced.slice().sort(byDelivery):priced).filter(o=>{
     if(!fitsBudget(o,maxMinutes,maxBudget))return false;
     const key=o.machineId+':'+(o.gpuCount ?? 1);
     if(keys.has(key))return false;
@@ -146,17 +166,19 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
     if(close){
       const g=close.estimate.safety;
       return {alternatives:[],availability:{checked:priced.length,comparisons,near:{total:close.estimatedCost,
-        seconds:close.estimatedSeconds,guardedSeconds:g.guardedSeconds,guardedCost:g.guardedCost}}};
+        seconds:close.estimatedSeconds,releaseSeconds:g.releaseSeconds,totalCost:g.totalCost,
+        guardedSeconds:g.guardedSeconds,guardedCost:g.guardedCost}}};
     }
     const timely=priced.find(o=>beforeCutoff(o,maxMinutes,maxBudget));
-    const fastest=priced.filter(o=>maxBudget==null||o.estimatedCost<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
+    const fastest=priced.filter(o=>maxBudget==null||completionCost(o)<=maxBudget).sort((a,b)=>a.estimatedSeconds-b.estimatedSeconds)[0];
     // If even the least expensive completion exceeds both limits, report
     // one concrete pair of estimates. Never raise the limits or rent it.
     const example=spec.photoGrid && priced.length && !timely && !fastest
-      ? {total:priced[0].estimatedCost,seconds:priced[0].estimatedSeconds}:null;
-    return {alternatives:[],availability:{checked:priced.length,comparisons,...(example?{example}:{}),lowestTotal:timely?.estimatedCost,
-      lowestSeconds:timely?.estimatedSeconds,shortestSeconds:fastest?.estimatedSeconds,shortestTotal:fastest?.estimatedCost}};
+      ? {total:completionCost(priced[0]),seconds:priced[0].estimatedSeconds}:null;
+    return {alternatives:[],availability:{checked:priced.length,comparisons,...(example?{example}:{}),lowestTotal:timely && completionCost(timely),
+      lowestSeconds:timely?.estimatedSeconds,shortestSeconds:fastest?.estimatedSeconds,shortestTotal:fastest && completionCost(fastest)}};
   }
+  if(motion)return motionChoices(unique,seen,priced.length);
   const fresh=unique.filter(o=>!seen.has(o.machineId+':'+(o.gpuCount ?? 1)));
   const pool=fresh.length?fresh:unique;
   // Reserve space for a useful comparison even if the fastest option or
@@ -167,7 +189,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
   // Surface the cheapest way to finish in the initial lease, without
   // rejecting a longer ETA or changing the user's chosen duration.
   const withinLease=pool.find(o=>o.estimatedSeconds<=maxMinutes*60);
-  const recommended=spec.motionBytes && maxBudget!=null?balancedOffer(pool):recommend(pool,maxMinutes);
+  const recommended=recommend(pool,maxMinutes);
   const picks=new Set([recommended,pool[0],fastest,lowestRate]);
   if(withinLease)picks.add(withinLease);
   if(other && picks.size<5)picks.add(other);
@@ -341,10 +363,10 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     // Network-heavy cold starts can favor hosts absent from the price and compute pages.
     if(!target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
-    // At higher rates the budget can shorten the effective lease. Look for
-    // those listings too, requiring explicit proof of remaining availability.
-    const shorter=spec.motionBytes && maxBudget>0 && maxHour*minutes/60>maxBudget;
-    if(shorter && (!target || target.hour*minutes/60>maxBudget)){
+    // Look beyond the price and DLPerf pages for high-throughput machines.
+    if(spec.motionBytes && maxBudget>0){
+      if(!target)queries.push({...body,order:[['gpu_mem_bw','desc'],['inet_down','desc'],['disk_bw','desc']]});
+      // A fast host can finish before the requested maximum, even at a low hourly rate.
       queries.push({...body,duration:{gte:1,lt:minutes*60},order:[['gpu_mem_bw','desc'],['inet_down','desc']]});
     }
     const batches = await Promise.allSettled(queries.map(listings));
@@ -355,7 +377,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       for (const row of batch.value) {
         const short=queries[index].duration.lt!=null;
         const offer = offerInfo(row,spec,short?0:minutes,now);
-        if(short && (!offer?.availableUntil || offer.availableUntil<now+rentalWindowMs(offer,minutes,maxBudget)))continue;
+        if(short && (!offer?.availableUntil || offer.availableUntil<=now))continue;
         if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
       }

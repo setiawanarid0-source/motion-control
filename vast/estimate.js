@@ -189,8 +189,9 @@ export function estimateOffer(offer, spec, history=[]) {
     const reserveSeconds=Math.max(lead,Math.ceil(p90(exact.map(j=>j.elapsed))/1000)-estimatedSeconds);
     const releaseSeconds=Math.max(5,Math.ceil(p90(exact.map(j=>j.releaseMs).filter(positive))/1000));
     const guardedSeconds=estimatedSeconds+reserveSeconds;
+    const totalCost=Math.ceil((estimatedSeconds+releaseSeconds)*hour/3600*10000-1e-8)/10000;
     const guardedCost=Math.ceil((guardedSeconds+releaseSeconds)*hour/3600*10000-1e-8)/10000;
-    estimate.safety={samples:exact.length,reserveSeconds,releaseSeconds,guardedSeconds,guardedCost};
+    estimate.safety={samples:exact.length,reserveSeconds,releaseSeconds,guardedSeconds,totalCost,guardedCost};
   }
   return {...offer,estimate,setupMinutes,renderMinutes,deliveryMinutes,estimatedSeconds,minutes,
     estimatedCost:Math.ceil(estimatedSeconds*hour/3600*10000-1e-8)/10000};
