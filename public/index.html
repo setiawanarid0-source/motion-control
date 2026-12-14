@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113" />
+  <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113-rh-e60-20261214" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
   <link rel="stylesheet" href="/vast-akatz.css?v=e3-budget-1" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
@@ -130,6 +130,11 @@
                 <p>Foto + video · native 1080p · 24 FPS · Standard / Plus</p>
                 <small>Workflow v3 asli; perbaikan kualitas visual masih berlangsung.</small>
               </button>
+              <button class="workflow-card" data-workflow="runninghubE60" aria-pressed="false" type="button">
+                <div class="workflow-row"><strong>Akatz V1.5 · Tekstur E · 60 FPS</strong><span class="badge badge-accent">RunningHub</span></div>
+                <p>Turbo8 · 1080p native · RIFE 60 FPS · Standard / Plus</p>
+                <small>Foto sebagai acuan karakter. Video langsung memandu gerakan, mimik dan kamera. Tanpa upscale atau refine.</small>
+              </button>
               <button class="workflow-card" data-workflow="minimaxH3Akatz" aria-pressed="false" type="button">
                 <div class="workflow-row"><strong>MiniMax H3 · Akatz · Character Swap</strong><span class="badge">UJI</span></div>
                 <p>Turbo8 E · 8 langkah · 1080p · 24 FPS · Standard / Plus</p>
@@ -139,6 +144,15 @@
 
             <div id="rifeNotice" class="diagnostic-notice hidden" role="note"><strong>Frame Interpolation tanpa Upscale</strong><p>Unggah video hingga 60 FPS. Video yang terbaca 60 FPS tetapi memiliki frame duplikat akan dianalisis: frame gerakan unik dijadikan input RIFE agar AI membuat frame perantara baru hingga 60 FPS. Nilai FPS gerakan ditentukan dari hasil analisis, bukan dipaksa ke 30 FPS. Resolusi dan durasi dipertahankan. Jika tidak ada pola yang dapat diperbaiki secara aman, task tidak dikirim ke RunningHub. Analisis menggunakan CPU VANTA dan dapat memerlukan waktu.</p><p>Mode Automatic dapat mencoba akun lain jika RunningHub menolak pengiriman sebelum membuat task. Setelah task diterima atau status penerimaannya belum pasti, pengiriman tidak diulang.</p></div>
             <div id="h3Notice" class="diagnostic-notice hidden" role="note"><strong>MiniMax H3 · Motion Control</strong><p>Foto menjadi acuan wajah, bentuk tubuh, pakaian, tekstur dan tampilan scene. Video 0,25–60 detik memandu gerakan, ekspresi dan kamera. Hasil 1080p mengikuti rasio foto, 24 FPS, dengan audio sumber; tanpa upscale, downscale atau refinement hasil.</p><p>Pilih Standard atau Plus. Ketepatan visual dan kecukupan memori belum dibuktikan melalui render; mulai dengan klip pendek. Foto tidak dipotong: rasio hingga 2:1 atau 1:2, sisi pendek 64–2048 px.</p></div>
+            <div id="directENotice" class="diagnostic-notice hidden" role="region" aria-labelledby="directEHeading">
+              <strong id="directEHeading">Canvas RunningHub · simpan tanpa render</strong>
+              <p id="directEDetail"></p>
+              <div class="direct-e-actions">
+                <button id="directESave" class="secondary-btn" type="button">Simpan template ke RunningHub</button>
+                <button id="directEDownload" class="ghost-btn" type="button">Unduh JSON</button>
+              </div>
+              <p id="directEStatus" role="status" aria-live="polite"></p>
+            </div>
             <div id="akatzNotice" class="diagnostic-notice hidden" role="note"><strong>Akatz · Character Swap</strong>
               <label class="field-label" for="akatzRecipeSelect">Resep Akatz</label>
               <select id="akatzRecipeSelect">
@@ -473,7 +487,7 @@
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
   <script src="/vast-akatz.js?v=20261214-native-1" defer></script>
-  <script src="/app.js?v=20261213-photo-grid-1" defer></script>
+  <script src="/app.js?v=20261214-rh-e60-1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
   <aside id="vastDecisions" aria-label="Keputusan biaya render" hidden></aside>

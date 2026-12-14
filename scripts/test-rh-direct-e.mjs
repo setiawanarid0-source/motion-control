@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {once} from 'node:events';
+import express from 'express';
+import multer from 'multer';
+import {texturePlan} from '../vast/texture-e.js';
+import {directESource,directEPlan,DIRECT_RECIPE,DIRECT_REVISION} from '../h3-akatz-direct-e.js';
+import {directECanvas,installDirectECanvas} from '../runninghub-direct-e-canvas.js';
+import {parseAkatzOptions} from '../h3-akatz-options.js';
+import {h3NodeClass} from '../runninghub-execution-trace.js';
+const models={characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
+  turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'};
+const compiled=(frames,hasAudio,w,h,timeline)=>directESource(texturePlan({frames,photoWidth:w,photoHeight:h,
+  sourceWidth:w,sourceHeight:h,hasAudio},timeline));
+assert.equal(parseAkatzOptions('minimaxH3Akatz',{akatzRecipe:DIRECT_RECIPE}).akatzRecipe,DIRECT_RECIPE);
+assert.throws(()=>parseAkatzOptions('current',{akatzRecipe:DIRECT_RECIPE}));
+let cases=0,totalLinks=0;
+function verify(source){
+  const {graph:g,editor:e}=directECanvas({...models,source});
+  const {spec,graph:v}=source.direct,plan=directEPlan(source);
+  assert.equal(plan.revision,DIRECT_REVISION);
+  assert.equal(h3NodeClass(760060,plan),'RIFEInterpolation');
+  assert.equal(plan.outputFrames,Math.floor(spec.frames*2.5));
+  const nodes=new Map(e.nodes.map(n=>[n.id,n]));
+  assert.equal(nodes.size,e.nodes.length);
+  assert.equal(new Set(e.links.map(l=>l[0])).size,e.links.length);
+  const visited=new Set(),active=new Set();
+  function visit(id){
+    assert.ok(!active.has(id));if(visited.has(id))return;
+    const n=nodes.get(id);assert.ok(n);active.add(id);
+    for(const [index,input] of n.inputs.entries()){
+      if(input.link==null)continue;
+      const edge=e.links[input.link-1];
+      assert.equal(edge[0],input.link);assert.equal(edge[3],id);assert.equal(edge[4],index);
+      const from=nodes.get(edge[1]);
+      assert.ok(from.outputs[edge[2]].links.includes(edge[0]));
+      visit(edge[1]);
+    }
+    active.delete(id);visited.add(id);
+  }
+  [490,496,5108].forEach(visit);
+  assert.equal(visited.size,nodes.size);
+  assert.equal(Object.values(g).filter(n=>n.class_type==='RIFEInterpolation').length,1);
+  for(const node of Object.values(g))assert.doesNotMatch(node.class_type,/Vanta|SDPose|ControlNet|Upscale|Refine|SAMLoader/);
+  for(const id of [6,7]){
+    assert.equal(g[id].class_type,'RHLoraLoader');
+    for(const k of ['strength_clip','strength_model','model','clip'])assert.deepEqual(g[id].inputs[k],v[id].inputs[k]);
+  }
+  for(const id of [8,31,32,33,34,40,41,85,86,87])assert.deepEqual(g[id],v[id]);
+  assert.equal(g[8].inputs.shift_video,6);assert.equal(g[8].inputs.shift_audio,3);
+  assert.equal(g[41].inputs.steps,8);
+  const segments=plan.segments;
+  let count=0;
+  for(const [i,seg] of segments.entries()){
+    const b=seg.base,ref=g[b+5].inputs;
+    assert.equal(g[b].class_type,'VHS_LoadVideo');
+    assert.equal(g[b].inputs.skip_first_frames,seg.loadStart);
+    assert.equal(g[b].inputs.frame_load_cap,seg.inputFrames);
+    assert.equal(seg.loadStart+seg.contextFrames,count);
+    assert.equal(g[b+14].inputs.batch_index,seg.contextFrames);
+    assert.equal(g[b+14].inputs.length,seg.frames);
+    count+=seg.frames;
+    for(const k of [1,2,3,11,12,13,18])assert.deepEqual(g[b+k],v[b+k]);
+    assert.deepEqual(ref['ref_images.ref_image_1'],v[b+5].inputs['ref_images.ref_image_1']);
+    assert.deepEqual(ref['ref_videos.ref_video_1'],[String(seg.inputFrames===124?b:b+3),0]);
+    assert.deepEqual(ref.prompt,['87',0]);assert.equal(ref.length,124);
+    assert.equal(g[b+2]?.inputs.amount??0,124-seg.inputFrames);
+    assert.equal(Number(g[seg.seedNode].inputs.expression),v[b+9].inputs.noise_seed);
+    if(i){
+      const {hold,geiru_drop,sound_release,...context}=v[b+7].inputs;
+      assert.deepEqual(g[b+7].inputs,context);
+      assert.ok(!g[b+8]?.inputs.image);
+    }else assert.deepEqual(g[b+8].inputs.image,['32',0]);
+    if(spec.hasAudio){
+      assert.deepEqual(ref['ref_video_audios.ref_video_audio_1'],[String(b+4),0]);
+      const a=g[b+(i?17:4)].inputs;
+      assert.equal(a.start_time,seg.start/24);assert.equal(a.duration,seg.frames/24);
+      assert.equal(g[b+8].inputs.frame_idx,seg.contextFrames);
+    }else assert.equal(g[b+4],undefined);
+    const guide=v['e_guide_'+i];
+    assert.deepEqual(g[700000+i],guide);
+    if(guide)for(const port of ['positive','negative'])assert.deepEqual(g[b+10].inputs[port],[String(700000+i),0]);
+  }
+  assert.equal(count,spec.frames);
+  for(const id of [490,493]){
+    assert.deepEqual(g[id].inputs.images,['760060',0]);assert.equal(g[id].inputs.frame_rate,60);
+    assert.equal(!!g[id].inputs.audio,spec.hasAudio);
+  }
+  assert.equal(g[5108].inputs.filename_prefix,'VANTA_AKATZ_3_FRAME_PNG');
+  assert.equal(g[760060].inputs.scale,1);assert.equal(g[760060].inputs.source_fps,24);
+  assert.equal(g[760060].inputs.target_fps,60);
+  for(const n of e.nodes){
+    if(n.type==='VHS_LoadVideo'&&n.id!==1000||n.type==='VHS_LoadAudioUpload'){
+      const input=n.inputs.find(p=>p.name===(n.type==='VHS_LoadVideo'?'video':'audio'));
+      assert.equal(e.links[input.link-1][1],200);
+    }
+  }
+  cases++;totalLinks+=e.links.length;
+}
+for(const n of [6,24,123,124,125,168,206,243,244,359,360,361,362,363,480,504,720,1440,3592])
+  for(const audio of [true,false])verify(compiled(n,audio,...[[768,1366],[2048,2048],[2600,1400],[1200,2000]][n%4]));
+const still=Buffer.alloc(96*96,230);still.fill(16,0,96*40);
+const thumbnails=Buffer.alloc(360*still.length);
+for(const i of [60,182,300])for(const delta of [-1,0,1])still.copy(thumbnails,(i+delta)*still.length);
+for(const audio of [true,false]){
+  const s=compiled(360,audio,1080,1920,{still,thumbnails});
+  assert.deepEqual(s.direct.spec.guideFrames,[60,182,300]);verify(s);
+  s.direct.graph[1005].inputs.prompt='modified';assert.throws(()=>directEPlan(s));
+}
+console.log('Direct E Canvas verified',cases,'variants,',totalLinks,'links');
+
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-canvas-'));
+const app=express(),calls=[];
+const key='fixture';
+installDirectECanvas({app,upload:multer({dest:dir}),getPersistentAccounts:()=>({deviceId:'local',
+  accounts:[{id:'a',name:'Account',key}]}),isRunningHubWebKey:k=>k===key,
+  runningHubWeb:{saveCanvas:async(k,data)=>{assert.equal(k,key);calls.push(data);return {id:'2110000000000000110'};},
+    upload:async(k,file)=>{assert.equal(k,key);assert.ok(fs.existsSync(file.path));calls.push(file);return file.originalname;}},
+  getModels:()=>models,imageMax:20000000,videoMax:100000000});
+const server=app.listen(0,'127.0.0.1');
+try{
+  await once(server,'listening');
+  const request=async(action,files=[],account='auto')=>{
+    const form=new FormData();form.append('action',action);form.append('accountId',account);
+    for(const [name,file,mime] of files)form.append(name,new Blob([fs.readFileSync(file)],{type:mime}),path.basename(file));
+    return fetch('http://127.0.0.1:'+server.address().port+'/api/workflows/minimaxH3Akatz/direct-e60',
+      {method:'POST',body:form,headers:{'X-Vanta-Device':'a'.repeat(32)}});
+  };
+  assert.equal((await request('generate')).status,400);
+  assert.equal((await request('save',[],'unknown')).status,400);
+  assert.equal((await request('download')).status,200);assert.equal(calls.length,0);
+  assert.equal((await request('save')).status,200);assert.deepEqual(calls[0].prompt,{});
+  const photo=path.join(dir,'input.png'),video=path.join(dir,'test.mp4');
+  const media=[['referenceImage',photo,'image/png'],['videoReference',video,'video/mp4']];
+  const ff=(...args)=>execFileSync('ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-y','-f','lavfi','-i',
+    'testsrc2=size=320x240:rate=30:duration=1',...args]);
+  ff('-frames:v','1','-threads','1',photo);
+  assert.equal((await request('save',[media[0]])).status,400);
+  assert.equal(calls.length,1);
+  for(const audio of [false,true]){
+    ff(...(audio?['-f','lavfi','-i','sine=frequency=440:duration=0.5','-c:a','aac']:[]),'-threads','1','-c:v','libx264',video);
+    const before=calls.length,download=await request('download',media);
+    assert.equal(download.status,200);
+    const x=await download.json();assert.equal(x.extra.vanta_export.has_audio,audio);
+    assert.equal(calls.length,before);
+    const r=await request('save',media);assert.equal(r.status,200);
+    const receipt=await r.json();assert.equal(receipt.frames,24);assert.equal(receipt.outputFrames,60);
+    assert.equal(calls.length,before+3);
+    assert.equal(calls.at(-1).prompt[30].inputs.image,'photo.png');
+    assert.equal(calls.at(-1).prompt[1000].inputs.video,'motion.mp4');
+    assert.equal(!!calls.at(-1).prompt[490].inputs.audio,audio);
+    assert.deepEqual(x.links,calls.at(-1).editor.links);
+  }
+  await new Promise(resolve=>setTimeout(resolve,40));
+  assert.deepEqual(fs.readdirSync(dir).sort(),['input.png','test.mp4']);
+  assert.ok(!fs.existsSync(calls.at(-2).path));
+}finally{server.close();fs.rmSync(dir,{recursive:true,force:true});}
+console.log('Canvas HTTP import and download, synthetic audio/silent videos, no live requests or task creation');

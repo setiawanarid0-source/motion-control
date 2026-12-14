@@ -33,7 +33,7 @@ const ui={state:{mode:'standard'},window:{},
 vm.createContext(ui);
 vm.runInContext(app.slice(app.indexOf("$$('.workflow-card').forEach(b=>b.onclick="),app.indexOf("initDropzone($('#imageDrop')")),ui);
 const runningHubCards=workflowCards.filter(card=>card.dataset.workflow!=='vastAkatzE3');
-assert.equal(runningHubCards.length,6);
+assert.equal(runningHubCards.length,7);
 for(const selected of modeCards){
   selected.onclick();
   for(const card of runningHubCards){
@@ -44,7 +44,7 @@ for(const selected of modeCards){
     selected.onclick();
   }
 }
-console.log('PASS: real UI handlers expose both modes on all six workflows and preserve the user selection');
+console.log('PASS: real UI handlers expose both modes on all seven RunningHub cards and preserve the user selection');
 // Execute both real builders and the real web-session transport with a stubbed
 // provider. This compares /task/create, not just the source of the mapping.
 const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-mode-pair-'));

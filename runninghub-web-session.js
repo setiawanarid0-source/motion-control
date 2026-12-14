@@ -1,5 +1,6 @@
 // The consumer editor protocol is separate from OpenAPI. A web credential is
 // an opaque reference into this encrypted store, never an API key substitute.
+import {isDeepStrictEqual} from 'node:util';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -369,6 +370,53 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
     if(name.split('/').some(x=>x==='..')||name.startsWith('/'))throw error('Nama file upload tidak valid.','RH_WEB_UPLOAD_FAILED',true);
     return name;
   }
+  // Private Canvas file import. It must never mutate the task workspace or
+  // submit a job. A changed graph gets a new ID, never an edit of a prior ID.
+  const imports=new Map();
+  async function saveCanvas(key,{editor,prompt,name}){
+    const workflowContent=JSON.stringify(editor);
+    const digest=crypto.createHash('sha256').update(workflowContent).digest('hex');
+    const lock=key+'-'+digest;
+    if(imports.has(lock))return imports.get(lock);
+    const work=(async()=>{
+      const session=get(key);
+      const readBack=async id=>{
+        const result=await post(key,'/api/workflow/getContent',{workflowId:id,contentType:'0'});
+        if([380,404].includes(Number(result.code)))return null;
+        const data=requireSuccess(result,get(key));
+        if(String(data.userId||'')!==session.userId||id===get(key).workflowId||!taskId(id))throw Error('owner');
+        return typeof data.workflowContent==='string'?JSON.parse(data.workflowContent||'{}'):data.workflowContent;
+      };
+      const matches=content=>content&&isDeepStrictEqual(content.nodes,editor.nodes)&&
+        isDeepStrictEqual(content.links,editor.links)&&isDeepStrictEqual(content.extra?.vanta_export,editor.extra.vanta_export);
+      const last=session.directECanvas;
+      if(last?.digest===digest&&matches(await readBack(last.id)))return {id:last.id,reused:true};
+      const form=new FormData();
+      form.append('workflowFile',Buffer.from(workflowContent),{filename:'VANTA-E60.json',contentType:'application/json'});
+      form.append('workflowName',name);
+      const data=requireSuccess(await post(key,'/api/workflow/upload',form,{form:true,retryAuth:false}),get(key));
+      const id=String(typeof data==='string'?data:data?.workflowId||data?.id||'');
+      if(!taskId(id)||id===session.workflowId||id===last?.id||
+        typeof data==='number'||[data?.workflowId,data?.id].some(x=>typeof x==='number'&&!Number.isSafeInteger(x)))throw Error('workflowId');
+      try{
+        // Never write over a different file, even if the service returns
+        // a stale, shared or otherwise unexpected workflow identifier.
+        if(!matches(await readBack(id)))throw Error('content');
+        const promptContent=JSON.stringify({client_id:crypto.randomUUID().replaceAll('-',''),prompt,
+          extra_data:{extra_pnginfo:{workflow:editor}},number:0});
+        const saved=await post(key,'/api/workflow/setContent',{workflowId:id,workflowContent,promptContent,preview:null},{retryAuth:false});
+        if(Number(saved.code)!==0)requireSuccess(saved,get(key));
+        if(!matches(await readBack(id)))throw Error('verification');
+        remember(key,{directECanvas:{id,digest}});
+        return {id,reused:false};
+      }catch{
+        throw Object.assign(Error('canvas'),{canvasMessage:'RunningHub mengembalikan ID '+id+
+          ', tetapi isi Canvas belum terverifikasi. Periksa di akun Anda sebelum menyimpan lagi. Tidak ada render.'});
+      }
+    })().finally(()=>imports.delete(lock));
+    imports.set(lock,work);
+    return work;
+  }
   async function workspace(key){
     if(!creating.has(key))creating.set(key,(async()=>{
       const session=get(key);
@@ -671,5 +719,5 @@ export function createRunningHubWebSession({dir,encrypt,decrypt,http=axios,now=(
       reconnectRequired,
       nextAutomaticCheckAt:new Date(nextRunningHubMaintenance(session,now())).toISOString(),dailyCredit:dailyCredits.snapshot(key)};
   }
-  return {connect,status,cachedStatus,upload,request,submit,prepare:workspace,inspectTask,sessionAudit,file};
+  return {connect,status,cachedStatus,upload,saveCanvas,request,submit,prepare:workspace,inspectTask,sessionAudit,file};
 }

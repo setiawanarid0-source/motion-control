@@ -135,6 +135,42 @@ const base='http://127.0.0.1:'+server.address().port;
 const executablePath=[process.env.VANTA_TEST_CHROMIUM,'/usr/bin/google-chrome',chromium.executablePath()].find(p=>fs.existsSync(p));
 const browser=await chromium.launch({executablePath,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
 try{
+  // A save-only route in a separate mobile page cannot send a generation.
+  const canvas=await browser.newPage({viewport:{width:390,height:860}});
+  canvas.setDefaultTimeout(8000);
+  const imports=[],otherPosts=[],canvasErrors=[];
+  canvas.on('pageerror',e=>canvasErrors.push(e.message));
+  await canvas.route('https://**',route=>route.abort());
+  await canvas.route('**/api/**',route=>{
+    const r=route.request(),url=new URL(r.url());
+    if(r.method()!=='POST')return route.continue();
+    if(url.pathname==='/api/workflows/minimaxH3Akatz/direct-e60'){
+      const data=r.postDataBuffer().toString();
+      imports.push(data);
+      return route.fulfill({json:{name:'VANTA E60',id:'2110000000000000700',account:'Fixture'}});
+    }
+    if(url.pathname.startsWith('/api/generate')||url.pathname.startsWith('/api/vast/'))otherPosts.push(url.pathname);
+    return route.continue();
+  });
+  await canvas.goto(base+'/?workflow=runninghub-e60');
+  assert.equal(await canvas.locator('[data-workflow="runninghubE60"]').getAttribute('aria-pressed'),'true');
+  const save=canvas.locator('#directESave');
+  assert.ok(await save.isVisible());
+  assert.equal(await canvas.locator('#vastControls').isVisible(),false);
+  await save.click();await canvas.locator('#directEStatus').filter({hasText:'2110000000000000700'}).waitFor();
+  assert.equal(imports.length,1);assert.ok(!imports[0].includes('filename='));
+  await canvas.locator('#referenceImage').setInputFiles({name:'photo.png',mimeType:'image/png',buffer:Buffer.from('fixture')});
+  assert.ok(await save.isDisabled());
+  await canvas.locator('#videoReference').setInputFiles({name:'video.mp4',mimeType:'video/mp4',buffer:Buffer.from('fixture')});
+  assert.match(await save.textContent(),/dengan referensi/);
+  await save.click();await canvas.locator('#directEStatus').filter({hasText:'2110000000000000700'}).waitFor();
+  assert.equal(imports.length,2);
+  for(const key of ['referenceImage','videoReference','action','accountId'])assert.ok(imports[1].includes('name="'+key+'"'));
+  assert.deepEqual(otherPosts,[]);assert.deepEqual(canvasErrors,[]);
+  assert.ok(await canvas.locator('#directENotice').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  await canvas.locator('[data-workflow="minimaxH3Akatz"]').click();
+  assert.ok(!await save.isVisible());
+  await canvas.close();
   const page=await browser.newPage({viewport:{width:1280,height:900}});
   page.setDefaultTimeout(8000);
   const errors=[],legacySubmissions=[];

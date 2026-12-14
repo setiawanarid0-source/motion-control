@@ -2,6 +2,7 @@
 // Diagnostics never include provider URLs, binary frames, prompts or credentials.
 import {akatzNodeClass} from './h3-akatz-motion.js';
 import {turbo8NodeClass} from './h3-akatz-turbo8.js';
+import {DIRECT_REVISION} from './h3-akatz-direct-e.js';
 import {REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION,remakeNodeClass} from './h3-akatz-remake.js';
 import {isMotionFlyWorkflow} from './motionfly-hd-workflow.js';
 const BASE_NODES={1:'UNETLoader',2:'CLIPLoader',3:'VAELoader',4:'VAELoader',5:'LoraLoaderModelOnly',
@@ -12,7 +13,7 @@ const WINDOW_NODES=['VHS_LoadVideo','ImageFromBatch','RepeatImageBatch','ImageBa
   'MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide','ImageFromBatch','MiniMaxH3AddGuide',
   'RandomNoise','CFGGuider','SamplerCustomAdvanced','VAEDecode','ImageFromBatch','ImageCrop'];
 export function h3NodeClass(node,plan){
-  if(plan?.revision==='akatz-texture-native-vae-control-v1')return plan.nodeClasses?.[String(node)]||null;
+  if(plan?.revision===DIRECT_REVISION||plan?.revision==='akatz-texture-native-vae-control-v1')return plan.nodeClasses?.[String(node)]||null;
   if([REMAKE_REVISION,REMAKE_PREVIOUS_REVISION,REMAKE_LEGACY_REVISION].includes(plan?.revision))return remakeNodeClass(node,plan);
   const turboNode=turbo8NodeClass(node,plan);
   if(turboNode)return turboNode;

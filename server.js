@@ -50,6 +50,8 @@ import {installNativePoseInspection,poseValidationSummary} from './h3-native-pos
 import {installAkatzInspection} from './h3-akatz-inspect.js';
 import {installH3ContextInspection,selectContextInspectionTask,assertH3MotionContextSchema} from './h3-context-inspect.js';
 import {installExpressionInspection} from './h3-expression-inspect.js';
+import {DIRECT_RECIPE,DIRECT_NAME,prepareDirectEInput,directEPlan,directEGraphForInputs} from './h3-akatz-direct-e.js';
+import {installDirectECanvas,directECanvas,directEPreset} from './runninghub-direct-e-canvas.js';
 import {parseAkatzOptions} from './h3-akatz-options.js';
 import {AKATZ_PROFILE,AKATZ_REVISION,AKATZ_WINDOW_FRAMES,AKATZ_ASSET,AKATZ_TURBO_ASSET,prepareAkatzInput,akatzGraphForInputs,akatzExecutionPlan,akatzSeedNodeInfo} from './h3-akatz-motion.js';
 import * as akatzV3 from './h3-akatz-v3-motion.js';
@@ -588,6 +590,7 @@ async function uploadToRunningHub(apiKey, file) {
 }
 
 function akatzSourcePlan(source){
+  if(source.akatzRecipe===DIRECT_RECIPE)return directEPlan(source);
   if(source.akatzRecipe===VAE_CONTROL_RECIPE)return vaeControlPlan();
   return source.akatzRecipe==='remake'?remakeExecutionPlan(source):turbo8ExecutionPlan(source);
 }
@@ -629,7 +632,8 @@ async function createTask({ apiKey, workflowKey, mode, imageFile, videoFile, sou
         .ensure(apiKey,{onProgress:progress('accelerator')})]);}
     catch(error){const failure=new Error(error?.message||'Persiapan model Akatz belum selesai.');
       failure.code='H3_MODEL_PREPARATION_FAILED';throw failure;}
-    const build=workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzGraphForInputs:turbo8GraphForInputs;
+    const build=workflowKey==='minimaxH3AkatzV3'?akatzV3.akatzGraphForInputs:
+      h3Source.akatzRecipe===DIRECT_RECIPE?directEGraphForInputs:turbo8GraphForInputs;
     h3Source.finishExpressionRead?.();
     selectedGraph=build({imageName,videoName,source:h3Source,characterLoraFile,turboLoraFile});
     }
@@ -822,13 +826,16 @@ app.get('/api/workflows', (req, res) => {
   res.json({ workflows: Object.values(workflowMeta).map(workflow=>({...workflow,supportedModes:RUNNINGHUB_NEW_MODES})) });
 });
 
+installDirectECanvas({app,upload,getPersistentAccounts,isRunningHubWebKey,runningHubWeb,imageMax:IMAGE_MAX,videoMax:VIDEO_MAX,
+  getModels:()=>({characterLoraFile:h3AkatzModels.character.cachedFile(),turboLoraFile:h3AkatzTurbo8Model.cachedFile()})});
 installAkatzEditorDownload({app,getModelFiles:req=>({
   characterLoraFile:h3AkatzModels.character.cachedFile(),
   turboLoraFile:req.query.akatzRecipe==='turbo8-ref2v'?TURBO8_REF2V_MODEL.filename:h3AkatzTurbo8Model.cachedFile()
-}),buildWorkflow:(models,req)=>req.query.akatzRecipe===VAE_CONTROL_RECIPE?vaeControlEditor():(req.query.akatzRecipe==='remake'?remakeEditorForFrames:turbo8EditorForFrames)({...models,frames:req.query.frames?Number(req.query.frames):360,
+}),buildWorkflow:(models,req)=>req.query.akatzRecipe===DIRECT_RECIPE?
+  directECanvas({...models,source:directEPreset(req.query)}).editor:req.query.akatzRecipe===VAE_CONTROL_RECIPE?vaeControlEditor():(req.query.akatzRecipe==='remake'?remakeEditorForFrames:turbo8EditorForFrames)({...models,frames:req.query.frames?Number(req.query.frames):360,
   width:Number(req.query.width)||1080,height:Number(req.query.height)||1920,
   akatzRecipe:DEFAULT_AKATZ_RECIPE,...parseAkatzOptions('minimaxH3Akatz',req.query)}),
-  filename:req=>({remake:REMAKE_EDITOR_FILENAME,[VAE_CONTROL_RECIPE]:VAE_CONTROL_FILENAME,'turbo8-ref2v':TURBO8_REF2V_EDITOR_FILENAME,'turbo8-calibrated':TURBO8_CALIBRATED_EDITOR_FILENAME,'turbo8-detail':TURBO8_DETAIL_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME,'turbo8-texture':TURBO8_TEXTURE_EDITOR_FILENAME}[req.query.akatzRecipe??DEFAULT_AKATZ_RECIPE]||TURBO8_EDITOR_FILENAME),
+  filename:req=>({[DIRECT_RECIPE]:'VANTA-Akatz-E60-RunningHub.json',remake:REMAKE_EDITOR_FILENAME,[VAE_CONTROL_RECIPE]:VAE_CONTROL_FILENAME,'turbo8-ref2v':TURBO8_REF2V_EDITOR_FILENAME,'turbo8-calibrated':TURBO8_CALIBRATED_EDITOR_FILENAME,'turbo8-detail':TURBO8_DETAIL_EDITOR_FILENAME,'turbo8-face':TURBO8_FACE_EDITOR_FILENAME,'turbo8-texture':TURBO8_TEXTURE_EDITOR_FILENAME}[req.query.akatzRecipe??DEFAULT_AKATZ_RECIPE]||TURBO8_EDITOR_FILENAME),
   requiresUploadedModels:req=>!['remake',VAE_CONTROL_RECIPE].includes(req.query.akatzRecipe),
   validateRequest:req=>parseAkatzOptions('minimaxH3Akatz',req.query)});
 installFrameDiagnostics({app,registry:taskRegistry,getAccount:taskAccount,request:axios.get,validUrl:validProviderUrl,
@@ -1023,7 +1030,7 @@ async function handleGeneration(req,res){
     if(['minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3'].includes(workflowKey)){
       req.progress?.('analyzing');
       h3Source=workflowKey==='minimaxH3AkatzV3'?await akatzV3.prepareAkatzInput(videoFile,mode,imageFile):
-        workflowKey==='minimaxH3Akatz'?await ({remake:prepareRemakeInput,[VAE_CONTROL_RECIPE]:prepareVaeControl,'turbo8-face':prepareTurbo8FaceInput}[akatzOptions.akatzRecipe]||prepareTurbo8Input)(videoFile,mode,imageFile):
+        workflowKey==='minimaxH3Akatz'?await ({[DIRECT_RECIPE]:prepareDirectEInput,remake:prepareRemakeInput,[VAE_CONTROL_RECIPE]:prepareVaeControl,'turbo8-face':prepareTurbo8FaceInput}[akatzOptions.akatzRecipe]||prepareTurbo8Input)(videoFile,mode,imageFile):
         await prepareH3Input(videoFile,mode,imageFile,{
           inferenceProfile:req.h3BenchmarkProfile||H3_DEFAULT_PROFILE,diagnosticOutputs:Boolean(req.h3BenchmarkProfile)});
       if(workflowKey==='minimaxH3Akatz')h3Source.akatzRecipe=akatzOptions.akatzRecipe||'turbo8';
@@ -1075,7 +1082,7 @@ async function handleGeneration(req,res){
     let rejectedAtCapacity=0;
     let rejectedByBilling=0;
     const submittedWorkflow=workflowKey==='minimaxH3Akatz'?{...workflowMeta[workflowKey],revision:akatzPlan.revision,
-      name:h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
+      name:h3Source.akatzRecipe===DIRECT_RECIPE?DIRECT_NAME:h3Source.akatzRecipe==='remake'?'MiniMax H3 · Akatz · Viggle Remake · 1080p':
         h3Source.akatzRecipe===VAE_CONTROL_RECIPE?'MiniMax H3 · Akatz · Kontrol VAE':
         h3Source.akatzRecipe==='turbo8-ref2v'?'MiniMax H3 · Akatz V1.5 Native · 1080p · Turbo8 Ref2V F':
         h3Source.akatzRecipe==='turbo8-calibrated'?TURBO8_E_WORKFLOW:

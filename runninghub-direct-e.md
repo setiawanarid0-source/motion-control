@@ -1,0 +1,35 @@
+# Vanta • Tekstur E di RunningHub
+
+VANTA-RH-E60-20261214, 14 Desember 2026 WIB. Kandidat untuk pengujian pemilik. Belum ada render atau penerimaan visual baru. Acuan H3 berasal dari commit acfd1b02b5a86b66f1c12b312ca6501e11b70c62, versi akatz-v1.5-texture-e-direct.1+vast-rife60.1. Versi Canvas menambahkan akhiran +runninghub.1. E asli 10 Desember tetap acuan wajah dan gerak. Penurunan tekstur menjelang akhir video masih harus diuji.
+
+## Penggunaan
+
+- Buka Motion Control lewat /?workflow=runninghub-e60. Pilih **Akatz V1.5 · Tekstur E · 60 FPS** berlabel RunningHub. Kartu Character Swap lama dan pilihan Vast tetap tersedia.
+- Pilih foto dan video di Vanta, lalu **Simpan ke RunningHub dengan referensi**. Vanta menyusun graf baru sesuai kedua berkas, termasuk orientasi, rasio, segmen, suara dan panduan foto. Buka ID hasil di akun RunningHub yang dipilih untuk menguji. Simpan tidak memanggil submit. Jangan memulai render dari dua tempat.
+- Tanpa berkas, **Simpan template ke RunningHub** menyimpan salinan kosong untuk potret 1080 × 1920, video 15 detik pada 24 FPS dengan audio. **Unduh JSON** berisi graf tanpa isi foto atau video. Saat impor manual, masukkan foto di 30, video di 1000. Node 200 menyebarkan nama video. Ukuran dan durasi sudah dihitung ketika ekspor. Pemilihan media baru di Canvas saja tidak menghitung ulang segmen atau kecocokan foto.
+- Tombol Generate di Vanta memakai satu tugas RunningHub, Standard atau Plus, tanpa penyewaan Vast. Tugas yang dimulai langsung di editor RunningHub dikelola di akun tersebut. Untuk riwayat dan unduhan otomatis di Vanta, mulai pengujian dari Vanta.
+- Batas perencanaan 6–3592 frame H3. Pekerjaan panjang dapat melewati memori atau waktu yang tersedia pada mesin RunningHub. Tidak ada jaminan waktu, kredit atau hasil visual.
+
+## Pemetaan dan jalur kembali
+
+Sumber bersama adalah vast/texture-e.js. Gunakan prepareMedia, texturePlan dan textureDelivery untuk memeriksa ulang graf. h3-akatz-direct-e.js memetakan penyedia. runninghub-direct-e-canvas.js menyusun Canvas dari graf tersebut. Kunci Vanta minimaxH3Akatz, resep turbo8-direct-e60. Jangan mengganti resep historis turbo8-calibrated.
+
+| Fungsi | RunningHub | ComfyUI Vast |
+|---|---|---|
+| Karakter | 30 memberi 86 foto untuk deskripsi. 85 memuat model, 87 menyusun prompt. 31–34 menyesuaikan foto sesuai kebutuhan. Semua segmen mendapat referensi foto. | Pertahankan cabang foto dan prompt dari graf bersama. ImageScale hanya di sisi masukan. |
+| Bobot | 6 dan 7 memakai RHLoraLoader dengan receipt terverifikasi. Turbo8 FL2V serta Character Swap V1.5, strength model 1 dan clip 0. | Kembalikan LoraLoader dan nama model lokal terverifikasi. Jangan menyalin receipt. |
+| Gerak | VHS_LoadVideo per jendela membaca video langsung pada 24 FPS. Vanta membuat salinan CFR H.264 CRF 12, dengan audio AAC stereo 48 kHz bila ada. Setiap loader merujuk berkas yang sama. | LoadVideo, VantaEDriver dan VantaEWindow membaca video sumber tanpa salinan H.264 antara. Pertahankan waktu, orientasi, rasio dan seluruh bingkai. |
+| H3 | b+5 menerima gambar, video dan audio bila tersedia. b adalah basis segmen dari turbo8TemporalPlan. 8 memakai shift video 6 dan audio 3. 40–41 memakai er_sde, normal dan 8 langkah. CFG 1. Seed b+16 memasok bilangan bulat ke b+9. | Gunakan seed numerik yang sama. Dilarang mengganti video dengan pose, mask atau foto subjek dari video. |
+| Kontinuitas | 1008 memasang foto pertama. b+7 menerima keluaran sampler sebelumnya, 5 frame konteks. b+8 untuk audio lanjutan di indeks 5. Skema RH hanya mengekspos context_length dan audio_context_length. | Pertahankan hold=pinned, geiru_drop=false dan sound_release=12 di Vast. Kesamaan perilaku internal versi RH belum terukur. |
+| Panduan tambahan | 700000+i meneruskan MiniMaxH3AddGuide ke kedua input CFG jika terjadi kecocokan kuat tiga frame setelah gerak. Gunakan foto asli. Tanpa kecocokan, tidak ada node ini. | e_guide_i dan pemilih di vast/e-guides.js. Gunakan indeks lokal sesuai awal jendela. |
+| Sambungan | Jendela 124, langkah 119. b+1–3 hanya mengisi ekor yang kurang. b+14 mengambil frame valid, b+15 membuang border. ImageBatch merangkai hasil. | VantaStoreSegment menyimpan segmen dan memotong konteks di disk. Jangan tambahkan duplikat pada jendela penuh. |
+| Keluaran | 760060 RIFEInterpolation 24 ke 60, skala 1, batch 2, FP16, flownet.pkl. 490 MP4, 493 VideoCombineV2 ke 494 dan 496 untuk arsip, 5108 tiga PNG. Audio utama dari 50 bila ada. | VantaRifeEncode memproses bertahap. Pertahankan RIFE, audio sumber dan piksel keluaran native. Tidak ada upscale atau refine keluaran. |
+
+## Pemeriksaan dan revisi
+
+- node scripts/test-rh-direct-e.mjs memeriksa dimensi, 40 graf dan 7.046 tautan, dengan audio, tanpa audio, segmen pendek dan panduan bersyarat. Gunakan juga npm run check dan node scripts/test-vast-browser.mjs. Semua pengujian penyedia memakai simulasi.
+- Perbandingan lokal dua referensi yang diizinkan memakai 206 dan 360 frame sumber. Target 515 dan 900 frame RIFE. Kedua graf dasar sama dengan arsip Vast. Keduanya tidak memicu panduan tambahan. Simulasi tidak menilai tekstur.
+- Perbaikan saat audit meliputi isolasi direktori video tiap permintaan, format foto asli ketika tidak dikonversi dan prefiks PNG agar arsip tetap dikenali tanpa ID node.
+- Untuk setiap uji berikutnya, rekam ID privat, versi, Canvas yang digunakan, dimensi input, FPS, audio, seed, posisi guide, waktu, tagihan dan penilaian awal, sambungan, tengah, akhir. Periksa wajah, tubuh, pakaian, tekstur, senyum, kedip, kamera, sinkronisasi audio dan unduhan.
+- Bandingkan ekspor Canvas sebelum dan sesudah perubahan menurut ID, tipe, input, port dan nilai widget. Pindahkan hanya perubahan semantik yang disetujui ke pembangun bersama. Biarkan pembaca, LoRA, penyimpanan segmen dan encoder spesifik penyedia terpisah. Jalankan tes dan catat hasil sebelum promosi.
+- Pemulihan cukup pilih kartu lama atau batalkan perubahan RunningHub di Git. Jangan menghapus Canvas lama, mengubah pilihan GPU, menjalankan percobaan berbayar atau menimpa hasil yang diterima ketika memindahkan perubahan.

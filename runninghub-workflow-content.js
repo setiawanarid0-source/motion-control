@@ -9,14 +9,14 @@ const edge=value=>Array.isArray(value)&&value.length===2&&typeof value[0]==='str
 const fail=message=>Object.assign(new Error(message),{code:'RH_WEB_INVALID_GRAPH',definitelyRejected:true});
 const compatible=(a,b)=>a==='*'||b==='*'||a===b||String(a).split(',').includes(b)||String(b).split(',').includes(a);
 
-export function runningHubWorkflowContent(graph){
+export function runningHubWorkflowContent(graph,editorSchemas={}){
   if(!graph||typeof graph!=='object'||Array.isArray(graph)||!Object.keys(graph).length)
     throw fail('Graf workflow kosong atau tidak valid. Task belum dikirim.');
   const nodes=new Map();
   for(const [id,api] of Object.entries(graph)){
     if(!/^\d+$/.test(id)||!Number.isSafeInteger(Number(id))||!api?.inputs||typeof api.inputs!=='object'||Array.isArray(api.inputs))
       throw fail('ID atau input node workflow tidak valid: '+id);
-    const schema=schemas[api.class_type];
+    const schema=schemas[api.class_type]??editorSchemas[api.class_type];
     if(!schema)throw fail('Layout editor RunningHub belum tersedia untuk node '+api.class_type+'.');
     const named={},ports=clone(schema.inputs).map(input=>({...input,link:null}));
     for(const [name,value] of Object.entries(api.inputs)){

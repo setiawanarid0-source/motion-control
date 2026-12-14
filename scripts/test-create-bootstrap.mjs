@@ -35,7 +35,7 @@ function makeElement(dataset={}){
 }
 const nav=['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']
   .map(view=>makeElement({view}));
-const workflow=['vastAkatzE3','rife60','motionflyHD','current','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3']
+const workflow=['vastAkatzE3','rife60','motionflyHD','current','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3','runninghubE60']
   .map(id=>makeElement({workflow:id}));
 const modes=['standard','plus'].map(mode=>makeElement({mode}));
 for(const key of ['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']){
@@ -45,7 +45,7 @@ for(const key of workflow.map(x=>x.dataset.workflow)){
   assert.ok(html.includes('data-workflow="'+key+'"'),'Workflow option must exist: '+key);
 }
 for(const key of ['r15','koh1AntiObject','r4Lab'])assert.ok(!html.includes('data-workflow="'+key+'"'),'Retired R4 card must be removed');
-const nodeKeys=['#vastOpenPool','#vastOpenWorkflow','#runningHubControls','#runningHubResult','#vastControls','#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
+const nodeKeys=['#directENotice','#directEDetail','#directEStatus','#directESave','#directEDownload','#vastOpenPool','#vastOpenWorkflow','#runningHubControls','#runningHubResult','#vastControls','#menuBtn','#sidebar','#rifeNotice','#h3Notice','#akatzNotice','#mediaRequirements',
   '#imageDrop','#referenceImage','#videoDrop',
   '#videoReference','#generateBtn','#refreshAccounts','#accountSelect','#motionGalleryRefresh',
   '#rhWebSessionPanel','#akatzRecipeSelect','#akatzRecipeStatus',
