@@ -165,32 +165,32 @@ try{
   await page.waitForFunction(()=>document.querySelector('#vastPhotoTarget').textContent.includes('2160 × 3840'));
   await vast.click();
   await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.25');
-  assert.equal(await minutes.inputValue(),'20');assert.equal(await hour.inputValue(),'');
+  assert.equal(await minutes.inputValue(),'25');assert.equal(await hour.inputValue(),'');
   await budget.fill('0,22');await minutes.fill('38');
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('photo')});
   assert.equal(await budget.inputValue(),'0,22');assert.equal(await minutes.inputValue(),'38');
   await page.locator('#vastAuto').click();
-  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'20');
+  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'25');
   // A 15 s visual track can have a longer container duration (AAC padding).
   // The number on screen and the automatic limits must use the same precision.
   const previewDuration=seconds=>video.evaluate((input,t)=>window.vantaVast.videoReady(input.files[0],t),seconds);
-  for(const [duration,cost,limit] of [[.2,'0.20',15],[5,'0.20',15],[10,'0.25',20],[15,'0.30',25],
-    [20,'0.35',30],[25,'0.40',35],[30,'0.45',40],[60,'0.75',70]]){
+  for(const [duration,cost,limit] of [[.2,'0.20',20],[5,'0.20',20],[10,'0.25',25],[15,'0.30',30],
+    [20,'0.35',35],[25,'0.40',40],[30,'0.45',45],[60,'0.75',75]]){
     await previewDuration(duration);
     assert.equal(await budget.inputValue(),cost);
     assert.equal(await minutes.inputValue(),String(limit));
     assert.equal(await hour.inputValue(),'');
   }
   await previewDuration(15.04644);
-  assert.match(await page.locator('#vastTarget').innerText(),/sebelum 25 menit.*0,30 per video/);
+  assert.match(await page.locator('#vastTarget').innerText(),/sebelum 30 menit.*0,30 per video/);
   assert.match(await page.locator('#vastDuration').innerText(),/Video 15 detik/);
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'30');
   await previewDuration(15.12);
-  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'30');
+  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'35');
   await previewDuration(7.501);
-  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'20');
+  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'25');
   await video.setInputFiles(clip(21));
-  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='35');
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='40');
   assert.equal(await budget.inputValue(),'0.40');
   assert.equal(uploads.length,0);
   assert.equal(page.url(),initial);
@@ -224,7 +224,7 @@ try{
   assert.equal(saves,1);assert.equal(quotes.length,0);assert.equal(rentals.length,0);
   await page.locator('#vastOpenWorkflow').click();
   assert.equal(await vast.getAttribute('aria-pressed'),'true');
-  assert.equal(await minutes.inputValue(),'35');
+  assert.equal(await minutes.inputValue(),'40');
   await budget.fill('0,001');await page.locator('#vastSearch').click();
   await page.locator('#vastFeedback').getByText(/dua angka desimal/).waitFor();
   await budget.fill('0,60');
@@ -621,7 +621,7 @@ try{
   });
   await page.reload();
   await page.getByText(/Periksa batas sewa lalu cari GPU lagi/).waitFor();
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'30');
   assert.equal(await hour.inputValue(),'');
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,beforeComparison);
@@ -636,7 +636,7 @@ try{
   },{times:1});
   await page.locator('#vastSearch').click();
   await page.locator('#vastOptions').getByText(/39 menit 5 detik dengan biaya .*0,290/).waitFor();
-  assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.30,25]);
+  assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.30,30]);
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,beforeComparison);
   // Simulate time passing on quote searches only. Each scan must use the
@@ -694,7 +694,36 @@ try{
   for(const item of scans)assert.deepEqual(item,submitted);
   assert.equal(generationRequests,beforeComparison);
   assert.equal(uploads.length,2);
+  // The forecast margin is advisory. Keep a valid offer selectable even
+  // when the slower scenario would miss the deadline. Never click rent.
   await page.unroute('**/api/vast/quotes',watchQuotes);
+  await page.route('**/api/vast/quotes',route=>{
+    const terms=route.request().postDataJSON();
+    const base=quotes.at(-1);
+    const candidate=(id,name,seconds,hour,total,guarded)=>{
+      const reserveSeconds=Math.ceil(seconds*.05);
+      const safety={samples:0,reserveSeconds,releaseSeconds:5,guardedSeconds:seconds+reserveSeconds,totalCost:total,guardedCost:guarded};
+      return {...base.offer,id,name,estimatedSeconds:seconds,minutes:Math.ceil(seconds/60),hour,
+        estimatedCost:Math.ceil(seconds*hour/3600*1e4)/1e4,recommendation:id===501?'speed':undefined,
+        estimate:{...base.offer.estimate,safety}};
+    };
+    const a=candidate(501,'RTX 5090',1447,.6566,.2649,.2782);
+    a.comparison={checked:19,eligible:2};
+    const b=candidate(502,'RTX 4090',1770,.49,.2416,.2538);
+    return route.fulfill({json:{...base,...terms,spec:{...base.spec,motionBytes:6571835378},
+      offer:a,choices:[a,b],state:'quoted',expires:Date.now()+300000}});
+  },{times:1});
+  await page.locator('#vastSearch').click();
+  await page.locator('#vastSelection').getByText('Tercepat dalam anggaran').waitFor();
+  assert.match(await page.locator('#vastSpecs').innerText(),/24 menit 7 detik.*0,2649/s);
+  assert.match(await page.locator('#vastSpecs').innerText(),/19 penawaran diperiksa · 2 pilihan sesuai batas/);
+  await page.locator('#vastAlternatives summary').click();
+  await page.locator('#vastList input[value="502"]').check();
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/Cadangan waktu terbatas/);
+  assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
+  assert.equal(generationRequests,beforeComparison);
+  assert.equal(uploads.length,2);
+
   await hour.fill('0.85');
   // Upgrade old receipts with an inaccurate preview duration and retain a
   // manual budget. Restore the confirmed length before showing automatic time.
@@ -706,7 +735,7 @@ try{
       duration:22.85,budget:'0.18',minutes:'80',edited:['Budget']}));
   });
   await page.reload();
-  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='35');
+  await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='40');
   assert.equal(await budget.inputValue(),'0.18');
   assert.match(await page.locator('#vastDuration').innerText(),/Video 21 detik/);
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
@@ -720,7 +749,7 @@ try{
   });
   await page.reload();
   await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.40');
-  assert.equal(await minutes.inputValue(),'35');
+  assert.equal(await minutes.inputValue(),'40');
   assert.equal(await hour.inputValue(),'0.85');
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
   assert.equal(generationRequests,beforeComparison);
