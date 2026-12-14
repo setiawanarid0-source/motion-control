@@ -166,8 +166,9 @@
               </div>
               <label class="vast-rate" for="vastHour"><span>Tarif maksimum <small>USD/jam · opsional</small></span><input id="vastHour" type="text" inputmode="decimal" placeholder="Semua tarif"></label>
               <p id="vastTarget" role="status" hidden></p>
-              <p>Vanta mengutamakan MP4 yang paling cepat diterima, termasuk persiapan, render, RIFE, dan pengiriman. Jika waktunya sama, Vanta memilih biaya total terendah. Transfer gratis.</p>
-              <p>Kosongkan batas tarif untuk membandingkan semua harga per jam. Vanta meminta pelepasan GPU sesuai batas waktu atau anggaran yang tercapai lebih dulu. Tagihan akhir mengikuti Vast.ai.</p>
+              <p>Vanta membandingkan waktu sampai MP4 diterima dan biaya mesin beserta disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis.</p>
+              <p>Kosongkan tarif maksimum untuk membandingkan semua tarif. Vanta dapat memilih GPU hingga 10% lebih lambat jika setiap tambahan 1% waktu menghemat lebih dari 2% biaya.</p>
+              <p>Vanta meminta pelepasan GPU saat waktu atau anggaran habis. Tagihan Vast.ai mengikuti lama pemakaian aktual.</p>
               <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
               <p id="vastFeedback" role="status"></p>
@@ -471,7 +472,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261214-delivery-1" defer></script>
+  <script src="/vast-akatz.js?v=20261214-value-1" defer></script>
   <script src="/app.js?v=20261213-photo-grid-1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>

@@ -235,10 +235,16 @@
     if(choices.length<2)return;
     const cheapest=choices.reduce((a,b)=>totalCost(b)<totalCost(a)?b:a);
     const fastest=choices.reduce((a,b)=>seconds(b)<seconds(a)?b:a);
-    const other=[choices[0],cheapest,fastest,...choices].find(c=>c.id!==o.id);
+    const other=[choices[0],o.recommendation==='value'?fastest:cheapest,fastest,...choices].find(c=>c.id!==o.id);
     if(!other)return;
     const deltaCost=Math.round((totalCost(o)-totalCost(other))*10000)/10000;
     const deltaSeconds=seconds(o)-seconds(other);
+    if(o.id===choices[0].id && o.recommendation==='value' && deltaCost<0 && deltaSeconds>0){
+      info.textContent='Hemat '+usd(-deltaCost)+' dengan tambahan waktu '+durationLabel(deltaSeconds)+
+        ' dibanding GPU tercepat ('+gpuName(other)+', '+durationLabel(seconds(other))+', '+usd(totalCost(other))+').';
+      info.hidden=false;
+      return;
+    }
     if(o.id===choices[0].id && o.recommendation==='risk'){
       info.textContent='Vanta mengutamakan mesin tanpa kegagalan teknis terbaru untuk konfigurasi ini.';
       info.hidden=false;
@@ -332,6 +338,7 @@
       el('Selection').textContent=manual?'Pilihan Anda':tooShort?'Waktu mesin tidak cukup':
         extraMinutes>0?'Belum ada GPU yang diperkirakan selesai dalam batas sewa':
         o.estimate?.hostFailures?'Periksa riwayat kegagalan mesin':
+        job.spec?.motionBytes && o.recommendation==='value'?'Lebih hemat dengan sedikit tambahan waktu':
         job.spec?.motionBytes && ['speed','cost'].includes(o.recommendation)?
           (o.recommendation==='cost'?'Tercepat dan paling hemat':'Tercepat dalam anggaran'):'Rekomendasi Vanta';
       const guard=job.maxBudget!=null?o.estimate?.safety:null;
@@ -340,7 +347,7 @@
         ...(o.comparison?[['Hasil pencarian',o.comparison.checked+' penawaran diperiksa · '+o.comparison.eligible+' pilihan sesuai batas']]:[]),
         ...(guard?[['Dengan cadangan',durationLabel(guard.guardedSeconds)+' hingga MP4 · '+usd(guard.guardedCost)+' hingga GPU dilepas']]:[]),
         ['Tarif mesin + disk',rate(o.hour)+'/jam'],
-        ['Transfer masuk dan keluar','Gratis'],
+        ['Transfer masuk dan keluar','Gratis · US$0'],
         ...(job.maxBudget!=null?[['Anggaran per video',rate(job.maxBudget)],
           ['Batas efektif',(durationLabel(windowSeconds)||'0 detik')+' · '+reason]]:
           [['Sewa awal '+job.maxMinutes+' menit',usd(o.hour*job.maxMinutes/60)+' jika dipakai penuh']])]);
@@ -363,6 +370,7 @@
         extraMinutes>0 || o.estimate?.missedMinutes?'Tanpa persetujuan perpanjangan, GPU dilepas saat batas sewa tercapai.':''
       ].filter(Boolean).join(' ');
       pairs(el('Hardware'),[...offerRows(o).slice(1),
+        ...(o.storageHour!=null && o.storageHour>0?[['Disk termasuk dalam tarif',rate(o.storageHour)+'/jam untuk '+o.disk+' GB']]:[]),
         ...(o.estimate?[['Dasar waktu render',relayJob(job)&&!o.estimate.samples&&!o.estimate.h3Samples?(motionJob(job)?'Proyeksi awal. Waktu analisis pose dan render H3 belum terukur pada mesin ini.':'Proyeksi awal. Waktu pelacakan SAM dan H3 Relay belum terukur pada mesin ini.'):renderBasis(o.estimate)]]:[]),
         ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
         ...(relayJob(job)&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+(job.spec.photoGrid?' · 24 FPS · hanya tepi tambahan yang dibuang':' · 24 FPS · ekspor lama 1080p')],
