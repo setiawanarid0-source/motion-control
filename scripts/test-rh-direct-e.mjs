@@ -195,7 +195,7 @@ const invalid=compiled(360,true,768,1366);
   const s=compiled(360,true,768,1366);
   s.bodyReference=getView(768,1366);
   const baseline=directECanvas({...models,source:s});
-  const trial={version:'waist-rgb.1',frames:360,tracked:358,active:150,filled:1,correction:[.01,-.02,0]};
+  const trial={version:'waist-rgb.2',frames:360,tracked:358,active:150,filled:1,correction:[.01,-.02,0]};
   s.torsoInput=trial;
   const revised=directECanvas({...models,source:s});
   assert.deepEqual(directEPlan(s).torsoInput,trial);

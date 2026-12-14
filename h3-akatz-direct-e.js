@@ -41,7 +41,7 @@ async function trialDriver(photo,input,output,frames,view){
     if(count!==frames||![tracked,active,filled].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=frames)||
       tracked<frames*.85||active>tracked||filled>frames*.04||!Array.isArray(correction)||
       correction.length!==3||!correction.every(v=>Number.isFinite(v)&&Math.abs(v)<=.09))throw Error('report');
-    return {version:'waist-rgb.1',frames,tracked,active,filled,correction};
+    return {version:'waist-rgb.2',frames,tracked,active,filled,correction};
   }catch{
     const message='Salinan uji tubuh belum dapat diverifikasi. Referensi belum dikirim ke RunningHub.';
     throw Object.assign(Error(message),{canvasMessage:message});

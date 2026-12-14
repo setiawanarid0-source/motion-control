@@ -204,8 +204,11 @@ def shield(small, labels, p, photo):
     if res is not None:
         valid, tone, (_, y0, _, box_h), span, t, u, _ = res
         dist = cv.distanceTransform(valid.astype(np.uint8), cv.DIST_L2, 3)
-        shade = np.clip(dist / (span * 0.21), 0, 1)
-        level = 0.74 + 0.26 * (1.0 - (1 - shade) ** 2)
+        # Follow the skin boundary smoothly through the entire repair,
+        # including the darker transition from a mark back into clean skin.
+        depth = cv.GaussianBlur(dist, (0, 0), max(1, 0.029 * span))
+        shade = np.clip(depth / (span * 0.29), 0, 1)
+        level = 0.60 + 0.40 * (1.0 - (1 - shade) ** 2)
         gray = cv.cvtColor(small, cv.COLOR_BGR2GRAY).astype(np.float32)
         mid = tone[0] * 0.114 + tone[1] * 0.587 + tone[2] * 0.299
         b, g, r = cv.split(small.astype(np.float32))
@@ -227,19 +230,46 @@ def shield(small, labels, p, photo):
         # boundary pixels only if their cluster has an interior skin seed.
         count, cluster = cv.connectedComponents(ink.astype(np.uint8))
         votes = np.bincount(cluster[ink & (labels == 2)], minlength=count)
-        ink &= votes[cluster] >= max(3, span**2 * 0.00045)
+        # A dark patch near a moving hand can be assigned to fabric.
+        # Require adjacency to the waist and a sizable cluster. Use
+        # narrower changes in that region so the fingers remain visible.
+        gap = cv.distanceTransform(((labels != 2) | ~valid).astype(np.uint8), cv.DIST_L2, 3)
+        contact = np.bincount(cluster[ink & (gap < 0.055 * span)], minlength=count)
+        reliable = votes >= max(3, span**2 * 0.00045)
+        ink &= reliable[cluster] | (contact[cluster] >= max(18, span**2 * 0.002))
         density = cv.GaussianBlur(ink.astype(np.float32), (0, 0), max(1, span * 0.027))
-        effect = smoothstep((density - 0.035) / 0.18)
-        # Feather around the cluster but never cross onto hair or foreground.
-        effect = cv.GaussianBlur(effect, (0, 0), max(1, span * 0.014))
+        # The first render with a narrow repair left a dark inner rim.
+        # Feather on neighbouring clean skin instead of within that rim.
+        proximity = cv.distanceTransform((density < 0.20).astype(np.uint8), cv.DIST_L2, 5)
+        effect = 1 - smoothstep((proximity / span - 0.06) / 0.105)
         edge = cv.GaussianBlur(valid.astype(np.float32), (0, 0), max(0.8, 0.009 * span))
         gate = np.clip(edge * 1.3 - 0.15, 0, 1) * effect
-        gate *= smoothstep((mid * 1.04 - gray) / (0.18 * mid))
-        gate *= smoothstep((row - 0.27) / 0.16)
-        gate *= cv.GaussianBlur((arms == 0).astype(np.float32), (0, 0), max(1, span * 0.025))
+        gate *= smoothstep((mid * 1.16 - gray) / (0.17 * mid))
+        # Near the lower boundary a pink fingertip can run beyond its
+        # detected polygon. Keep the soft chroma edge of that foreground.
+        near_bottom = smoothstep(
+            (np.arange(len(labels), dtype=np.float32)[:, None] - len(labels) + 0.65 * span)
+            / (0.33 * span)
+        )
+        # Also check wrist/hand positions outside the frame. A partially
+        # visible hand can occlude the waist without a visible elbow.
+        wrist_region = np.zeros_like(arms)
+        for j in (15, 16):
+            if p[j, 2] < 0.20:
+                continue
+            for phase in (0, 2, 4, 6):
+                cv.circle(
+                    wrist_region, tuple(p[j + phase, :2].round().astype(int)), round(0.26 * span), 1, -1
+                )
+        wrist_blend = cv.GaussianBlur(wrist_region.astype(np.float32), (0, 0), max(1.0, span * 0.039))
+        # Protect only pink ridges connected to a contrasting lower edge.
+        warm = smoothstep((warmth - 0.11) / 0.07) * smoothstep(
+            (0.095 - (g - b) / np.maximum(gray, 1)) / 0.05
+        )
+        ridge = cv.morphologyEx(warm, cv.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        ridge = cv.GaussianBlur(ridge, (0, 0), max(0.85, 0.009 * span))
+        gate *= 1 - near_bottom * wrist_blend * ridge
         goal = (0.72 * tone + 0.28 * photo) * level[..., None]
-        # Avoid leaving a dark perimeter around a high-confidence patch.
-        gate = np.maximum(gate, (ink & (density > 0.17)).astype(np.float32) * 0.96)
         gate[(labels == 3) | (labels == 1) | (labels == 0) | (arms != 0)] = 0
         raw = np.clip(small + gate[:, :, None] * (goal - small), 0, 255).astype(np.uint8)
     return raw, gate, arms, res is not None
@@ -279,23 +309,31 @@ def align(frame, labels, points, tone, correction):
         t = np.clip(value, 0, 1)
         return t * t * (3 - 2 * t)
 
-    blend = (
-        falloff((r - 0.04) / 0.44)
-        * falloff((2.24 - r) / 0.65)
-        * falloff((0.81 - np.abs(distance)) / 0.34)
-    )
+    blend = falloff((2.24 - r) / 0.65) * falloff((0.87 - np.abs(distance)) / 0.27)
+    # Permit a small horizontal offset at the shoulder line itself. Keep
+    # neck, vertical motion and the whole face clear.
+    sides = falloff((np.abs(distance) - 0.21) / 0.18)
+    ramp = falloff((r - 0.04) / 0.44)
+    lateral = np.maximum(ramp, sides * falloff((r + 0.25) / 0.28))
     # Make changes decay continuously to zero before any occluding edge.
     # A binary cut at a hand boundary leaves visible doubled fingertips.
-    keep = (labels == 3) | (labels == 0) | (labels == 1) | (arms > 0) | (r < 0.03)
+    keep = (
+        (labels == 3)
+        | (labels == 0)
+        | (labels == 1)
+        | (arms > 0)
+        | (r < -0.25)
+        | ((r < 0.03) & (sides == 0))
+    )
     dist = cv.distanceTransform((~keep).astype(np.uint8), cv.DIST_L2, 5)
-    blend *= falloff(dist / (0.32 * span))
+    blend *= falloff(dist / (0.22 * span))
     shoulder, waist, height = correction
-    dx = -(x - center) * blend * (shoulder + (waist - shoulder) * falloff((r - 0.4) / 0.78))
-    dy = -(y - s[1]) * blend * height
+    dx = -(x - center) * blend * lateral * (shoulder + (waist - shoulder) * falloff((r - 0.4) / 0.78))
+    dy = -(y - s[1]) * blend * ramp * height
     # Smaller corrections near borders and moving hands.
     for a in (dx, dy):
         a[:] = cv.GaussianBlur(a, (0, 0), max(1.0, span * 0.074))
-        a *= np.tanh(dist * 0.23 / (np.abs(a) + 1.0e-5))
+        a *= np.tanh(dist * 0.32 / (np.abs(a) + 1.0e-5))
     yf, xf = np.indices((h, w), dtype=np.float32)
     dx = cv.resize(dx, (w, h)) * w / labels.shape[1]
     dy = cv.resize(dy, (w, h)) * h / labels.shape[0]
