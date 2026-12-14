@@ -4,6 +4,7 @@ import {promisify,isDeepStrictEqual as same} from 'node:util';
 import {stat,mkdtemp,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
 import {texturePlan,textureDelivery,prepareMedia,revision} from './vast/texture-e.js';
 import {AKATZ_PROFILE} from './h3-akatz-motion.js';
 import {turbo8GraphForInputs,turbo8TemporalPlan,turbo8ExecutionPlan} from './h3-akatz-turbo8.js';
@@ -29,14 +30,31 @@ export function directESource(direct=texturePlan({frames:360,photoWidth:1080,pho
     totalFrames:s.frames,fps:24,hasAudio:s.hasAudio,duration:s.duration,driverCanvas:[s.driverWidth,s.driverHeight]};
 }
 const run=promisify(execFile);
-export async function prepareDirectEInput(video,mode,image){
+async function trialDriver(photo,input,output,frames,view){
+  try{
+    if(!view?.active)throw Error('photo');
+    const script=fileURLToPath(new URL('./scripts/rh-e60-torso.py',import.meta.url));
+    const {stdout}=await run(process.env.VANTA_FACE_PYTHON||'/opt/vanta-face/bin/python',
+      [script,photo,input,output,String(frames),process.env.VANTA_E60_MODELS||'/opt/vanta-face'],
+      {timeout:90000+frames*1000,maxBuffer:65536,env:{...process.env,OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
+    const {frames:count,tracked,active,interpolated_landmarks:filled,correction}=JSON.parse(stdout);
+    if(count!==frames||![tracked,active,filled].every(n=>Number.isSafeInteger(n)&&n>=0&&n<=frames)||
+      tracked<frames*.85||active>tracked||filled>frames*.04||!Array.isArray(correction)||
+      correction.length!==3||!correction.every(v=>Number.isFinite(v)&&Math.abs(v)<=.09))throw Error('report');
+    return {version:'waist-rgb.1',frames,tracked,active,filled,correction};
+  }catch{
+    const message='Salinan uji tubuh belum dapat diverifikasi. Referensi belum dikirim ke RunningHub.';
+    throw Object.assign(Error(message),{canvasMessage:message});
+  }
+}
+export async function prepareDirectEInput(video,mode,image,{torsoTrial=false}={}){
   const {graph,spec,photo,release:releaseMedia}=await prepareMedia(video,image);
   let dir;
   const release=async()=>{await Promise.all([releaseMedia(),dir&&rm(dir,{recursive:true,force:true})]);};
   try{
     const source=directESource({graph,spec}),[w,h]=source.driverCanvas;
     dir=await mkdtemp(join(tmpdir(),'vanta-rh-e60-'));
-    const target=join(dir,'motion.mp4'),samples=spec.frames*2000;
+    const driver=join(dir,'motion.mp4'),samples=spec.frames*2000;
     // Independent VHS windows must all seek into the same CFR timeline.
     const filter="setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round,"+
       "scale=w='max(1,round(min("+w+","+h+"*dar)))':h='max(1,round(min("+h+","+w+"/dar)))':flags=bicubic,"+
@@ -47,7 +65,9 @@ export async function prepareDirectEInput(video,mode,image){
       '-map','0:v:0','-vf',filter,...(spec.hasAudio?['-map','0:a:0','-af',
         'asetpts=PTS-STARTPTS,aresample=48000,apad=whole_len='+samples+',atrim=end_sample='+samples,
         '-ac','2','-c:a','aac','-b:a','192k']:['-an']),'-c:v','libx264','-threads','2','-preset','fast','-crf','12',
-      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',target],{timeout:240000})]);
+      '-pix_fmt',(w%2||h%2)?'yuv444p':'yuv420p','-movflags','+faststart',driver],{timeout:240000})]);
+    const target=torsoTrial?join(dir,'motion-trial.mp4'):driver;
+    if(torsoTrial)source.torsoInput=await trialDriver(photo,driver,target,spec.frames,bodyReference);
     const {stdout}=await run('ffprobe',[...common,'-show_streams','-of','json',target],{timeout:30000});
     const {streams}=JSON.parse(stdout),v=streams.find(x=>x.codec_type==='video'),a=streams.find(x=>x.codec_type==='audio');
     if(v?.width!==w||v.height!==h||Number(v.nb_frames)!==spec.frames||v.avg_frame_rate!=='24/1'||
@@ -58,7 +78,11 @@ export async function prepareDirectEInput(video,mode,image){
     if(!extension)throw Error('photo');
     return {...source,bodyReference,referenceFile:await file(photo,'photo.'+extension,mime),
       file:await file(target,'motion.mp4','video/mp4'),release};
-  }catch{await release();throw Error('Video atau audio E tidak sesuai timeline 24 FPS. Belum dikirim ke RunningHub.');}
+  }catch(error){
+    await release();
+    if(error.canvasMessage)throw error;
+    throw Error('Video atau audio E tidak sesuai timeline 24 FPS. Belum dikirim ke RunningHub.');
+  }
 }
 
 const scaffold=options=>turbo8GraphForInputs({...options,source:{...options.source,akatzRecipe:'turbo8-texture'}});
@@ -138,6 +162,7 @@ export function directEPlan(source){
   };
   const anchor=view(32),semanticNode=graph[1005].inputs['ref_images.ref_image_1'][0];
   return {...plan,revision:DIRECT_REVISION,sourceRevision:revision,guideFrames:source.direct.spec.guideFrames,
+    ...(source.torsoInput?{torsoInput:source.torsoInput}:{}),
     interpolation:{...plan.interpolation,releaseNode:DIRECT_RELEASE_ID,unloadBeforeRife:true},
     firstFrameGuide:{...plan.firstFrameGuide,padding:anchor.padding,source:'uploaded_photo'},
     textureReference:{anchor,semantic:view(semanticNode),semanticNode},

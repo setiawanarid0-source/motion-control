@@ -12,6 +12,7 @@ import {directECanvas,installDirectECanvas} from '../runninghub-direct-e-canvas.
 import {parseAkatzOptions} from '../h3-akatz-options.js';
 import {bodyView,photoBodyReference} from '../h3-akatz-body-reference.js';
 import {h3NodeClass} from '../runninghub-execution-trace.js';
+execFileSync('python3',['scripts/test-rh-e60-torso.py'],{stdio:'inherit'});
 const models={characterLoraFile:'api-lora-inspection/00000000000000000000000000000000.safetensors',
   turboLoraFile:'api-lora-inspection/11111111111111111111111111111111.safetensors'};
 const compiled=(frames,hasAudio,w,h,timeline)=>directESource(texturePlan({frames,photoWidth:w,photoHeight:h,
@@ -190,6 +191,18 @@ for(const face of [null,detected(800,1200,[320,790,180,270]),detected(1200,800,[
   assert.equal(s.bodyReference.active,false);verify(s);
 }
 const invalid=compiled(360,true,768,1366);
+{
+  const s=compiled(360,true,768,1366);
+  s.bodyReference=getView(768,1366);
+  const baseline=directECanvas({...models,source:s});
+  const trial={version:'waist-rgb.1',frames:360,tracked:358,active:150,filled:1,correction:[.01,-.02,0]};
+  s.torsoInput=trial;
+  const revised=directECanvas({...models,source:s});
+  assert.deepEqual(directEPlan(s).torsoInput,trial);
+  assert.deepEqual(revised.editor.extra.vanta_export.torso_input,trial);
+  delete revised.editor.extra.vanta_export.torso_input;
+  assert.deepEqual(revised,baseline);
+}
 for(const patch of [{width:2048},{height:513},{crop:{x:-1,y:0,width:512,height:512}}]){
   invalid.bodyReference={...getView(768,1366),...patch};
   assert.throws(()=>directEPlan(invalid),/acuan tubuh/);
@@ -231,6 +244,8 @@ try{
   assert.equal((await request('resume',[media[0]],'auto',resumeId)).status,400);
   assert.equal((await request('resume',[],'auto',resumeId)).status,200);
   assert.equal(calls.at(-1).resumeId,resumeId);assert.deepEqual(calls.at(-1).prompt,{});
+  const prior=process.env.VANTA_RH_E60_TORSO_TEST;
+  delete process.env.VANTA_RH_E60_TORSO_TEST;
   for(const audio of [false,true]){
     ff(...(audio?['-f','lavfi','-i','sine=frequency=440:duration=0.5','-c:a','aac']:[]),'-threads','1','-c:v','libx264',video);
     const before=calls.length,download=await request('download',media);
@@ -245,7 +260,15 @@ try{
     assert.equal(calls.at(-1).prompt[1000].inputs.video,'motion.mp4');
     assert.equal(!!calls.at(-1).prompt[490].inputs.audio,audio);
     assert.deepEqual(x.links,calls.at(-1).editor.links);
+    assert.equal(calls.at(-1).editor.extra.vanta_export.torso_input,undefined);
+    process.env.VANTA_RH_E60_TORSO_TEST='1';
+    const blocked=await request('save',media);
+    assert.equal(blocked.status,422);
+    assert.match((await blocked.json()).error,/Salinan uji tubuh/);
+    assert.equal(calls.length,before+3,'no upload or save for an unverifiable trial');
+    delete process.env.VANTA_RH_E60_TORSO_TEST;
   }
+  if(prior!==undefined)process.env.VANTA_RH_E60_TORSO_TEST=prior;
   await new Promise(resolve=>setTimeout(resolve,40));
   assert.deepEqual(fs.readdirSync(dir).sort(),['input.png','test.mp4']);
   assert.ok(!fs.existsSync(calls.at(-2).path));

@@ -75,6 +75,7 @@ export function directECanvas({source=directESource(),imageName='UPLOAD_PHOTO.pn
   group('Diagnostik   /   awal, tengah, akhir',remaining,'#635387');
   editor.extra.ds={scale:.68,offset:[70,130]};
   editor.extra.vanta_export={revision:DIRECT_REVISION,source_revision:s.revision,frames:s.frames,output_frames:s.outputFrames,
+    ...(source.torsoInput?{torso_input:source.torsoInput}:{}),
     has_audio:s.hasAudio,photo:[s.photoWidth,s.photoHeight],driver:[s.driverWidth,s.driverHeight],output:[s.width,s.height],
     fps:24,output_fps:60,guide_frames:s.guideFrames,segments,body_reference:source.bodyReference??{active:false,reason:'template'},
     visual_acceptance:'pending_owner_test'};
@@ -104,7 +105,10 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
       if(action!=='download'&&!account)return res.status(400).json({error:'Pilih satu akun RunningHub aktif untuk menyimpan Canvas.'});
       const models=getModels();
       if(!models.characterLoraFile||!models.turboLoraFile)return res.status(503).json({error:'Kedua LoRA RunningHub harus tersedia di Vanta sebelum ekspor.'});
-      source=image?await prepareDirectEInput(video,'standard',image):directESource();
+      // Only the isolated Canvas save can opt in. Downloads are templates,
+      // and the regular generation path never enables this trial.
+      const torsoTrial=action==='save'&&process.env.VANTA_RH_E60_TORSO_TEST==='1';
+      source=image?await prepareDirectEInput(video,'standard',image,{torsoTrial}):directESource();
       const {frames,outputFrames,hasAudio}=source.direct.spec;
       stage='graph';
       let built=directECanvas({source,...models});
@@ -122,7 +126,7 @@ export function installDirectECanvas({app,upload,getPersistentAccounts,isRunning
         const videoName=await runningHubWeb.upload(account.key,source.file);
         built=directECanvas({source,...models,imageName,videoName});
       }
-      const name='VANTA E60 · '+frames+'f'+(bodyActive?' · Acuan tubuh':image?'':' · Template');
+      const name='VANTA E60 · '+frames+'f'+(source.torsoInput?' · Uji tubuh':bodyActive?' · Acuan tubuh':image?'':' · Template');
       stage='save';
       const saved=await runningHubWeb.saveCanvas(account.key,{editor:built.editor,prompt:image?built.graph:{},name,resumeId});
       res.json({...saved,name,frames,outputFrames,hasAudio,account:account.name,bodyActive});
