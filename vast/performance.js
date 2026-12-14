@@ -40,10 +40,26 @@ function sample(j) {
   const phaseMs={};
   for(const k of phases)if(positive(j.phaseMs?.[k]))phaseMs[k]=j.phaseMs[k];
   const elapsed=deliveryElapsed(j);
+  // Early E v3 wrote no revision. Recognize its original 24 -> 60 fps
+  // job shape on backfill, without guessing a revision for anonymous rows.
+  const legacyRife60=s.revision==null && s.fps===60 && s.outputFrames===Math.floor(s.frames*5/2) &&
+    Number.isSafeInteger(s.cues) && s.cues>=0 && !s.photoGrid && !s.motionBytes && !s.samBytes && !s.photoEncoderBytes;
+  // Both timers start together. A cached or partial download cannot
+  // establish cold-start throughput for a different machine.
+  const prep=j.preparation;
+  const preparation=prep && {
+    complete:positive(prep.total) && prep.done===prep.total,
+    cold:prep.cached===0,
+    ...(positive(prep.bytes)?{bytes:prep.bytes}:{}),
+    ...(positive(prep.modelMs)?{modelMs:prep.modelMs}:{}),
+    ...(positive(prep.installMs)?{installMs:prep.installMs}:{})
+  };
   return {started:j.started,state:j.state,verified,failure,phaseMs,
+    ...(preparation?{preparation}:{}),
     ...(elapsed?{releaseMs:Math.max(0,j.releasedAt-j.started-elapsed)}:{}),
     ...(failure==='timeout'?{leaseExpired:true,deadline:j.deadline}:{}),
     spec:{width:s.width,height:s.height,frames:s.frames,
+      ...(legacyRife60?{legacyRife60:true}:{}),
       ...(typeof s.revision==='string' && /^[a-zA-Z0-9.+_-]{1,120}$/.test(s.revision)?{revision:s.revision}:{}),
       ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
       ...(s.photoGrid?{photoGrid:true,nativeWidth:s.nativeWidth,nativeHeight:s.nativeHeight}:{}),
@@ -52,7 +68,8 @@ function sample(j) {
       ...(positive(s.photoEncoderBytes)?{photoEncoderBytes:s.photoEncoderBytes}:{})},
     offer:{machineId:o.machineId,name:o.name.slice(0,100),gpuCount:o.gpuCount??1,
       memoryProfile:o.memoryProfile.slice(0,64),compact16:!!o.compact16,
-      ...(positive(o.down)?{down:o.down}:{}),...(positive(o.diskBW)?{diskBW:o.diskBW}:{}),
+      ...(positive(o.down)?{down:o.down}:{}),...(positive(o.up)?{up:o.up}:{}),
+      ...(positive(o.diskBW)?{diskBW:o.diskBW}:{}),
       estimatedSeconds:positive(o.estimatedSeconds)?o.estimatedSeconds:undefined,
       estimatedCost:positive(o.estimatedCost)?o.estimatedCost:undefined},
     elapsed,charges:Number.isFinite(j.charges) && j.charges>=0 && j.chargesAt>=j.releasedAt ? j.charges:undefined};

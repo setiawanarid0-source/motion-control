@@ -6,7 +6,9 @@ const baseColdGB=51;
 // Eight verified H3 Relay + SAM 3.1 + RIFE files, measured without a cache.
 // Vast's disk_bw is read bandwidth in decimal MB/s, not download speed.
 const relayWeightsGB=46.4;
+const samBytes=1745546848;
 const extraBytes=s=>s?.motionBytes??s?.samBytes??s?.photoEncoderBytes??0;
+const weightsGB=s=>relayWeightsGB+(extraBytes(s)-samBytes)/1e9;
 const minute=60000;
 const positive=x=>Number.isFinite(x) && x>0;
 const stride=windowFrames-5;
@@ -38,7 +40,60 @@ function work(spec) {
 // account or machine identifiers are required. Other cards are projections.
 const reference={...work({frames:206,width:1080,height:1926}),h3:21.75435,rife:1.40413};
 
-function planRender(offer, target, rows) {
+// Only share phases with an identified 60 FPS worker. An older E or
+// Relay render never supplies a pose, H3, failure or lease-margin sample.
+function phaseHistory(history,offer,spec){
+  if(!spec.motionBytes)return [];
+  return history.filter(({offer:o,spec:s,state,verified,phaseMs:p,elapsed})=>
+    state==='done' && verified && positive(elapsed) && o?.memoryProfile===MEMORY_PROFILE &&
+    o.compact16===offer.compact16 && (o.gpuCount??1)===(offer.gpuCount??1) &&
+    positive(s?.frames) && positive(s.width) && positive(s.height) &&
+    positive(p?.render) && positive(p.rife) && positive(p.transfer) &&
+    Number.isFinite(p.encode??0) && (p.encode??0)>=0 &&
+    (s.legacyRife60===true || s.revision===spec.revision && s.motionBytes===spec.motionBytes ||
+      s.samBytes===samBytes && /^akatz-v1\.5-relay2-(photo-grid\.1|sam31-96ea3407)\+vast-rife60\.1$/.test(s.revision) ||
+      /^akatz-native-1080-turbo8-(baseline-motion-v3|motion-calibration-v1)\+vast-rife60\.2(\.photo-identity\.1)?$/.test(s.revision)));
+}
+
+const sameMachine=(offer,j)=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name;
+function preferLocal(rows,offer){
+  const local=rows.filter(j=>sameMachine(offer,j));
+  return local.length?local:rows;
+}
+const withinFactorTwo=ratio=>ratio>=.5 && ratio<=2;
+// One comparable host gets one vote against two votes for the cold plan.
+// A matching machine has its own measured throughput. Never transfer a
+// cache hit or a partial download to the next lease.
+function calibratedSetup(offer,spec,peers,cold){
+  const candidates=preferLocal(peers.filter(j=>{
+    const p=j.preparation;
+    const payload=p?.bytes/1e9/weightsGB(j.spec);
+    return positive(j.phaseMs.boot) && positive(j.phaseMs.setup) && positive(j.offer.down) &&
+      (sameMachine(offer,j) || withinFactorTwo(offer.down/j.offer.down)) &&
+      (p ? p.complete && p.cold && payload>=.95 && payload<=1.1
+        : sameMachine(offer,j));
+  }),offer);
+  if(!candidates.length)return {minutes:cold};
+  const gb=weightsGB(spec);
+  const times=candidates.map(j=>{
+    const p=j.phaseMs, data=j.preparation;
+    const setup=Math.max(p.setup,j.elapsed-p.render-p.rife-(p.encode||0)-p.transfer-p.boot);
+    const model=Math.min(setup,data?.modelMs || setup);
+    const install=Math.min(setup,data?.installMs || 0);
+    const other=setup-Math.max(model,install);
+    const sourceGB=data?data.bytes/1e9:weightsGB(j.spec);
+    // Use the measured seconds per GB, penalizing slower networking.
+    // A faster advertised link alone cannot promise a faster model server.
+    const scaled=model*gb/sourceGB*Math.max(1,j.offer.down/offer.down);
+    const wire=gb*8e6/offer.down, disk=positive(offer.diskBW)?gb*1e6/offer.diskBW:0;
+    return (p.boot+other+Math.max(install,scaled,wire,disk))/minute;
+  });
+  const local=!!sameMachine(offer,candidates[0]);
+  const weight=local?1:times.length/(times.length+2);
+  return {minutes:cold*(1-weight)+median(times)*weight,samples:times.length,local};
+}
+
+function planRender(offer, target, rows, peers) {
   const dual=offer.gpuCount===2;
   const {segments,modelFrames,outputFrames,pixels}=target;
   const comparable=rows.filter(j=>j.offer.name===offer.name && j.offer.compact16===offer.compact16 &&
@@ -49,10 +104,7 @@ function planRender(offer, target, rows) {
   const sameSize=sameCount.filter(j=>j.spec.width*j.spec.height===pixels && work(j.spec).renderPixels===target.renderPixels &&
     work(j.spec).rifePixels===target.rifePixels && j.spec.frames===target.frames &&
     work(j.spec).modelFrames===modelFrames);
-  const onMachine=rows=>{
-    const local=rows.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId));
-    return local.length?local:rows;
-  };
+  const onMachine=rows=>preferLocal(rows,offer);
   const exact=onMachine(sameSize);
   if(exact.length){
     // Dual-card wall time already includes concurrent RIFE and CPU encoding.
@@ -82,7 +134,14 @@ function planRender(offer, target, rows) {
     const src=work(j.spec);
     return j.phaseMs.render/minute*(target.renderPixels/src.renderPixels)*(modelFrames/src.modelFrames);
   })):reference.h3*modelFrames/reference.modelFrames*factor/(offer.compact16?1:1.35)*(target.motion?1.2:1)+poseMinutes;
-  const rife=measured.length?median(measured.map(j=>{
+  // E v3 used overlapped RIFE on two cards. Only serial tails can be
+  // compared with the current Motion Control worker.
+  const shared=measured.length?[]:onMachine(peers.filter(j=>j.offer.name===offer.name &&
+    (!dual || j.spec.samBytes || j.spec.motionBytes) &&
+    withinFactorTwo(target.rifePixels/work(j.spec).rifePixels) &&
+    withinFactorTwo(outputFrames/work(j.spec).outputFrames)));
+  const tailRows=measured.length?measured:shared;
+  const rife=tailRows.length?median(tailRows.map(j=>{
     const src=work(j.spec);
     return (j.phaseMs.rife+(j.phaseMs.encode||0))/minute*(target.rifePixels/src.rifePixels)*(outputFrames/src.outputFrames);
   })):reference.rife*outputFrames/reference.outputFrames*rifeFactor;
@@ -91,6 +150,7 @@ function planRender(offer, target, rows) {
   const overlap=!target.relay && dual && !sameDual && segments>1 ?
     Math.min(h3*(modelFrames-windowFrames)/modelFrames,rife*(segments-1)/segments) : 0;
   return {samples:0,scaledSamples:measured.length,h3Samples:h3Rows.length,fromSingle:dual && !sameDual && measured.length>0,
+    ...(shared.length?{sharedRifeSamples:shared.length}:{}),...(poseMinutes?{poseMinutes}:{}),
     h3,rife,overlap,sameDual,renderMinutes:h3+rife-overlap};
 }
 
@@ -98,8 +158,9 @@ export function estimateOffer(offer, spec, history=[]) {
   const {down,compact16,hour}=offer;
   // Add exactly the relevant models to each cold-start projection.
   const coldGB=baseColdGB+Math.ceil(extraBytes(spec)/1e8)/10;
-  const readGB=spec.motionBytes ? Math.ceil((relayWeightsGB+(spec.motionBytes-1745546848)/1e9)*10)/10 : relayWeightsGB;
+  const readGB=spec.motionBytes ? Math.ceil(weightsGB(spec)*10)/10 : relayWeightsGB;
   const target=work(spec);
+  const peers=phaseHistory(history,offer,spec);
   // Do not treat measurements from RGB editing as pose-control measurements.
   history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes &&
     !!j.spec?.photoGrid===!!spec.photoGrid && (!spec.motionBytes || j.spec?.revision===spec.revision));
@@ -107,7 +168,8 @@ export function estimateOffer(offer, spec, history=[]) {
   const host=prior.filter(j=>offer.machineId && String(j.offer.machineId)===String(offer.machineId) && j.offer.name===offer.name &&
     (!spec.motionBytes || ((j.offer.gpuCount??1)===(offer.gpuCount??1) && j.offer.compact16===offer.compact16)));
   const downloadMinutes=gb=>gb*8000/Math.max(10,down*.65)/60;
-  const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup))
+  const setups=host.filter(j=>positive(j.phaseMs?.boot) && positive(j.phaseMs.setup) &&
+      (!spec.motionBytes || !j.preparation || j.preparation.cold && j.preparation.complete))
     .map(j=>{
       const p=j.phaseMs;
       // Include measured time from the rent request to boot. Do not add
@@ -130,19 +192,30 @@ export function estimateOffer(offer, spec, history=[]) {
   const diskReadMinutes=spec.photoGrid && !setups.length && positive(offer.diskBW)
     ? readGB*1000/offer.diskBW/60 : 0;
   const networkMinutes=downloadMinutes(coldGB);
-  const setupMinutes=setups.length?median(setups):4+Math.max(networkMinutes,diskReadMinutes);
+  const setup=setups.length?{minutes:median(setups)}:calibratedSetup(offer,spec,peers,4+Math.max(networkMinutes,diskReadMinutes));
+  const setupMinutes=setup.minutes;
   // Free traffic still takes rented time. Include the upload and MP4 check;
   // never include delays settling a bill or archiving after GPU release.
   const deliveries=host.filter(j=>positive(j.phaseMs?.transfer) && positive(j.spec?.frames) &&
     positive(j.spec.width) && positive(j.spec.height)).map(j=>{
     const src=work(j.spec);
-    return j.phaseMs.transfer/minute*(target.outputFrames*target.pixels)/(src.outputFrames*src.pixels);
+    const slowdown=spec.motionBytes && positive(offer.up) && positive(j.offer.up)?Math.max(1,j.offer.up/offer.up):1;
+    return j.phaseMs.transfer/minute*(target.outputFrames*target.pixels)/(src.outputFrames*src.pixels)*slowdown;
   });
   // If unmeasured, allow 5 seconds for handoff and 12 Mb/s of 1080p video
   // at 65% of the listing's uplink. A missing uplink assumes 100 Mb/s.
-  const deliveryMinutes=deliveries.length?median(deliveries):
-    (5+target.outputFrames/60*12*target.pixels/(1080*1920)/(.65*(positive(offer.up)?offer.up:100)))/60;
-  const {renderMinutes,...render}=planRender(offer,target,prior);
+  const coldDelivery=(5+target.outputFrames/60*12*target.pixels/(1080*1920)/(.65*(positive(offer.up)?offer.up:100)))/60;
+  const sharedDeliveries=deliveries.length?[]:preferLocal(peers.filter(j=>
+    withinFactorTwo(target.pixels*target.frames/(j.spec.width*j.spec.height*j.spec.frames)) &&
+    (sameMachine(offer,j) || positive(j.offer.up) && positive(offer.up) && withinFactorTwo(offer.up/j.offer.up))),offer);
+  const projected=sharedDeliveries.map(j=>{
+    const size=target.pixels*target.frames/(j.spec.width*j.spec.height*j.spec.frames);
+    const link=positive(j.offer.up) && positive(offer.up)?Math.max(1,j.offer.up/offer.up):1;
+    return j.phaseMs.transfer/minute*size*link;
+  });
+  const deliveryMinutes=deliveries.length?median(deliveries):projected.length?
+    (sameMachine(offer,sharedDeliveries[0])?median(projected):(2*coldDelivery+projected.length*median(projected))/(2+projected.length)):coldDelivery;
+  const {renderMinutes,...render}=planRender(offer,target,prior,peers);
   const comparable=j=>j.offer?.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
     j.offer.name===offer.name && j.offer.compact16===compact16 && j.spec?.width===spec.width && j.spec.height===spec.height &&
     (j.spec.h3Segments??segmentsFor(j.spec.frames))===target.segments && Math.abs(j.spec.frames-spec.frames)<=spec.frames*.05;
@@ -173,6 +246,8 @@ export function estimateOffer(offer, spec, history=[]) {
   const performance={successes:successes.length,failures:incidents.length,
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
   const estimate={...render,...(spec.photoGrid?{photoGrid:true,renderPixels:target.renderPixels,rifePixels:target.rifePixels}:{}),hostFailures,performance,setupSamples:setups.length,deliverySamples:deliveries.length,
+    ...(setup.samples?{sharedSetupSamples:setup.samples,sharedSetupLocal:setup.local,modelGB:readGB}:{}),
+    ...(projected.length?{sharedDeliverySamples:projected.length}:{}),
     segments:target.segments,modelFrames:target.modelFrames,outputFrames:target.outputFrames,
     ...(diskReadMinutes>networkMinutes?{diskReadMinutes,readGB}:{}),
     coldGB,down,missedMinutes,interrupted};

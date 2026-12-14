@@ -1913,7 +1913,7 @@ test('resource samples are strictly limited and never advance a stalled job, sam
   jobs.save(j,{verified:{fps:60}});assert.equal(view().forecast,null);
 });
 
-test('15s motion respects a custom deadline and recommends a worthwhile saving inside it',async t=>{
+test('15s motion respects a custom deadline and recommends the quickest delivery inside it',async t=>{
   const {spec:src,graph}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
   const limits={maxHour:null,maxMinutes:25,maxBudget:.30};
   const gpu=(id,bw,rate)=>offerInfo({...listing,id,machine_id:id,gpu_name:'RTX 5090',gpu_ram:32000,
@@ -1937,9 +1937,9 @@ test('15s motion respects a custom deadline and recommends a worthwhile saving i
   assert.equal(edge.availability.lowestTotal,miss.availability.lowestTotal);
   inventory.push(fast,quicker);
   const opts=await run();
-  assert.equal(opts.offer.id,fast.id);
-  assert.equal(opts.offer.recommendation,'value');
-  assert.deepEqual(opts.choices.map(o=>o.id),[4,5]);
+  assert.equal(opts.offer.id,quicker.id);
+  assert.equal(opts.offer.recommendation,'speed');
+  assert.deepEqual(opts.choices.map(o=>o.id),[5,4]);
   assert.ok(opts.choices.every(o=>o.estimatedSeconds<1500 && o.estimatedCost<=.30));
   assert.equal((await run(.40)).offer,undefined);
   assert.deepEqual((await run(.75)).choices.map(o=>o.id),[4]);
@@ -1952,7 +1952,7 @@ test('15s motion respects a custom deadline and recommends a worthwhile saving i
   // Re-check just before rental, even when the original offer had qualified.
   const jobs=createVastJobs({dir:root(t),provider,origin:'https://example.org'});
   const j=jobs.createQuote({...quote(),...limits,...opts,spec:src,graph});
-  inventory=[gpu(4,1084,.50)];
+  inventory=[gpu(5,1084,.50)];
   await jobs.generate(j);
   assert.equal(leases,0);assert.equal(j.started,undefined);
   assert.equal(j.state,'expired');
@@ -2053,7 +2053,7 @@ test('15s motion compares all valid hosts including previous offers and preserve
   assert.equal((await find([gpu(96,820,.42)])).offer,undefined);
 });
 
-test('motion requires significant savings for a small delay and never drops a faster cheaper offer',async()=>{
+test('motion prioritizes the fastest delivery, keeps cheaper options and applies the submitted total exactly',async()=>{
   const {spec:src}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
   // Use real cold estimates, with rates set to include the 5-second release.
   const gpu=(id,bw,seconds,cost)=>{
@@ -2064,30 +2064,33 @@ test('motion requires significant savings for a small delay and never drops a fa
     assert.equal(estimate.estimate.safety.totalCost,cost);
     return row;
   };
-  const find=rows=>findGpuOptions({search:async()=>rows},src,null,30,null,['2:1'],undefined,.30);
+  const find=(rows,cap=.35)=>findGpuOptions({search:async()=>rows},src,null,30,null,['2:1'],undefined,cap);
   const fastest=gpu(1,1503,1200,.29);
   const value=gpu(2,1395,1260,.18);
   const lower=gpu(3,1300,1321,.14);
   const better=gpu(4,1505,1199,.13);
   for(const rows of [[fastest,value,lower],[lower,value,fastest],[value,lower,fastest]]){
     const result=await find(rows);
-    assert.deepEqual(result.choices.map(o=>o.id),[2,1,3]);
-    assert.equal(result.offer.recommendation,'value');
+    assert.deepEqual(result.choices.map(o=>o.id),[1,2,3]);
+    assert.equal(result.offer.recommendation,'speed');
     assert.equal(result.offer,result.choices[0]);
     assert.equal((await find([...rows,better])).offer.id,4);
   }
   assert.equal((await find([fastest,gpu(5,1395,1260,.28)])).offer.id,1);
-  assert.equal((await find([fastest,gpu(5,1395,1260,.261)])).offer.id,1); // exact 2:1 tie
-  assert.equal((await find([fastest,gpu(5,1395,1260,.2609)])).offer.id,5);
-  assert.equal((await find([fastest,gpu(6,1301,1320,.14)])).offer.id,6); // exactly +10%
-  assert.equal((await find([fastest,lower])).offer.id,1); // one second past +10%
+  assert.equal((await find([fastest,gpu(5,1395,1260,.2609)])).offer.id,1);
+  assert.equal((await find([fastest,gpu(6,1301,1320,.14)])).offer.id,1);
+  assert.equal((await find([fastest,lower])).offer.id,1);
   assert.equal((await find([fastest,gpu(7,1503,1200,.28)])).offer.id,7);
   assert.equal((await find([fastest,gpu(7,1395,1260,.29)])).offer.id,1);
-  const many=[fastest,gpu(8,1483,1210,.279),gpu(9,1465,1220,.26),gpu(10,1347,1290,.17),lower,value];
+  const quick=gpu(11,1503,1200,.35);
+  const many=[quick,gpu(8,1483,1210,.34),gpu(9,1465,1220,.33),gpu(10,1347,1290,.31),lower,gpu(12,1301,1320,.30)];
+  assert.equal((await find(many,.30)).offer.id,12);
+  assert.equal((await find(many,.2999)).offer.id,3);
+  assert.equal((await find([gpu(11,1503,1200,.3501)])).offer,undefined);
   const ranked=await find(many);
-  assert.equal(ranked.offer.id,2);
+  assert.equal(ranked.offer.id,11);
   assert.equal(ranked.choices.length,5);
-  assert.ok(ranked.choices.some(o=>o.id===1) && ranked.choices.some(o=>o.id===3));
+  assert.deepEqual(ranked.choices.map(o=>o.id),[11,8,9,12,3]);
 });
 
 test('a cheaper faster offer on a short availability page can win and has a hardware deadline',async t=>{
@@ -2145,6 +2148,86 @@ test('a budget-limited fast host can cover its effective lease even when unavail
   assert.ok(rentalWindowMs(picked.choices[1],25,.3)<=975000);
   assert.equal((await provider.search(src,Infinity,picked.offer,25,.30)).length,1);
   assert.equal((await findGpuOptions(provider,src,.75,25,null,[],undefined,.30)).offer,undefined);
+});
+
+test('motion reuses verified Relay phases without copying RGB render, cache, failures or safety margins',t=>{
+  const {spec:src}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const {motionBytes,...grid}=src;
+  const relay={...grid,revision:photoRelayRevision,samBytes:1745546848};
+  const gpu=offerInfo({...listing,gpu_name:'RTX 4090',inet_down:919.6,inet_up:480,disk_bw:5083},src);
+  const options={dir:root(t),provider:{},clock:()=>1e12};
+  const jobs=createVastJobs(options);
+  const j=jobs.createQuote({...quote(),spec:relay,offer:estimateOffer(gpu,relay)});
+  const started=1e12, elapsed=1796000;
+  jobs.save(j,{started,state:'done',verified:{fps:60},releasedAt:started+elapsed+80000,
+    finishedAt:new Date(started+elapsed).toISOString(),
+    preparation:{bytes:46400000000,total:8,cached:0,done:8,installMs:180000,modelMs:430000,secret:'ignored'},
+    phaseMs:{boot:60000,setup:466000,render:1226000,rife:38000,transfer:4000}});
+  const rows=createVastJobs(options).performanceHistory();
+  const [r]=rows;
+  assert.deepEqual(r.preparation,{complete:true,cold:true,bytes:46400000000,installMs:180000,modelMs:430000});
+  assert.equal(r.offer.up,480);
+  const cold=estimateOffer(gpu,src);
+  const local=estimateOffer(gpu,src,rows);
+  assert.equal(local.estimate.sharedSetupSamples,1);
+  assert.equal(local.estimate.sharedSetupLocal,true);
+  assert.equal(local.estimate.sharedRifeSamples,1);
+  assert.equal(local.estimate.sharedDeliverySamples,1);
+  assert.equal(local.estimate.samples,0);
+  assert.equal(local.estimate.h3,cold.estimate.h3);
+  assert.ok(local.estimate.poseMinutes>0);
+  assert.equal(local.estimate.rife,38/60);
+  assert.equal(local.deliveryMinutes,4/60);
+  assert.equal(local.estimate.safety.samples,0);
+  assert.equal(local.estimate.safety.releaseSeconds,5);
+  assert.equal(local.estimate.performance.successes,0);
+  // Model timers overlap installation. Only add the changed model bytes.
+  const expected=528+430*(motionBytes-relay.samBytes)/46400000000;
+  assert.ok(Math.abs(local.setupMinutes*60-expected)<.01);
+  assert.ok(local.setupMinutes<cold.setupMinutes);
+  const other={...gpu,machineId:123};
+  const peer=estimateOffer(other,src,rows);
+  assert.equal(peer.estimate.sharedSetupLocal,false);
+  assert.ok(peer.setupMinutes>local.setupMinutes && peer.setupMinutes<cold.setupMinutes);
+  assert.ok(estimateOffer({...gpu,diskBW:20},src,rows).setupMinutes>40);
+  assert.ok(estimateOffer({...gpu,down:200},src,rows).setupMinutes>30);
+  assert.equal(estimateOffer({...other,name:'RTX 5090'},src,rows).estimate.sharedRifeSamples,undefined);
+  assert.equal(estimateOffer({...other,up:10},src,rows).estimate.sharedDeliverySamples,undefined);
+  assert.equal(estimateOffer({...other,down:100},src,rows).estimate.sharedSetupSamples,undefined);
+  for(const change of [{cold:false},{complete:false},{bytes:100}]){
+    const hit=estimateOffer(gpu,src,[{...r,preparation:{...r.preparation,...change}}]);
+    assert.equal(hit.setupMinutes,cold.setupMinutes);
+    assert.equal(hit.estimate.sharedRifeSamples,1);
+  }
+  for(const change of [{state:'failed'},{verified:false},{elapsed:null},{spec:{...relay,revision:'unknown'}}])
+    assert.deepEqual(estimateOffer(gpu,src,[{...r,...change}]),cold);
+});
+
+test('legacy E v3 telemetry backfills a serial RIFE projection only for identifiable 60 fps jobs',t=>{
+  const {spec:src}=relayPlan({frames:360,photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true});
+  const gpu=offerInfo({...listing,gpu_name:'RTX 5090',inet_down:1600,disk_bw:500},src);
+  const old={frames:360,width:1080,height:1920,duration:15,fps:60,outputFrames:900,cues:0};
+  const options={dir:root(t),provider:{},clock:()=>1e12};
+  const jobs=createVastJobs(options);
+  for(const [i,spec] of [old,{...old,fps:24},{...old,cues:undefined}].entries()){
+    const started=1e12+i*3600000,elapsed=1315000;
+    const j=jobs.createQuote({...quote(),spec,offer:estimateOffer(gpu,spec)});
+    jobs.save(j,{started,state:'done',verified:{fps:60},releasedAt:started+elapsed+9000,
+      finishedAt:new Date(started+elapsed).toISOString(),
+      phaseMs:{boot:60000,setup:350000,render:830000,rife:60000,encode:10000,transfer:5000}});
+  }
+  const history=createVastJobs(options).performanceHistory();
+  assert.equal(history.filter(j=>j.spec.legacyRife60).length,1);
+  const plan=estimateOffer(gpu,src,history);
+  assert.equal(plan.estimate.sharedRifeSamples,1);
+  assert.ok(Math.abs(plan.estimate.rife-70/60*plan.estimate.rifePixels/(1080*1920))<1e-9);
+  assert.equal(plan.estimate.h3,estimateOffer(gpu,src).estimate.h3);
+  const dual={...gpu,gpuCount:2};
+  const parallel=history.map(j=>({...j,offer:dual}));
+  assert.equal(estimateOffer(dual,src,parallel).estimate.sharedRifeSamples,undefined);
+  assert.equal(estimateOffer(gpu,src,parallel).estimate.sharedRifeSamples,undefined);
+  const huge={...src,nativeWidth:2160,nativeHeight:3840,width:2160,height:3840};
+  assert.equal(estimateOffer(gpu,huge,history).estimate.sharedRifeSamples,undefined);
 });
 
 test('motion reserves use complete same-workflow history and cannot borrow old network speeds',t=>{

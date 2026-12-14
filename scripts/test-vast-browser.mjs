@@ -164,34 +164,34 @@ try{
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from(photoFixture,'base64')});
   await page.waitForFunction(()=>document.querySelector('#vastPhotoTarget').textContent.includes('2160 × 3840'));
   await vast.click();
-  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.25');
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.30');
   assert.equal(await minutes.inputValue(),'25');assert.equal(await hour.inputValue(),'');
   await budget.fill('0,22');await minutes.fill('38');
   await photo.setInputFiles({name:'photo1.png',mimeType:'image/png',buffer:Buffer.from('photo')});
   assert.equal(await budget.inputValue(),'0,22');assert.equal(await minutes.inputValue(),'38');
   await page.locator('#vastAuto').click();
-  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'25');
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
   // A 15 s visual track can have a longer container duration (AAC padding).
   // The number on screen and the automatic limits must use the same precision.
   const previewDuration=seconds=>video.evaluate((input,t)=>window.vantaVast.videoReady(input.files[0],t),seconds);
-  for(const [duration,cost,limit] of [[.2,'0.20',20],[5,'0.20',20],[10,'0.25',25],[15,'0.30',30],
-    [20,'0.35',35],[25,'0.40',40],[30,'0.45',45],[60,'0.75',75]]){
+  for(const [duration,cost,limit] of [[.2,'0.25',20],[5,'0.25',20],[10,'0.30',25],[15,'0.35',30],
+    [20,'0.40',35],[25,'0.45',40],[30,'0.50',45],[60,'0.80',75]]){
     await previewDuration(duration);
     assert.equal(await budget.inputValue(),cost);
     assert.equal(await minutes.inputValue(),String(limit));
     assert.equal(await hour.inputValue(),'');
   }
   await previewDuration(15.04644);
-  assert.match(await page.locator('#vastTarget').innerText(),/sebelum 30 menit.*0,30 per video/);
+  assert.match(await page.locator('#vastTarget').innerText(),/di bawah 25 menit.*0,30.*sebelum 30 menit.*0,35 per video/);
   assert.match(await page.locator('#vastDuration').innerText(),/Video 15 detik/);
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'30');
+  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'30');
   await previewDuration(15.12);
-  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'35');
+  assert.equal(await budget.inputValue(),'0.40');assert.equal(await minutes.inputValue(),'35');
   await previewDuration(7.501);
-  assert.equal(await budget.inputValue(),'0.25');assert.equal(await minutes.inputValue(),'25');
+  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'25');
   await video.setInputFiles(clip(21));
   await page.waitForFunction(()=>document.querySelector('#vastMinutes').value==='40');
-  assert.equal(await budget.inputValue(),'0.40');
+  assert.equal(await budget.inputValue(),'0.45');
   assert.equal(uploads.length,0);
   assert.equal(page.url(),initial);
   assert.equal(await page.locator('#view-create input[type="file"]').count(),2);
@@ -621,7 +621,7 @@ try{
   });
   await page.reload();
   await page.getByText(/Periksa batas sewa lalu cari GPU lagi/).waitFor();
-  assert.equal(await budget.inputValue(),'0.30');assert.equal(await minutes.inputValue(),'30');
+  assert.equal(await budget.inputValue(),'0.35');assert.equal(await minutes.inputValue(),'30');
   assert.equal(await hour.inputValue(),'');
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,beforeComparison);
@@ -636,7 +636,7 @@ try{
   },{times:1});
   await page.locator('#vastSearch').click();
   await page.locator('#vastOptions').getByText(/39 menit 5 detik dengan biaya .*0,290/).waitFor();
-  assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.30,30]);
+  assert.deepEqual([submitted.maxHour,submitted.maxBudget,submitted.maxMinutes],[null,.35,30]);
   assert.ok(await page.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,beforeComparison);
   // Simulate time passing on quote searches only. Each scan must use the
@@ -697,7 +697,7 @@ try{
   // The forecast margin is advisory. Keep a valid offer selectable even
   // when the slower scenario would miss the deadline. Never click rent.
   await page.unroute('**/api/vast/quotes',watchQuotes);
-  let valueExample=false;
+  let speedExample=false;
   await page.route('**/api/vast/quotes',route=>{
     const terms=route.request().postDataJSON();
     const base=quotes.at(-1);
@@ -711,13 +711,16 @@ try{
     const a=candidate(501,'RTX 5090',1447,.6566,.2649,.2782);
     a.comparison={checked:19,eligible:2};
     const b=candidate(502,'RTX 4090',1770,.49,.2416,.2538);
-    if(valueExample){
-      const winner=candidate(503,'GPU B',1260,.18*3600/1265,.18,.189);
-      const fastest=candidate(504,'GPU A',1200,.29*3600/1205,.29,.3045);
+    if(speedExample){
+      const cheaper=candidate(503,'GPU B',1260,.29*3600/1265,.29,.3045);
+      const fastest=candidate(504,'GPU A',1200,.33*3600/1205,.33,.3465);
       const cheapest=candidate(505,'GPU C',1500,.16*3600/1505,.16,.168);
-      Object.assign(winner,{recommendation:'value',storageHour:.04,disk:100,comparison:{checked:21,eligible:3}});
+      Object.assign(fastest,{recommendation:'speed',storageHour:.04,disk:100,comparison:{checked:21,eligible:3}});
+      Object.assign(fastest,{setupMinutes:8.5,renderMinutes:11.4,deliveryMinutes:.1});
+      Object.assign(fastest.estimate,{samples:0,scaledSamples:0,h3Samples:0,setupSamples:0,deliverySamples:0,
+        sharedSetupSamples:2,sharedRifeSamples:1,sharedDeliverySamples:1,modelGB:51.3,h3:10.8,poseMinutes:.5,rife:.6,segments:3});
       return route.fulfill({json:{...base,...terms,spec:{...base.spec,motionBytes:6571835378},
-        offer:winner,choices:[winner,fastest,cheapest],state:'quoted',expires:Date.now()+300000}});
+        offer:fastest,choices:[fastest,cheaper,cheapest],state:'quoted',expires:Date.now()+300000}});
     }
     return route.fulfill({json:{...base,...terms,spec:{...base.spec,motionBytes:6571835378},
       offer:a,choices:[a,b],state:'quoted',expires:Date.now()+300000}});
@@ -730,18 +733,25 @@ try{
   await page.locator('#vastList input[value="502"]').check();
   assert.match(await page.locator('#vastLeaseNote').innerText(),/Cadangan waktu terbatas/);
   assert.equal(await page.locator('#vastGenerate').getAttribute('data-action'),'rent');
-  valueExample=true;
+  speedExample=true;
   await page.locator('#vastSearch').click();
-  await page.locator('#vastSelection').getByText(/Lebih hemat dengan sedikit tambahan waktu/).waitFor();
-  assert.match(await page.locator('#vastComparison').innerText(),/Hemat .*0,110 .*1 menit .*GPU tercepat .*GPU A.*20 menit.*0,290/);
+  await page.locator('#vastSelection').getByText('Tercepat dalam anggaran').waitFor();
+  assert.match(await page.locator('#vastSpecs').innerText(),/0,030 di atas target .*0,30/);
+  assert.match(await page.locator('#vastComparison').innerText(),/GPU B.*21 menit.*0,290.*1 menit .*0,040/);
   assert.match(await page.locator('#vastSpecs').innerText(),/Transfer masuk dan keluar\s+Gratis · US\$0/);
   assert.match(await page.locator('#vastHardware').textContent(),/Disk termasuk dalam tarif.*0,04.*100 GB/);
+  const basis=await page.locator('#vastHardware').textContent();
+  assert.match(basis,/RIFE dan MP4 memakai 1 hasil/);
+  assert.match(basis,/8 menit 30 detik/);
+  assert.match(basis,/2 persiapan dengan jaringan sebanding/);
+  assert.match(basis,/30 detik analisis pose/);
+  assert.match(basis,/1 pengiriman sebanding/);
   await page.locator('#vastAlternatives summary').click();
-  assert.match(await page.locator('#vastList').innerText(),/GPU B.*Pilihan Vanta.*GPU A.*Tercepat.*GPU C.*Paling hemat/s);
-  await page.locator('#vastList input[value="504"]').check();
-  assert.match(await page.locator('#vastComparison').innerText(),/0,110 lebih mahal dan 1 menit lebih cepat/);
+  assert.match(await page.locator('#vastList').innerText(),/GPU A.*Pilihan Vanta.*Tercepat.*GPU B.*Tercepat hingga .*0,30.*GPU C.*Paling hemat/s);
+  await page.locator('#vastList input[value="503"]').check();
+  assert.match(await page.locator('#vastComparison').innerText(),/0,040 lebih hemat dan 1 menit lebih lambat/);
   await page.locator('#vastReturn').click();
-  assert.match(await page.locator('#vastGpuName').innerText(),/GPU B/);
+  assert.match(await page.locator('#vastGpuName').innerText(),/GPU A/);
   assert.ok(await page.locator('#vastGenerate').isEnabled());
   assert.equal(generationRequests,beforeComparison);
   assert.equal(uploads.length,2);
@@ -770,7 +780,7 @@ try{
     sessionStorage.setItem(key,JSON.stringify({id,expires,photoName,videoName}));
   });
   await page.reload();
-  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.40');
+  await page.waitForFunction(()=>document.querySelector('#vastBudget').value==='0.45');
   assert.equal(await minutes.inputValue(),'40');
   assert.equal(await hour.inputValue(),'0.85');
   assert.equal(uploads.length,2);assert.equal(quotes.length,searches);
