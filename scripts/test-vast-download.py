@@ -169,6 +169,18 @@ class RenderProcessTest(unittest.TestCase):
         (self.work / 'comfy.log').write_text("SECRET DefaultCPUAllocator: can't allocate memory")
         self.assertIn('alokasi RAM gagal', str(worker.process_error(1, old)))
 
+    def test_direct_e_keeps_only_context_and_rife_and_has_no_relay_rescale(self):
+        manifest={'spec':{'directE':True,'photoGrid':True,'width':1080,'height':1920},
+                  'graph':{'490':{'class_type':'VantaRifeEncode','inputs':{}}},'memoryProfile':'disk'}
+        self.assertEqual({Path(name).name for name in worker.node_repos(manifest)},
+                         {'H3-Motion-Context','ComfyUI-VFI'})
+        self.assertIn('H3-Motion-Context',worker.memory_flags(manifest))
+        self.assertNotIn('h3-relay',worker.memory_flags(manifest))
+        with patch.dict(os.environ,{'VANTA_RELAY_EXPORT':'1080x1920','VANTA_PHOTO_CROP':'1080x1920'}):
+            env=worker.render_env(manifest)
+            self.assertNotIn('VANTA_RELAY_EXPORT',env)
+            self.assertNotIn('VANTA_PHOTO_CROP',env)
+
     def test_relay_loops_use_scoped_nodes_and_distinct_progress(self):
         graph = {'sample': {'class_type':'SamplerCustomAdvanced'},'plan':{'class_type':'H3RelayWindowPlan'}}
         manifest={'spec':{'width':1080,'height':1972},'memoryProfile':'disk','graph':graph}

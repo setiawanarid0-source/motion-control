@@ -1,6 +1,6 @@
 // Akatz HF 96ea3407 and akatz-ai/h3-relay 160187b6 distribute the same API graph.
-// Preserve the immutable upstream template for legacy jobs. All new quotes use
-// the isolated photo/pose graph. Attach delivery only after finish.
+// Preserve the immutable upstream template and pose plans for earlier leases.
+// The active direct E route reuses the media checks with its own planner.
 import { bindPhotoMotion, motionBytes } from './photo-motion.js';
 import { motionLayout,photoLayout,photoRequirements } from './photo-grid.js';
 import { readFileSync } from 'node:fs';
@@ -115,7 +115,7 @@ export function relayDelivery(graph,spec,smallGpu=false) {
       batch_size:smallGpu?1:rife.batch_size}}};
 }
 
-async function inspectVideo(path,photo) {
+async function inspectVideo(path,photo,planner,photoFile) {
   const common=['-v','error','-protocol_whitelist','file'];
   const {stdout}=await run('ffprobe',[...common,'-show_streams','-show_format','-of','json',path],
     {timeout:60000,maxBuffer:1024*1024}).catch(()=>{throw Error('Video referensi tidak dapat dibaca.');});
@@ -123,12 +123,15 @@ async function inspectVideo(path,photo) {
   if(!probe.format?.format_name?.split(',').some(n=>['mov','mp4','matroska','webm'].includes(n)))
     throw Error('Gunakan video MP4, MOV, atau WebM.');
   const src=validateH3Probe(probe,'standard',{maxSeconds:null});
-  if(src.duration>150)throw Error('Durasi melampaui batas 3.592 frame H3 Relay pada 24 FPS.');
+  if(src.duration>150)throw Error('Durasi melampaui batas 3.592 frame H3 pada 24 FPS.');
   const stream=probe.streams.find(s=>s.codec_type==='video');
   const [num,den]=(stream.sample_aspect_ratio||'').split(':').map(Number);
   const sar=Number.isFinite(num/den)&&num/den>0?num/den:1;
   const deg=stream.side_data_list?.find(s=>s.rotation!=null)?.rotation??0;
   const rotated=Math.abs(Math.round(deg))%180===90;
+  const inputs={photoWidth:photo.width,photoHeight:photo.height,hasAudio:src.hasAudio,
+    sourceWidth:rotated?stream.height:stream.width*sar,sourceHeight:rotated?stream.width*sar:stream.height};
+  if(planner)return planner(inputs,path,photoFile);
   // Count decoded timestamps with the exact Relay fps policy, even for VFR.
   // No intermediate lossy file or photo-based resizing of the source video.
   const counted=await run('ffmpeg',[...common,'-nostdin','-threads','2','-i',path,'-map','0:v:0','-an',
@@ -137,22 +140,21 @@ async function inspectVideo(path,photo) {
     .catch(()=>{throw Error('Gagal memeriksa durasi video H3 Relay.');});
   const frames=Number([...counted.stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
   if(!Number.isSafeInteger(frames)||frames<6)throw Error('Perlu setidaknya 6 frame video pada 24 FPS.');
-  return relayPlan({frames,photoWidth:photo.width,photoHeight:photo.height,hasAudio:src.hasAudio,sourceWidth:rotated?stream.height:stream.width*sar,
-    sourceHeight:rotated?stream.width*sar:stream.height});
+  return relayPlan({...inputs,frames});
 }
 
-export async function prepareMedia(video,image) {
+export async function prepareMedia(video,image,planner) {
   const dir=await mkdtemp(join(tmpdir(),'vanta-relay-'));
   const release=()=>rm(dir,{recursive:true,force:true});
   try {
     const photo=await prepareH3Reference(image,join(dir,'reference.png'));
     if(![photo.color.width,photo.color.height].every(n=>n>=64&&n<=8192))
       throw Error('Dimensi foto karakter harus antara 64 dan 8192 piksel.');
-    return {...await inspectVideo(video.path,photo.color),photo:photo.file.path,video:video.path,release};
+    return {...await inspectVideo(video.path,photo.color,planner,photo.file.path),photo:photo.file.path,video:video.path,release};
   } catch(error) {await release();throw error;}
 }
 
-export async function restoreStagedMedia(src,media){
+export async function restoreStagedMedia(src,media,planner){
   // Previously uploaded guides may already be letterboxed or normalized.
   // Re-probe the bytes the worker will receive. Never reuse a previous graph.
   const dir=await mkdtemp(join(tmpdir(),'vanta-relay-'));
@@ -162,7 +164,7 @@ export async function restoreStagedMedia(src,media){
     await media.download(src.video,path);
     await media.download(src.photo,image);
     const photo=await prepareH3Reference({path:image,size:src.photo.size},join(dir,'checked.png'));
-    const {graph,spec}=await inspectVideo(path,photo.color);
+    const {graph,spec}=await inspectVideo(path,photo.color,planner,photo.file.path);
     const {inputBytes,photoName,videoName}=src.spec;
     return {graph,spec:{...spec,inputBytes,photoName,videoName}};
   }finally{await rm(dir,{recursive:true,force:true});}

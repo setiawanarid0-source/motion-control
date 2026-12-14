@@ -65,6 +65,7 @@ function sample(j) {
       ...(typeof s.revision==='string' && /^[a-zA-Z0-9.+_-]{1,120}$/.test(s.revision)?{revision:s.revision}:{}),
       ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
       ...(s.native1080?{native1080:true,peakFrames:s.peakFrames,photoWidth:s.photoWidth,photoHeight:s.photoHeight}:{}),
+      ...(s.directE?{directE:true}:{}),
       ...(s.photoGrid?{photoGrid:true,nativeWidth:s.nativeWidth,nativeHeight:s.nativeHeight}:{}),
       ...(positive(s.motionBytes)?{motionBytes:s.motionBytes,h3Segments:s.h3Segments}:{}),
       ...(positive(s.samBytes)?{samBytes:s.samBytes,h3Segments:s.h3Segments}:{}),

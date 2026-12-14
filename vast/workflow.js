@@ -6,7 +6,7 @@ import { withIntegratedRife60, INTEGRATED_RIFE_ID } from '../integrated-rife.js'
 
 import { motionAssets } from './photo-motion.js';
 import { adapterPath, samModel } from './relay.js';
-export { revision, prepareMedia, restoreStagedMedia } from './relay.js';
+export { revision, prepareMedia, restoreStagedMedia } from './texture-e.js';
 
 const run = promisify(execFile);
 const base = 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/692fad86c2884d799044955bfdcd9a5bdccd98a9/';
@@ -34,7 +34,7 @@ const photoEncoder = {
   bytes:7343591088
 };
 export const models = [...coreModels.map((path,i) => ({path, url: base + path, sha256: hashes[i]})), ...adapters, photoEncoder];
-// The caption and SAM models remain available to their original jobs only.
+// Each revision loads only its own assets. E uses the photo caption model.
 export const relayModels = [...models.slice(0,4), adapters[0], {...adapters[1],path:adapterPath}, samModel];
 export const motionModels=[...relayModels.slice(0,-1),...motionAssets];
 export const textureRevision = 'akatz-native-1080-turbo8-motion-calibration-v1+vast-rife60.2';

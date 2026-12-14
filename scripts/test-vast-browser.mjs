@@ -146,6 +146,7 @@ try{
   assert.deepEqual((await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.workflow))).slice(0,3),['vastAkatzE3','rife60','motionflyHD']);
   assert.match(await vast.textContent(),/Akatz V1.5 · Motion Control/);
   assert.match(await vast.textContent(),/Tanpa upscale atau refine/);
+  assert.match(await vast.textContent(),/Turbo8 Tekstur E · 1080p native · RIFE 60 FPS/);
   assert.equal(await cards.nth(2).getAttribute('aria-pressed'),'true');
   const initial=page.url();
   const photo=page.locator('#referenceImage'),video=page.locator('#videoReference');

@@ -32,7 +32,7 @@ function work(spec) {
   // internal 128-pixel alignment. No second-card discount on serial Relay.
   const grid=!!spec.photoGrid;
   const w=grid?spec.nativeWidth:spec.width,h=grid?spec.nativeHeight:spec.height;
-  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!!(spec.samBytes||spec.motionBytes),motion:!!spec.motionBytes,
+  return {frames:spec.frames,segments,modelFrames,outputFrames,pixels,relay:!spec.directE && !!(spec.samBytes||spec.motionBytes),motion:!spec.directE && !!spec.motionBytes,
     photoGrid:grid,renderPixels:w*h,rifePixels:grid?Math.ceil(w/128)*Math.ceil(h/128)*16384:pixels};
 }
 
@@ -137,7 +137,7 @@ function planRender(offer, target, rows, peers) {
   // E v3 used overlapped RIFE on two cards. Only serial tails can be
   // compared with the current Motion Control worker.
   const shared=measured.length?[]:onMachine(peers.filter(j=>j.offer.name===offer.name &&
-    (!dual || j.spec.samBytes || j.spec.motionBytes) &&
+    (!dual || (!j.spec.directE && (j.spec.samBytes || j.spec.motionBytes))) &&
     withinFactorTwo(target.rifePixels/work(j.spec).rifePixels) &&
     withinFactorTwo(outputFrames/work(j.spec).outputFrames)));
   const tailRows=measured.length?measured:shared;

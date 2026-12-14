@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-grid.js';
-import {priorMotionPlan as relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
+import {revision as poseRevision,priorMotionPlan as relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions, fitsBudget, rentalWindowMs } from '../vast/provider.js';
@@ -850,8 +850,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
   assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
   assert.equal(q.spec.revision,revision);
-  assert.equal(q.spec.h3ModelFrames,22);
-  assert.equal(q.offer.estimate.modelFrames,22);
+  assert.equal(q.spec.h3ModelFrames,124);
+  assert.equal(q.offer.estimate.modelFrames,124);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   // A quoted E v3 graph must not run under a new label or its shorter estimate.
   const staged=studio.jobs.source(receipt.id);
@@ -923,29 +923,28 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
   const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal(manifest.revision,revision);
-  assert.equal(manifest.spec.motionBytes,6571835378);
+  assert.equal(manifest.spec.motionBytes,photoEncoderBytes);
   assert.equal(manifest.spec.samBytes,undefined);
   const py=await call(remote+'/motion_nodes.py',{headers:auth});
   assert.equal(py.status,200);
   assert.match(await py.text(),/class VantaMotionMap/);
-  assert.equal(manifest.spec.photoEncoderBytes,undefined);
-  assert.deepEqual(manifest.graph.reference_conditioning.inputs['ref_images.ref_image_0'],['prepare',2]);
-  assert.deepEqual(manifest.graph.prepare.inputs.photo,['reference',0]);
-  assert.equal(manifest.graph.prepare.class_type,'VantaPhotoRelaySource');
-  assert.equal(manifest.graph.append.class_type,'VantaAppendRelay');
+  assert.equal(manifest.spec.photoEncoderBytes,photoEncoderBytes);
+  assert.equal(manifest.spec.directE,true);
+  assert.deepEqual(manifest.graph[1005].inputs['ref_images.ref_image_1'],['32',0]);
+  assert.deepEqual(manifest.graph[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
+  assert.equal(manifest.graph.timeline.class_type,'VantaEDriver');
+  assert.equal(manifest.graph[1000].class_type,'VantaEWindow');
   assert.ok(manifest.spec.photoGrid);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.nativeWidth,manifest.spec.nativeHeight],[1080,1080,1088,1088]);
   assert.equal(manifest.spec.sourceWidth,96);
-  assert.deepEqual(manifest.graph.vast_finished.inputs.images,['finish',0]);
-  assert.equal(manifest.graph.shift.inputs.shift_video,12);
-  assert.equal(manifest.graph.plan.inputs.history_frames,'18');
-  assert.equal(manifest.graph[86],undefined);
-  assert.ok(manifest.models.some(m=>m.path==='checkpoints/'+manifest.graph.pose_model.inputs.ckpt_name));
-  assert.ok(manifest.models.some(m=>m.path==='diffusion_models/'+manifest.graph.detector.inputs.unet_name));
-  assert.ok(manifest.models.some(m=>m.path==='model_patches/'+manifest.graph.control_patch.inputs.name));
-  assert.equal(manifest.models.some(m=>m.path.includes('sam3.1')),false);
-  assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph.adapter.inputs.lora_name));
-  assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),false);
+  assert.deepEqual(manifest.graph[490].inputs.segments,['vast_part_0',0]);
+  assert.equal(manifest.graph[8].inputs.shift_video,6);
+  assert.equal(manifest.graph[86].class_type,'TextGenerate');
+  assert.deepEqual(manifest.graph[1005].inputs.prompt,['87',0]);
+  assert.deepEqual(manifest.models,models);
+  assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph[7].inputs.lora_name));
+  assert.equal(manifest.models.some(m=>/sam3|pose|controlnet/i.test(m.path)),false);
+  assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),true);
   assert.equal(manifest.hostRamGiB,pair.ram);
   assert.ok(manifest.packages.wheels.length>0);
   for(const [url,sha] of manifest.packages.wheels){
@@ -2713,7 +2712,7 @@ test('1080 H3 plans separate the portrait, pose canvas and output, with identica
     const inputs=nativeInputs(seconds,pw,ph),{graph,spec:s}=nativePlan(inputs);
     const prior=relayPlan(inputs),current=relayDelivery(graph,s);
     assert.equal(prior.spec.revision,priorMotionRevision);
-    assert.equal(s.revision,revision);
+    assert.equal(s.revision,poseRevision);
     assert.notEqual(s.revision,prior.spec.revision);
     assert.deepEqual([s.width,s.height,s.photoWidth,s.photoHeight,s.outputFrames],[w,h,pw,ph,seconds*60]);
     assert.deepEqual(current['490'],relayDelivery(prior.graph,prior.spec)['490']);
@@ -2877,4 +2876,118 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.notEqual(found.offer.id,500);
   assert.ok(found.offer.comparison.scan.capped>0 && found.offer.comparison.scan.incomplete);
   assert.equal(found.offer.comparison.eligible,100);
+});
+
+import {texturePlan,textureDelivery} from '../vast/texture-e.js';
+const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
+
+test('Vast E pins the full direct graph, including ports, parameters, model filenames and final RIFE',()=>{
+  for(const [input,count,edges,digest] of [
+    [directInputs,43,76,'452a8721cc7ff40c3b78584b8f954af1a309134e7f2c11ac14a796be638ddbdb'],
+    [{photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,frames:360,hasAudio:true},
+      54,107,'f80858f969a47437dde3392a33293e5ccdc16a10e0ddcc883ddff74b7438cf1b']
+  ]){
+    const {spec,graph}=texturePlan(input);
+    const actual=textureDelivery(JSON.parse(JSON.stringify(graph)),spec);
+    assert.equal(hash(JSON.stringify(actual)),digest);
+    assert.equal(Object.keys(graph).length,count);
+    assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,edges);
+    assert.equal(graph[86].class_type,'TextGenerate');
+    assert.deepEqual(graph[86].inputs.image,['30',0]);
+    assert.deepEqual(graph[87].inputs.string_b,['86',0]);
+    assert.deepEqual(graph[1008].inputs.image,['32',0]);
+    assert.deepEqual(graph[1048].inputs.audio,['1040',2]);
+    assert.equal(graph[1048].inputs.image,undefined);
+    assert.deepEqual(graph[1047].inputs.context_latent,['1011',0]);
+    assert.equal(graph[1047].inputs.hold,'pinned');
+    assert.equal(graph[1047].inputs.context_length,'5');
+    assert.equal(graph[41].inputs.steps,8);
+    assert.equal(graph[40].inputs.sampler_name,'er_sde');
+    assert.deepEqual([graph[8].inputs.shift_video,graph[8].inputs.shift_audio],[6,3]);
+    assert.deepEqual([graph[1009].inputs.noise_seed,graph[1049].inputs.noise_seed],[1874,7131]);
+    assert.deepEqual([spec.width,spec.height,spec.fps],[1080,1920,60]);
+    assert.equal(graph[490].inputs.batch_size,2);
+    assert.equal(textureDelivery(graph,spec,true)[490].inputs.batch_size,1);
+    assert.equal(estimateOffer({hour:.6,down:800,memoryBandwidth:1000,gpuCount:2},spec).estimate.poseMinutes,undefined);
+    assert.ok(!Object.values(graph).some(n=>/pose|controlnet|sam3|upscale|refine|relay|mask|VHS_/i.test(n.class_type)));
+  }
+});
+
+test('direct E consumes every frame once after trimming the pinned overlap and technical tail',()=>{
+  for(const frames of [6,24,123,124,125,168,206,243,244,360,362,363,504,720,1440,3592]){
+    for(const hasAudio of [true,false]){
+      const {spec,graph}=texturePlan({...directInputs,frames,hasAudio,photoWidth:1440,photoHeight:2560});
+      const ordered=Object.entries(graph).filter(([,n])=>n.class_type==='VantaEWindow');
+      assert.equal(ordered.length,spec.h3Segments);
+      let total=0;
+      for(const [index,[id,n]] of ordered.entries()){
+        const b=Number(id),ref=graph[b+5].inputs,ctx=index?5:0,part=graph['vast_part_'+index].inputs;
+        assert.deepEqual(n.inputs.source,['timeline',0]);
+        assert.equal(n.inputs.count,Math.min(124,frames-total+ctx));
+        assert.deepEqual(ref.prompt,['87',0]);
+        assert.deepEqual(ref['ref_images.ref_image_1'],['31',0]);
+        assert.deepEqual(ref['ref_videos.ref_video_1'],[String(n.inputs.count===124?b:b+3),0]);
+        assert.equal(graph[b+2]?.inputs.amount??0,124-n.inputs.count);
+        assert.deepEqual(ref['ref_video_audios.ref_video_audio_1'],hasAudio?[id,1]:undefined);
+        assert.equal(graph[b+10].inputs.cfg,1);
+        if(index){
+          assert.equal(graph[b+8]?.inputs.image,undefined);
+          assert.equal(graph[b+7].inputs.context_length,'5');
+          assert.deepEqual(graph[b+7].inputs.context_latent,[String(Number(ordered[index-1][0])+11),0]);
+          assert.deepEqual(n.inputs.start,['vast_part_'+(index-1),1]);
+          assert.equal(graph[n.inputs.start[0]].inputs.next_start,total-5);
+        }
+        assert.equal(part.start_frame,ctx);
+        assert.equal(part.frame_count,n.inputs.count-ctx);
+        total+=part.frame_count;
+      }
+      assert.equal(total,frames);
+      assert.equal(graph[490].inputs.audio,hasAudio);
+      assert.equal(graph[490].inputs.output_frames,Math.floor(frames*2.5));
+      assert.equal(graph[490].inputs.model_name,'flownet.pkl');
+    }
+  }
+  for(const frames of [5,3593])assert.throws(()=>texturePlan({...directInputs,frames}));
+});
+
+test('timed guides require a near-identical return, never attach to a seam or use driver pixels',()=>{
+  const size=96*96,still=Buffer.from(Array.from({length:size},(_,i)=>i%200));
+  const thumbnails=Buffer.alloc(206*size);
+  for(const i of [1,60,123,130,170,203])for(const k of [i-1,i,i+1])still.copy(thumbnails,k*size);
+  for(const hasAudio of [true,false]){
+    const {graph,spec}=texturePlan({...directInputs,hasAudio},{still,thumbnails});
+    assert.deepEqual(spec.guideFrames,[60,170]);
+    assert.deepEqual(graph.e_guide_0.inputs.positive,['1008',0]);
+    assert.deepEqual(graph.e_guide_1.inputs.positive,[hasAudio?'1048':'1047',0]);
+    assert.deepEqual(graph.e_guide_1.inputs.image,['32',0]);
+    assert.equal(graph.e_guide_1.inputs.frame_idx,51);
+    assert.deepEqual(graph[1050].inputs.positive,['e_guide_1',0]);
+    assert.deepEqual(graph[1050].inputs.negative,['e_guide_1',0]);
+    assert.deepEqual(textureDelivery(graph,spec),graph);
+    for(const guideFrames of [[5],[123],[124],[200],[170,60],[60,60]])
+      assert.throws(()=>textureDelivery(graph,{...spec,guideFrames}));
+  }
+  for(const i of [60,170])thumbnails[i*size+4720]=255;
+  assert.deepEqual(texturePlan(directInputs,{still,thumbnails}).spec.guideFrames,[]);
+  assert.deepEqual(texturePlan(directInputs,{still,thumbnails:Buffer.concat(Array(206).fill(still))}).spec.guideFrames,[]);
+});
+
+test('direct E rejects any foreign node, changed port, caption, grid or timeline before a quote and a lease',()=>{
+  const {graph,spec}=texturePlan(directInputs);
+  for(const [id,n] of Object.entries(graph)){
+    const changed=structuredClone(graph);
+    changed[id].class_type='ForeignNode';
+    assert.throws(()=>textureDelivery(changed,spec));
+    for(const [key,value] of Object.entries(n.inputs)){
+      if(!Array.isArray(value))continue;
+      const rewired=structuredClone(graph);
+      rewired[id].inputs[key][1]+=1;
+      assert.throws(()=>textureDelivery(rewired,spec));
+    }
+  }
+  for(const delta of [{revision:poseRevision},{frames:205},{directE:false},{h3Segments:4},{outputFrames:520},{photoEncoderBytes:0},{nativeWidth:1024}])
+    assert.throws(()=>textureDelivery(graph,{...spec,...delta}));
+  const {graph:wide}=texturePlan({...directInputs,photoWidth:4096,photoHeight:1024});
+  assert.deepEqual([wide[33].inputs.width,wide[33].inputs.height],[1920,480]);
+  assert.equal(wide[32].inputs.top+wide[32].inputs.bottom,1088-480);
 });

@@ -40,7 +40,7 @@ try:
     else:
         raise TimeoutError('ComfyUI did not start')
     missing = ({n['class_type'] for n in graph.values()} |
-               {'VantaMotionMap','VantaMotionPrompt','RTDETR_detect','SDPoseKeypointExtractor',
+               {'VantaEDriver','VantaEWindow','VantaMotionMap','VantaMotionPrompt','RTDETR_detect','SDPoseKeypointExtractor',
                 'MiniMaxH3FunControlNetApply','ModelPatchLoader','VantaPhotoRelaySource','VantaAppendRelay','VantaStoreSegment', 'VantaRifeEncode', 'RIFEInterpolation'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing Relay nodes: {missing}')

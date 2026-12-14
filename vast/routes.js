@@ -12,7 +12,8 @@ import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, D
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { photoRequirements } from './photo-grid.js';
-import { relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
+import {textureDelivery} from './texture-e.js';
+import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
 
 const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
@@ -221,7 +222,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const {spec,graph}=await planFor(src);
     // Validate the complete saved binding before searching, even if a quote
     // was restored from a former release. No provider action on a mismatch.
-    relayDelivery(graph,spec);
+    textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
     jobs.source(src.id);
@@ -237,7 +238,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
     if(!selected.started && selected.spec.revision!==revision)
       throw bad('Workflow sudah diperbarui ke Akatz Motion Control 1080p. Cari GPU lagi dengan referensi tersimpan.',410);
-    if(!selected.started)relayDelivery(jobs.graph(selected),selected.spec);
+    if(!selected.started)textureDelivery(jobs.graph(selected),selected.spec);
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
@@ -274,7 +275,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment(([revision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':j.spec.revision===textureRevision?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment(([poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -307,11 +308,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/motion_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./motion_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
-    const graph=jobs.graph(j), relay=[revision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
-    const toRun=relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
+    const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
+    const direct=j.spec.revision===revision;
+    const toRun=direct?textureDelivery(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
-      memoryProfile:(compact||relay)?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
-      graph:toRun,models:[revision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
+      memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
+      graph:toRun,models:[poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{

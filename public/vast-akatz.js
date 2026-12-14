@@ -6,12 +6,13 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
-  const currentMotion=job=>job.spec?.revision==='akatz-v1.5-relay2-motion1080.1+vast-rife60.1';
-  const motionJob=job=>currentMotion(job) || job.spec?.revision==='akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
+  const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
+  const pose1080=job=>job.spec?.revision==='akatz-v1.5-relay2-motion1080.1+vast-rife60.1';
+  const motionJob=job=>pose1080(job) || job.spec?.revision==='akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const hardwareText=r=>(r.provisional?'Profil awal, mulai ':'Kelas ')+r.vramGiB+' GB VRAM per GPU · RAM ≥ '+r.ramGiB+' GiB · disk ≥ '+r.diskGB+' GB';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
-  const workflow=job=>currentMotion(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
+  const workflow=job=>currentMotion(job)?'Akatz V1.5 · Turbo8 Tekstur E · 1080p · 60 FPS':pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
     boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
@@ -241,7 +242,7 @@
     if(e.samples)return 'Median '+e.samples+' render selesai dengan GPU, jumlah kartu, jumlah frame dan ukuran setara.';
     if(e.scaledSamples)return 'Proyeksi dari '+e.scaledSamples+' render '+(e.fromSingle?'1× GPU':'dengan konfigurasi serupa')+
       ', disesuaikan dengan beban video ini.'+(e.fromSingle?' Waktu 2× GPU belum terukur untuk tugas ini.':'');
-    if(e.sharedRifeSamples)return 'H3 dan pose masih perkiraan awal. RIFE dan MP4 memakai '+e.sharedRifeSamples+' hasil pada GPU sejenis, disesuaikan dengan ukuran dan jumlah frame.';
+    if(e.sharedRifeSamples)return (currentMotion(job)?'H3':'H3 dan pose')+' masih perkiraan awal. RIFE dan MP4 memakai '+e.sharedRifeSamples+' hasil pada GPU sejenis, disesuaikan dengan ukuran dan jumlah frame.';
     if(e.h3Samples)return 'Waktu H3 diproyeksikan dari '+e.h3Samples+' render. RIFE masih perkiraan awal.';
     if(motionJob(job))return 'Proyeksi awal. Waktu analisis pose dan render H3 belum terukur pada mesin ini.';
     if(relayJob(job))return 'Proyeksi awal. Waktu pelacakan SAM dan H3 Relay belum terukur pada mesin ini.';
@@ -398,8 +399,10 @@
         ...(o.storageHour!=null && o.storageHour>0?[['Disk termasuk dalam tarif',rate(o.storageHour)+'/jam untuk '+o.disk+' GB']]:[]),
         ...(o.estimate?[['Dasar waktu render',renderBasis(job,o.estimate)]]:[]),
         ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
-        ...(relayJob(job)&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+(job.spec.photoGrid?' · 24 FPS · hanya tepi tambahan yang dibuang':' · 24 FPS · ekspor lama 1080p')],
-          ['Subjek',motionJob(job)?'Foto · gerakan dan ekspresi dari video':'SAM 3.1 · orang terbesar pada frame pertama']]:[]),
+        ...((currentMotion(job)||relayJob(job))&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+(job.spec.photoGrid?' · 24 FPS · hanya tepi tambahan yang dibuang':' · 24 FPS · ekspor lama 1080p')],
+          ['Subjek',currentMotion(job)?'Foto · gerak, mimik dan kamera langsung dari video':motionJob(job)?'Foto · gerakan dan ekspresi dari video':'SAM 3.1 · orang terbesar pada frame pertama']]:[]),
+        ...(currentMotion(job)?[['Panduan foto',job.spec.guideFrames?.length?
+          'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):'Awal · foto tetap menjadi referensi di setiap segmen']]:[]),
         ['Pembagian tugas',relayJob(job)&&o.gpuCount===2?'GPU 1 menyelesaikan H3, lalu GPU 2 menjalankan RIFE. CPU menyandikan MP4.':o.gpuCount===2?'GPU 1 merender H3. GPU 2 memulai RIFE setelah segmen pertama. CPU menyandikan MP4.':
           'GPU menjalankan H3 lalu RIFE. CPU menyandikan MP4.'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
@@ -416,7 +419,7 @@
               ', disesuaikan untuk sekitar '+number(o.estimate.modelGB)+' GB model, jaringan, dan disk.':
             o.estimate.diskReadMinutes?'Mesin perlu sekitar 4 menit untuk mulai. Membaca '+number(o.estimate.readGB)+' GB model dari disk diperkirakan perlu '+number(o.estimate.diskReadMinutes)+' menit. Waktu unduh yang lebih singkat sudah termasuk.':
             'Asumsi mesin baru, 4 menit + sekitar '+o.estimate.coldGB+' GB pada 65% dari '+number(o.estimate.down)+' Mbps. Cache dapat mempercepat persiapan.']]:[]),
-        ...(o.estimate?.h3!=null?[['Perkiraan H3'+(job.spec.motionBytes?' dan pose':''),number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'+
+        ...(o.estimate?.h3!=null?[['Perkiraan H3'+(motionJob(job)?' dan pose':''),number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'+
           (o.estimate.poseMinutes?' · termasuk sekitar '+durationLabel(Math.round(o.estimate.poseMinutes*60))+' analisis pose':'')],
           [o.estimate.sameDual?'Sisa RIFE dan MP4':'Perkiraan RIFE dan MP4',number(o.estimate.rife)+' menit'],
           ...(!relayJob(job) && o.gpuCount===2 && !o.estimate.sameDual?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),

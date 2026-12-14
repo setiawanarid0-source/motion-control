@@ -181,23 +181,23 @@ def run_rife(output, progress, guide, models):
 
 
 # A single worker owns exactly one Comfy prompt and one private temp directory.
-def _file_frames(prefix, count, h, w):
+def _file_frames(prefix, count, h, w, *, rgb8=False):
     import folder_paths
     import torch
     with tempfile.NamedTemporaryFile(dir=folder_paths.get_temp_directory(), prefix=prefix,
-                                     suffix='.rgbf', delete=False) as f:
-        f.truncate(count*h*w*12)
+                                     suffix='.rgb8' if rgb8 else '.rgbf', delete=False) as f:
+        f.truncate(count*h*w*(3 if rgb8 else 12))
         path = f.name
-    return torch.from_file(path, shared=True, size=count*h*w*3, dtype=torch.float32).view(count, h, w, 3)
+    return torch.from_file(path, shared=True, size=count*h*w*3, dtype=torch.uint8 if rgb8 else torch.float32).view(count, h, w, 3)
 
 
-def _photo_guide(path, width, height, count, audio):
+def _photo_guide(path, width, height, count, audio, *, direct=False):
     """Fit the motion guide only. The still and generated pixels never enter this filter."""
     import numpy as np
     import torch
-    w, h = (width+31)//32*32, (height+31)//32*32
+    w, h = (width,height) if direct else ((width+31)//32*32, (height+31)//32*32)
     left, top = (w-width)//2, (h-height)//2
-    images = _file_frames('vanta-guide-', count, h, w)
+    images = _file_frames('vanta-guide-', count, h, w, rgb8=direct)
     # On Linux the mapping remains valid until the last consuming tensor goes away.
     Path(images.untyped_storage().filename).unlink()
     base = ['ffmpeg','-v','error','-nostdin','-protocol_whitelist','file','-threads','2',
@@ -216,6 +216,11 @@ def _photo_guide(path, width, height, count, audio):
                 if proc.stdout.readinto(buf) != len(buf):
                     raise ValueError('Video gerak lebih pendek dari hasil pemeriksaan awal.')
                 canvas = images[i].numpy()
+                if direct:
+                    # E has its own video grid inside H3. Keep the source
+                    # unpadded and expand only the requested window to float.
+                    canvas[:] = frame
+                    continue
                 visible = canvas[top:top+height,left:left+width]
                 np.multiply(frame, 1/255, out=visible, dtype=np.float32)
                 canvas[top:top+height,:left] = visible[:,:1]
@@ -236,6 +241,45 @@ def _photo_guide(path, width, height, count, audio):
         samples = np.frombuffer(pcm,dtype='<f4').reshape(-1,2).T[:,:count*2000]
         wave[0,:,:samples.shape[1]].numpy()[:] = samples
     return images, {'waveform':wave,'sample_rate':48000}
+
+
+class VantaEDriver:
+    @classmethod
+    def INPUT_TYPES(cls):
+        dim = ('INT', {'min':1,'max':1920})
+        return {'required':{'video':('VIDEO',),'width':dim,'height':dim,
+                            'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)}}
+    RETURN_TYPES = ('VANTA_E_SOURCE',)
+    FUNCTION = 'decode'
+    CATEGORY = 'Vanta'
+
+    def decode(self, video, width, height, frames, audio):
+        path = video.get_stream_source()
+        if not isinstance(path, str) or any(video.get_active_trim_window()):
+            raise ValueError('E memerlukan video referensi utuh.')
+        return (_photo_guide(path,width,height,frames,audio,direct=True),)
+
+
+class VantaEWindow:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required':{'source':('VANTA_E_SOURCE',),'start':('INT',{'min':0,'max':3591}),
+                            'count':('INT',{'min':6,'max':124}),'context':('INT',{'min':0,'max':5})}}
+    RETURN_TYPES = ('IMAGE','AUDIO','AUDIO')
+    FUNCTION = 'window'
+    CATEGORY = 'Vanta'
+
+    def window(self, source, start, count, context):
+        frames, track = source
+        end = start+count
+        if (start < 0 or end > len(frames) or count != min(124,len(frames)-start)
+                or start % 119 or context != (5 if start else 0) or count <= context):
+            raise ValueError('Rentang gerak dan konteks E tidak cocok.')
+        # 48 kHz / 24 fps. Pair the complete window with the video reference
+        # and guide only newly generated audio after the pinned context.
+        def audio(offset):
+            return {'waveform':track['waveform'][...,offset*2000:end*2000], 'sample_rate':48000}
+        return frames[start:end].float().div_(255), audio(start), audio(start+context)
 
 
 class VantaPhotoRelaySource:
@@ -389,7 +433,8 @@ class VantaRifeEncode:
         return result_ui(output)
 
 
-NODE_CLASS_MAPPINGS = {'VantaPhotoRelaySource':VantaPhotoRelaySource,
+NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
+                       'VantaPhotoRelaySource':VantaPhotoRelaySource,
                        'VantaAppendRelay':VantaAppendRelay,'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
 
 
