@@ -195,3 +195,19 @@ assert.deepEqual(captured,[{taskId:'2113333333333333333',text:'private photo inv
 assert.ok(!JSON.stringify(privateLog).includes('private photo inventory'));
 const ordinaryTrace=createExecutionTrace({taskId:'2113333333333333334',plan:{revision:'motion-transfer-native-1080-v6',inferenceProfile:'native-fun-global4-face-attributes'},emit:e=>privateLog.push(e),diagnosticText:e=>captured.push(e)});
 ordinaryTrace.message(captionEvent('495',['must not be captured']));assert.equal(captured.length,1);
+
+// E60 uses its own name and dynamically compiled node map. A missed name
+// prevents even a valid stream from opening. No live socket is used here.
+const {DIRECT_NAME,DIRECT_BODY_NAME,DIRECT_REVISION,DIRECT_PREVIOUS_REVISION}=await import('../h3-akatz-direct-e.js');
+for(const [workflow,revision] of [[DIRECT_NAME,DIRECT_PREVIOUS_REVISION],[DIRECT_NAME,DIRECT_REVISION],[DIRECT_BODY_NAME,DIRECT_REVISION]]){
+  const records=[],watch=createH3ExecutionMonitor({WebSocketImpl:Socket,now:()=>clock,log:r=>records.push(r)});
+  const inputDiagnostics={revision,nodeClasses:{1051:'SamplerCustomAdvanced',760060:'RIFEInterpolation'}};
+  assert.equal(watch.observe({...task,workflow,inputDiagnostics},url),true);
+  const socket=Socket.instances.at(-1);
+  const fire=(type,node)=>socket.listeners.message({data:JSON.stringify({type,data:{node}})});
+  fire('executing','1051');clock+=3200;fire('executing','760060');clock+=450;fire('execution_success',null);
+  assert.deepEqual(records.filter(r=>r.event==='node_end').map(r=>[r.nodeClass,r.observedSeconds,r.partial]),
+    [['SamplerCustomAdvanced',3.2,false],['RIFEInterpolation',.45,false]]);
+  assert.ok(socket.closed);
+  watch.closeAll();
+}

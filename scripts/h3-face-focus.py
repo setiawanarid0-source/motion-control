@@ -37,7 +37,7 @@ def crop_for_face(box, width, height):
     return None
 
 
-def detect(filename, model_path):
+def detect(filename, model_path, *, bounds=False):
     with Image.open(filename) as raw:
         image = np.asarray(ImageOps.exif_transpose(raw).convert('RGB'))[..., ::-1].copy()
     height, width = image.shape[:2]
@@ -69,13 +69,18 @@ def detect(filename, model_path):
     keep = np.asarray(cv2.dnn.NMSBoxes(boxes, scores, .75, .3)).reshape(-1)
     if len(keep) != 1:
         return None  # never silently select a different person in a group
+    if bounds:
+        # E60 locates a view below the chin in the same oriented source.
+        # Never report landmarks, face embeddings or a different person's box.
+        return dict(box=boxes[int(keep[0])], size=[width, height],
+                    confidence=round(scores[int(keep[0])], 4))
     crop = crop_for_face(boxes[int(keep[0])], width, height)
     return dict(crop, confidence=round(scores[int(keep[0])], 4)) if crop else None
 
 
 if __name__ == '__main__':
     try:
-        print(json.dumps({'face': detect(sys.argv[1], sys.argv[2])}))
+        print(json.dumps({'face': detect(sys.argv[1], sys.argv[2], bounds=sys.argv[3:] == ['--bounds'])}))
     except Exception:
         # Optional identity focus never rewrites the source or blocks a job.
         print(json.dumps({'face': None, 'reason': 'detector_unavailable'}))
