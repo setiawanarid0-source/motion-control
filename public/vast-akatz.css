@@ -71,8 +71,12 @@
 #vastHistoryLink { display: block; margin-top: 6px; color: var(--studio-focus,#bbff52); font-weight: 600; }
 :is(#vastChoices,#vastOjChoices) { margin: 12px 0; border: 0; padding: 0; min-width: 0; }
 :is(#vastChoices,#vastOjChoices) legend { margin-bottom: 8px; padding: 0; font-size: 14px; font-weight: 700; }
-#vastOjRequirements { border-block: 1px solid var(--studio-border); margin: 12px 0; }
-#vastOjRequirements summary { cursor: pointer; padding: 12px 0; font-size: 14px; line-height: 20px; font-weight: 600; }
+#vastOjRequirements { border-top: 1px solid var(--studio-border); margin-top: 12px; }
+#vastOjLease { border-block: 1px solid var(--studio-border); margin-bottom: 12px; }
+#vastOjLeaseTime { color: var(--studio-focus,#bbff52); font-variant-numeric: tabular-nums; }
+#vastOjLease label { display: grid; grid-template-columns: 1fr minmax(76px, 30%); align-items: center; gap: 12px; font-size: 14px; }
+#vastOjMinutes { font-size: 16px; margin: 0; }
+#vastOjSettings summary { cursor: pointer; padding: 12px 0; font-size: 14px; line-height: 20px; font-weight: 600; }
 #vastOjChoices legend { margin-bottom: 0; font-size: 16px; }
 #vastOjChoices:disabled label { opacity: .7; cursor: default; }
 #vastOjList strong, #vastOjList b { font-size: 14px; }

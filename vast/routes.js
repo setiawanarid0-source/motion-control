@@ -170,6 +170,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(name!=='openjutsu')throw bad('Workflow Vast.ai tidak dikenal.');
     try{return ojSettings(req.body);}catch(error){throw bad(error.message);}
   }
+  function checkOjPriceFields(body){
+    // An old tab may still send a spending limit. Never silently ignore it.
+    if([body?.maxBudget,body?.maxHour].some(v=>v!=null && String(v).trim()))
+      throw bad('Formulir OpenJutsu sudah diperbarui. Muat ulang halaman dan pilih GPU lagi.',409);
+  }
   async function planFor(src,options){
     if(options){
       // Raw media stays in storage. Only the signed Vast worker probes it.
@@ -220,9 +225,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.post('/quotes',requireReady,upload,async(req,res)=>{
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
+    const options=settings(req);
+    if(options)checkOjPriceFields(req.body);
     // Older clients explicitly rented by hourly rate alone. Never silently
     // reinterpret their saved limit as an unlimited hourly search.
-    const hasBudget=Object.hasOwn(req.body ?? {},'maxBudget');
+    const hasBudget=!options && Object.hasOwn(req.body ?? {},'maxBudget');
     const budget=String(req.body?.maxBudget ?? '').trim().replace(',','.');
     const maxBudget=hasBudget?Number(budget):undefined;
     if(hasBudget && (!['number','string'].includes(typeof req.body.maxBudget) ||
@@ -230,7 +237,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         !(maxBudget>0) || !Number.isSafeInteger(Math.round(maxBudget*100))))
       throw bad('Isi anggaran total dalam USD dengan maksimal dua angka desimal.');
     const hourly=String(req.body?.maxHour ?? '').trim().replace(',','.');
-    const maxHour=hourly?Number(hourly):hasBudget?null:DEFAULT_MAX_HOUR;
+    const maxHour=options?null:(hourly?Number(hourly):hasBudget?null:DEFAULT_MAX_HOUR);
     const requested=req.body?.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
     const maxMinutes=typeof requested==='string' && /^\d+$/.test(requested.trim())?Number(requested):requested;
     if((req.body?.maxHour!=null && !['number','string'].includes(typeof req.body.maxHour)) ||
@@ -240,19 +247,18 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
     const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
     // Only a new quote may change recipes. Keep running leases on their saved graph.
-    const {spec,graph}=await planFor(src,settings(req));
+    const {spec,graph}=await planFor(src,options);
     // Validate the complete saved binding before searching, even if a quote
     // was restored from a former release. No provider action on a mismatch.
-    if(isOJ(spec)){
-      if(!hasBudget || req.body?.maxMinutes==null)throw bad('Isi batas anggaran dan menit sewa untuk OpenJutsu.');
-      ojDelivery(graph,spec);
-    }else textureDelivery(graph,spec);
+    if(isOJ(spec))ojDelivery(graph,spec);
+    else textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
     jobs.source(src.id);
     if(!offer){
       if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxBudget,maxMinutes,alternatives,availability,
         photoTarget:{native1080:spec.native1080,photoWidth:spec.photoWidth,photoHeight:spec.photoHeight,width:spec.width,height:spec.height,requirements:spec.requirements}});
+      if(options)throw bad('Belum ada GPU 24–96 GB yang memenuhi syarat. Coba lagi dengan referensi yang sama.',409);
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
@@ -261,6 +267,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
     if(!selected.started && isOJ(selected.spec)){
+      checkOjPriceFields(req.body);
       if(selected.spec.revision===priorOJ)throw bad('Versi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.',410);
       if(req.body?.workflow!=='openjutsu')throw bad('Pilih OpenJutsu dan cari GPU lagi.',409);
       const {role,resolution}=settings(req);

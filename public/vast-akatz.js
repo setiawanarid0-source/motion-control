@@ -12,7 +12,9 @@
     job?.spec?.revision==='openjutsu-advanced-standard.1+vast-rife60.1';
   const ojOptions=()=>openJutsu?{workflow:'openjutsu',resolution:el('OjSize').value,
     role:el('OjRole').value.replace(/\s+/g,' ').trim()}:{};
-  const matchesOj=job=>job?.spec?.revision===ojRevision&&job.spec.resolution===ojOptions().resolution&&job.spec.role===ojOptions().role;
+  const matchesOj=job=>job?.spec?.revision===ojRevision && job.maxBudget==null && job.maxHour==null &&
+    job.spec.resolution===ojOptions().resolution && job.spec.role===ojOptions().role;
+  const ojMinutes=()=>el('OjMinutes').value || el('OjMinutes').defaultValue;
   const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   const pose1080=job=>job.spec?.revision==='akatz-v1.5-relay2-motion1080.1+vast-rife60.1';
   const motionJob=job=>pose1080(job) || job.spec?.revision==='akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
@@ -60,6 +62,7 @@
   if(savedSource?.oj){
     el('OjSize').value=savedSource.oj.resolution||'1080p';
     el('OjRole').value=savedSource.oj.role||'';
+    if(validMinutes(savedSource.oj.initialMinutes))el('OjMinutes').value=savedSource.oj.initialMinutes;
   }
   const budgetInput=()=>{
     const value=hourlyInput(el('Budget').value);
@@ -77,14 +80,11 @@
     if(record)sessionStorage.setItem(sourceKey,JSON.stringify(record));
     else sessionStorage.removeItem(sourceKey);
   }
-  // Akatz has duration-based defaults. Never copy them into an OpenJutsu lease.
-  const caps=()=>({budget:el('Budget').value,minutes:el('Minutes').value});
-  let akatzCaps=caps(),ojCaps=savedSource?.oj||{};
+  // Each workflow has its own inputs. Ignore legacy OpenJutsu spending limits.
   function rememberLimits(){
-    if(openJutsu)ojCaps=caps();
-    else akatzCaps=caps();
-    if(savedSource)rememberSource(openJutsu?{...savedSource,oj:{...ojOptions(),...ojCaps}}:
-      {...savedSource,...akatzCaps,duration:videoDuration,edited:[...edited]});
+    if(!savedSource)return;
+    rememberSource(openJutsu?{...savedSource,oj:{...ojOptions(),initialMinutes:ojMinutes()}}:
+      {...savedSource,budget:el('Budget').value,minutes:el('Minutes').value,duration:videoDuration,edited:[...edited]});
   }
   function durationLimits(){
     // Match the 0.1 s duration shown to the user. A short AAC tail in the
@@ -191,20 +191,19 @@
     label.textContent=target?((target.photoWidth?'Foto '+target.photoWidth+' × '+target.photoHeight+' · ':'')+
       'Target MP4 '+target.width+' × '+target.height+' · RIFE 60 FPS · tanpa upscale atau refine.') : '';
     const paired=Boolean(savedSource || (photo && video));
-    const manual=openJutsu || (savedSource?.unprobed && !videoDuration);
-    el('Budget').placeholder=manual?'USD':'Otomatis';
-    el('Minutes').placeholder=manual?'Menit':'Otomatis';
-    el('Auto').hidden=manual || !(paired && videoDuration && (edited.size || el('Hour').value.trim()));
-    if(manual){
-      el('Duration').textContent='Isi batas biaya dan waktu sewa';
-      el('Target').hidden=!openJutsu;
-      el('Target').textContent=openJutsu?'Waktu selesai belum bisa diprediksi. Vast.ai memeriksa video setelah sewa dimulai. Video yang tidak valid tetap bisa menimbulkan biaya.':'';
+    if(openJutsu){
+      el('OjLeaseTime').textContent=validMinutes(ojMinutes())?ojMinutes()+' menit':'Periksa durasi';
     }else{
-      el('Duration').textContent=!paired?'Pilih foto dan video untuk mengisi batas otomatis.':
+      const manual=savedSource?.unprobed && !videoDuration;
+      el('Budget').placeholder=manual?'USD':'Otomatis';
+      el('Minutes').placeholder=manual?'Menit':'Otomatis';
+      el('Auto').hidden=manual || !(paired && videoDuration && (edited.size || el('Hour').value.trim()));
+      el('Duration').textContent=manual?'Isi batas biaya dan waktu sewa':
+        !paired?'Pilih foto dan video untuk mengisi batas otomatis.':
         videoDuration?'Video '+number(videoDuration)+' detik · '+(edited.size || el('Hour').value.trim()?'Batas disesuaikan':'Batas otomatis'):
         'Durasi akan diperiksa saat video diunggah.';
       const budget=budgetInput(), minutes=el('Minutes').value;
-      el('Target').hidden=!(paired && budget && validMinutes(minutes));
+      el('Target').hidden=manual || !(paired && budget && validMinutes(minutes));
       const limits=durationLimits();
       const goals=[videoDuration && !edited.has('Minutes')?'di bawah '+limits.idealMinutes+' menit':'',
         videoDuration && !edited.has('Budget')?rate(limits.target):''].filter(Boolean);
@@ -217,12 +216,13 @@
     el('Generate').dataset.action=refreshOffer?'refresh':'rent';
     el('Generate').setAttribute('aria-busy',String(checkingGpu));
     el('Generate').querySelector('span').textContent=checkingGpu?'Memeriksa GPU…':refreshOffer?'Cari pengganti':'Generate · sewa GPU';
-    el('Search').textContent=busy?'Sedang diproses…':noMatch?'Cari lagi dengan batas yang sama':quote?'Perbarui penawaran':openJutsu?'Cari GPU 24–96 GB':'Cari & pilih GPU';
+    el('Search').textContent=busy?'Sedang diproses…':noMatch?(openJutsu?'Cari GPU lagi':'Cari lagi dengan batas yang sama'):quote?'Perbarui penawaran':openJutsu?'Cari GPU 24–96 GB':'Cari & pilih GPU';
     el('Choices').disabled=el('Return').disabled=busy || !!refreshOffer;
     el('OjChoices').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote || (openJutsu && (!ojPicked || !!refreshOffer));
     el('Generate').disabled=!selected || !ready || busy || el('Generate').hidden;
-    for(const id of ['Budget','Hour','Minutes','Auto','OjSize','OjRole'])el(id).disabled=busy;
+    for(const id of ['Budget','Hour','Minutes','Auto'])el(id).disabled=busy || openJutsu;
+    for(const id of ['OjSize','OjRole','OjMinutes'])el(id).disabled=busy || !openJutsu;
   }
   function pairs(list,rows) {
     list.replaceChildren();
@@ -245,7 +245,7 @@
   const totalCost=o=>o.estimate?.safety?.totalCost??o.estimatedCost;
   function leaseLimit(job,o){
     const g=job.maxBudget!=null?o.estimate?.safety:null;
-    const release=ojJob(job)?(o.releaseSeconds??5):(g?.releaseSeconds??0);
+    const release=g?.releaseSeconds??0;
     const budget=job.maxBudget!=null?Math.floor(job.maxBudget*3600000/o.hour/1000)-release:Infinity;
     const host=g && o.availableUntil!=null?Math.floor((o.availableUntil-Date.now())/1000)-release:Infinity;
     const limit=Math.max(0,Math.min(job.maxMinutes*60,budget,host));
@@ -255,8 +255,7 @@
   function withinBudget(job) {
     const o=job.offer, guard=o.estimate?.safety;
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<=96 &&
-      o.hour>0 && (job.maxHour==null || o.hour<=job.maxHour) && job.maxMinutes>0 && job.maxBudget>0 &&
-      Math.floor(job.maxBudget*3600000/o.hour)>(o.releaseSeconds??5)*1000;
+      Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
       (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
       (job.maxHour==null ? job.maxBudget>0 : o.hour<=job.maxHour) &&
@@ -414,20 +413,15 @@
     el('OjExpires').hidden=ojPicked;
     el('Selected').hidden=!ojPicked;
     if(ojPicked){
-      const o=job.offer,{limit,reason}=leaseLimit(job,o);
+      const o=job.offer;
       el('Selection').removeAttribute('data-warning');
       el('Selection').textContent='Pilihan Anda · '+o.vramClass+' GB VRAM';
       el('GpuName').textContent=gpuName(o);
-      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],
-        ['Batas sewa efektif',(durationLabel(limit)||'< 1 detik')+' · '+reason],
-        ['Batas biaya total',rate(job.maxBudget)],['Batas waktu',job.maxMinutes+' menit'],
-        ['Transfer masuk dan keluar','Gratis']]);
-      el('LeaseNote').textContent=(reason==='anggaran'?'Batas biaya tercapai lebih dulu. ':'')+
-        'Waktu sewa mencakup persiapan dan pengiriman. GPU bisa dilepas sebelum MP4 siap.';
+      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Waktu sewa awal',job.maxMinutes+' menit']]);
+      el('LeaseNote').textContent='Sewa dimulai saat Anda menekan Generate. Pemeriksaan video di Vast.ai tetap bisa dikenai biaya jika video tidak valid.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],['Pemeran di video',job.spec.role||'Otomatis'],
         ['Foto',job.spec.photoName],['Video',job.spec.videoName],...offerRows(o).slice(1),
         ...(o.storageHour>0?[['Disk termasuk dalam tarif',rate(o.storageHour)+'/jam']]:[]),
-        ['Cadangan biaya pelepasan','Setara '+(o.releaseSeconds??5)+' detik sewa'],
         ...(o.comparison?.eligible?[['Lolos di kelas ini',o.comparison.eligible+' penawaran']]:[])]);
       el('QuoteAge').textContent='Penawaran #'+o.id+' · berlaku hingga '+when(job.expires)+'.';
     }
@@ -547,8 +541,7 @@
     if(kind==='video' || !sources().video){
       videoDuration=0;
       edited.clear();
-      akatzCaps={};
-      if(!openJutsu)el('Budget').value=el('Minutes').value='';
+      el('Budget').value=el('Minutes').value='';
     }
     rememberSource(null);
     fillDefaults();
@@ -787,7 +780,7 @@
     }catch(error){message('KeyMsg',error.message,true);}
     finally{button.disabled=false;}
   };
-  for(const id of ['OjSize','OjRole'])el(id).addEventListener('input',()=>{
+  for(const id of ['OjSize','OjRole','OjMinutes'])el(id).addEventListener('input',()=>{
     rememberLimits();
     clearQuote();
   });
@@ -799,11 +792,13 @@
     clearQuote();
   };
   for(const name of ['Budget','Minutes'])el(name).addEventListener('input',()=>{
-    if(!openJutsu)edited.add(name);
+    if(openJutsu)return;
+    edited.add(name);
     rememberLimits();
     clearQuote();
   });
   el('Hour').addEventListener('input',()=>{
+    if(openJutsu)return;
     const input=el('Hour');
     if(hourlyInput(input.value))sessionStorage.setItem(hourKey,input.value);
     else sessionStorage.removeItem(hourKey);
@@ -818,7 +813,7 @@
   }
   el('StopSearch').onclick=()=>stopScan('Pencarian otomatis dihentikan. GPU belum disewa.');
   window.addEventListener('pagehide',()=>stopScan());
-  // Only scan the quote endpoint. The original source and all three limits
+  // Only scan the quote endpoint. The original source and search settings
   // stay fixed, and no attempt can transition into a paid request.
   function followMarket(first,terms,version){
     let previous=first.availability?.market;
@@ -827,7 +822,7 @@
     scan=current;
     const schedule=(round,change='')=>{
       el('Rounds').hidden=el('StopSearch').hidden=false;
-      el('Rounds').textContent=change+'Pencarian '+round+'/3 dalam 30 detik. Batas tetap sama. GPU belum disewa.';
+      el('Rounds').textContent=change+'Pencarian '+round+'/3 dalam 30 detik. GPU belum disewa.';
       current.timer=setTimeout(async()=>{
         if(scan!==current)return;
         if(!selected || document.hidden || busy || !ready || version!==inputVersion ||
@@ -864,19 +859,25 @@
     if(!selected || busy || !ready || (!savedSource && (!photo || !video)))return;
     const limit=openJutsu?512:100;
     if(photo?.size>20*1024**2 || video?.size>limit*1024**2)return message('Feedback','Foto maksimum 20 MB dan video maksimum '+limit+' MB.',true);
-    const maxHour=hourlyInput(el('Hour').value) || null;
-    if(!maxHour && el('Hour').value.trim()){
-      el('Hour').focus();
-      return message('Feedback','Masukkan tarif per jam lebih dari nol, misalnya 0,50.',true);
-    }
-    if((openJutsu || videoDuration || edited.has('Budget')) && !budgetInput()){
-      el('Budget').focus();
-      return message('Feedback',openJutsu?'Isi batas biaya total di atas nol dalam USD dengan maksimal dua angka desimal.':
-        'Isi anggaran total di atas nol, misalnya 0,30. Gunakan maksimal dua angka desimal.',true);
-    }
-    if((openJutsu || videoDuration || edited.has('Minutes')) && !validMinutes(el('Minutes').value)){
-      el('Minutes').focus();
-      return message('Feedback','Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.',true);
+    if(openJutsu){
+      if(!validMinutes(ojMinutes())){
+        el('OjLease').open=true;
+        el('OjMinutes').focus();
+        return message('Feedback','Gunakan menit bulat di atas nol, atau kosongkan untuk 60 menit.',true);
+      }
+    }else{
+      if(!hourlyInput(el('Hour').value) && el('Hour').value.trim()){
+        el('Hour').focus();
+        return message('Feedback','Masukkan tarif per jam lebih dari nol, misalnya 0,50.',true);
+      }
+      if((videoDuration || edited.has('Budget')) && !budgetInput()){
+        el('Budget').focus();
+        return message('Feedback','Isi anggaran total di atas nol, misalnya 0,30. Gunakan maksimal dua angka desimal.',true);
+      }
+      if((videoDuration || edited.has('Minutes')) && !validMinutes(el('Minutes').value)){
+        el('Minutes').focus();
+        return message('Feedback','Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.',true);
+      }
     }
     const previous=quote;
     clearQuote();const version=inputVersion;busy=true;controls();
@@ -897,10 +898,14 @@
         controls();
       }
       if(version!==inputVersion || !selected)return;
-      const maxBudget=budgetInput(), minutes=el('Minutes').value;
-      if(!maxBudget || !validMinutes(minutes))throw Error('Durasi belum terbaca. Isi anggaran dan batas sewa atau pilih kembali video.');
+      const terms={...ojOptions(),includeAlternatives:true,sourceId:savedSource.id};
+      if(openJutsu)terms.maxMinutes=Number(ojMinutes());
+      else{
+        const maxBudget=budgetInput(), minutes=el('Minutes').value;
+        if(!maxBudget || !validMinutes(minutes))throw Error('Durasi belum terbaca. Isi anggaran dan batas sewa atau pilih kembali video.');
+        Object.assign(terms,{maxHour:hourlyInput(el('Hour').value)||null,maxBudget,maxMinutes:Number(minutes)});
+      }
       message('Feedback','Mencari GPU dengan referensi tersimpan…');
-      const terms={...ojOptions(),includeAlternatives:true,sourceId:savedSource.id,maxHour,maxBudget,maxMinutes:Number(minutes)};
       const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
       const target=job.photoTarget || job.spec;
@@ -938,13 +943,9 @@
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy || (openJutsu && !ojPicked))return;
     if(openJutsu?!matchesOj(quote):ojJob(quote))return clearQuote();
-    if(openJutsu){
-      const hourly=el('Hour').value.trim();
-      if(quote.maxBudget!==budgetInput() || quote.maxMinutes!==Number(el('Minutes').value) ||
-          (quote.maxHour??null)!==(hourly?Number(hourlyInput(hourly)):null)){
-        clearQuote();
-        return message('Feedback','Batas sewa berubah. Cari GPU lagi sebelum melanjutkan.',true);
-      }
+    if(openJutsu && quote.maxMinutes!==Number(ojMinutes())){
+      clearQuote();
+      return message('Feedback','Waktu sewa berubah. Cari GPU lagi sebelum melanjutkan.',true);
     }
     const refreshOnly=el('Generate').dataset.action==='refresh';
     const id=quote.id,version=inputVersion;
@@ -1078,9 +1079,9 @@
       const [title,info,costs,expiry,actions]=card.children;
       title.textContent=job.state==='transfer'?'MP4 belum selesai dikirim':'Lanjutkan render?';
       info.textContent=job.spec.videoName+' · '+progressText(job);
-      costs.textContent=(job.budgetDeadline?'Anggaran hampir habis. ':'')+(ojJob(job)?
-        'Jika diperpanjang '+d.minutes+' menit, batas biaya menjadi '+usd(Math.max(job.maxBudget||0,d.projectedTotal))+'.':
-        'Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total jika dipakai penuh '+usd(d.projectedTotal)+'.');
+      costs.textContent=ojJob(job)?
+        'Tambahan '+d.minutes+' menit pada tarif '+rate(job.offer.hour)+'/jam ≈ '+usd(d.extraRental)+' jika dipakai penuh.':
+        (job.budgetDeadline?'Anggaran hampir habis. ':'')+'Tambahan sewa '+d.minutes+' menit ≈ '+usd(d.extraRental)+'. Estimasi total jika dipakai penuh '+usd(d.projectedTotal)+'.';
       expiry.textContent='Tanpa pilihan, Vanta meminta pelepasan GPU pukul '+when(d.deadline)+'.'+
         (job.state==='transfer'?' Jika pengiriman belum selesai saat itu, video bisa hilang.':'');
       actions.firstChild.textContent='Lanjutkan +'+d.minutes+' menit';
@@ -1091,13 +1092,15 @@
   const notifyButton=el('Notify');
   async function pushState() {
     if(!pushSupported){
-      notifyButton.hidden=true;message('NotifyState','Peringatan biaya tersedia saat Vanta terbuka.');return;
+      notifyButton.hidden=true;message('NotifyState',openJutsu?'Vanta akan mengingatkan Anda sebelum waktu sewa habis.':'Peringatan biaya tersedia saat Vanta terbuka.');return;
     }
     const registration=await navigator.serviceWorker.getRegistration('/');
     const existing=await registration?.pushManager.getSubscription();
     if(existing) await api('notifications/device','POST',existing.toJSON());
     notifyButton.textContent=existing?'Nonaktifkan notifikasi perangkat':'Aktifkan notifikasi perangkat';
-    message('NotifyState',existing?'Notifikasi batas sewa aktif di perangkat ini.':'Vanta menampilkan pilihan biaya lima menit sebelum batas sewa. Aktifkan notifikasi untuk menerimanya saat tab ditutup.');
+    message('NotifyState',existing?'Notifikasi batas sewa aktif di perangkat ini.':
+      openJutsu?'Terima pengingat lima menit sebelum waktu sewa habis.':
+      'Vanta menampilkan pilihan biaya lima menit sebelum batas sewa. Aktifkan notifikasi untuk menerimanya saat tab ditutup.');
   }
   notifyButton.onclick=async()=>{
     notifyButton.disabled=true;
@@ -1204,7 +1207,7 @@
     return [...(job.releasedAt?[['Tagihan tercatat Vast.ai',billText(job)]]:[]),
       ['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ...(ojJob(job)?ojMeasurements(job):[['Estimasi awal',durationLabel(seconds(job.offer))+' · '+usd(totalCost(job.offer))+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')]]),
-      ...(job.maxBudget!=null?[['Anggaran disetujui',usd(job.maxBudget)],
+      ...(ojJob(job)?[['Waktu sewa awal',job.maxMinutes+' menit']]:job.maxBudget!=null?[['Anggaran disetujui',usd(job.maxBudget)],
         ['Batas sewa efektif',durationLabel(Math.floor(job.rentalWindowMs/1000))+(job.hostDeadline?' · ketersediaan mesin':job.budgetDeadline?' · anggaran':' · waktu')]]:[]),
       ...(job.output && job.deliveredMs>0?[['Waktu sampai MP4 diterima',durationLabel(Math.ceil(job.deliveredMs/1000))]]:[]),
       ...usageRows(job),
@@ -1310,6 +1313,12 @@
           showQuote(null,'Workflow berubah. Cari GPU lagi dengan referensi tersimpan.');
           return;
         }
+        if(openJutsu){
+          if(savedSource?.id!==found.sourceId || found.maxMinutes!==Number(ojMinutes()))
+            return showQuote(null,'Waktu sewa atau referensi berubah. Cari GPU lagi.');
+          showQuote(found,found.notice || 'Pilih kembali kelas VRAM untuk melanjutkan.');
+          return;
+        }
         // A quote from an older policy must not restore larger automatic
         // limits or replace an explicit cap saved on the current source.
         const hour=hourlyInput(el('Hour').value);
@@ -1326,7 +1335,7 @@
         el('Hour').value=hour;
         el('Budget').value=Number(found.maxBudget).toFixed(2);
         rememberLimits();
-        const chosen=!openJutsu && found.choices?.find(o=>String(o.id)===sessionStorage.getItem(choiceKey));
+        const chosen=found.choices?.find(o=>String(o.id)===sessionStorage.getItem(choiceKey));
         showQuote(chosen?{...found,offer:chosen}:found,found.notice || 'Penawaran sebelumnya memakai foto dan video yang tertera di atas.');
       }
     }).finally(()=>{pendingHistory=null;});
@@ -1336,16 +1345,10 @@
     const switched=value && openJutsu!==oj;
     if(selected===value && !switched)return;
     stopScan();
-    if(switched){
-      if(openJutsu)ojCaps=caps();
-      else akatzCaps=caps();
-      const next=oj?ojCaps:akatzCaps;
-      el('Budget').value=next.budget??'';
-      el('Minutes').value=next.minutes??'';
-    }
     if(value)openJutsu=oj;
     selected=value;inputVersion++;
     if(switched && (quote||noMatch))clearQuote();
+    else if(switched)message('Feedback','');
     if(selected && savedSource && !quote)fillDefaults();
     controls();displayLatest();
     if(selected){

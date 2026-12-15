@@ -99,7 +99,24 @@ test('one cheapest hourly ask in every qualified class, no old history, time pre
   assert.deepEqual((await choose(rows,.4)).choices.map(o=>o.vramClass),[24,48,64]);
 });
 
-test('budget and lease constrain billed time only, no extrapolated render deadline',async()=>{
+test('OpenJutsu searches and rechecks the full VRAM range without a default hourly ceiling',async()=>{
+  const fleet=[row(1,24564,.81),row(2,24564,.65),row(3,98304,2.49),row(4,98305,.01)];
+  const {market,calls}=mockMarket(q=>fleet.filter(r=>byVram(q,r) &&
+    (!q.machine_id || q.machine_id.eq===r.machine_id)));
+  const q=await findGpuOptions(market,spec,null,60);
+  assert.deepEqual(q.choices.map(o=>o.id),[2,3]);
+  assert.equal(rentalWindowMs(q.choices[1],60,undefined),3600000);
+  const rechecked=await market.search(spec,null,q.choices[1],60);
+  assert.deepEqual(rechecked.map(o=>o.id),[3]);
+  assert.ok(calls.some(query=>query.machine_id));
+  for(const query of calls){
+    checkQuery(query);
+    assert.equal(query.dph_total,undefined);
+    assert.deepEqual(query.duration,{gte:3600});
+  }
+});
+
+test('legacy budget and lease constrain billed time only, no extrapolated render deadline',async()=>{
   const o=candidate(sample);
   assert.equal(rentalWindowMs(o,60,.2),1795000);
   assert.equal(rentalWindowMs(o,30,2),1800000);
