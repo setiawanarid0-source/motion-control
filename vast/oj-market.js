@@ -2,20 +2,22 @@
 // Reserve a 120 s Full HD source, timeline, checkpoints, weights and export
 // before knowing its duration. The worker checks the actual source after fetch.
 export const ojMinimum = Object.freeze({
-  vramGiB:24, vramMB:23500, maxVramGiB:96, maxVramMB:96*1024,
-  diskGB:150, down:2000, up:200, diskBW:1000,
+  // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
+  vramGiB:24, vramMB:23500, maxVramMB:96000-1,
+  diskGB:150, down:500, up:500, diskBW:1000,
   reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
-export const ojFallbackMbps=500;
 
 // Vast reports usable MiB; nominal bins allow driver deductions and rounded
 // decimal listings (e.g. 32560 and 32000 are the same 32 GB class). Keep
-// unusual sizes in their own classes. Never round a card above 96 down.
-const common=[24,32,40,48,64,80,96];
+// unusual smaller sizes in their own classes and exclude the entire 96 GB bin.
+const common=[24,32,40,48,64,80];
 const lowMb=gb=>gb===24?ojMinimum.vramMB:Math.min(gb*1000,(gb-1)*1024);
-export function vramClass(mib){
+export function vramClass(mib,name){
   if(!Number.isFinite(mib) || mib<ojMinimum.vramMB || mib>ojMinimum.maxVramMB)return null;
+  // Device reservations may leave less than 96,000 MiB usable on a nominal 96 GB card.
+  if(typeof name==='string' && /\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(name))return null;
   return common.find(gb=>mib>=lowMb(gb) && mib<=gb*1024) ??
     Math.max(24,Math.round(mib/1024));
 }
@@ -33,11 +35,10 @@ export function fitsOJ(o,n=ojMinimum){
     Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
     typeof o.name==='string' && o.name.trim().length>0 && Number.isFinite(o.vram) &&
     o.cpuArch==='amd64' && o.gpuArch==='nvidia' && o.releaseSeconds===ojReleaseSeconds &&
-    o.vramClass!=null && o.vramClass===vramClass(o.vram*1024) &&
+    o.vramClass!=null && o.vramClass===vramClass(o.vram*1024,o.name) &&
     atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
     atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
-    (o.downloadFallback===true ? atLeast(o.down,ojFallbackMbps) && o.down<n.down : atLeast(o.down,n.down)) &&
-    atLeast(o.up,n.up) &&
+    atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
     atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
     atLeast(o.reliability,n.reliability) && o.reliability<=1;
 }

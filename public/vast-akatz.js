@@ -216,7 +216,7 @@
     el('Generate').dataset.action=refreshOffer?'refresh':'rent';
     el('Generate').setAttribute('aria-busy',String(checkingGpu));
     el('Generate').querySelector('span').textContent=checkingGpu?'Memeriksa GPU…':refreshOffer?'Cari pengganti':'Generate · sewa GPU';
-    el('Search').textContent=busy?'Sedang diproses…':noMatch?(openJutsu?'Cari GPU lagi':'Cari lagi dengan batas yang sama'):quote?'Perbarui penawaran':openJutsu?'Cari GPU 24–96 GB':'Cari & pilih GPU';
+    el('Search').textContent=busy?'Sedang diproses…':noMatch?(openJutsu?'Cari GPU lagi':'Cari lagi dengan batas yang sama'):quote?'Perbarui penawaran':openJutsu?'Cari GPU':'Cari & pilih GPU';
     el('Choices').disabled=el('Return').disabled=busy || !!refreshOffer;
     el('OjChoices').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote || (openJutsu && (!ojPicked || !!refreshOffer));
@@ -257,7 +257,10 @@
   }
   function withinBudget(job) {
     const o=job.offer, guard=o.estimate?.safety;
-    if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<=96 &&
+    // Also validate quotes restored from older sessions. Vast reports usable MiB.
+    if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
+      o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
+      Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
       (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
@@ -380,6 +383,9 @@
       const choices=(job.choices||[]).filter(o=>withinBudget({...job,offer:o}))
         .sort((a,b)=>a.vramClass-b.vramClass || a.hour-b.hour);
       if(!choices.length)return showNoMatch(job);
+      // A restored first offer might be ineligible. Require an explicit radio selection.
+      const filtered=choices.length!==job.choices.length;
+      job={...job,offer:choices[0],choices};
       list.replaceChildren();
       for(const [index,o] of choices.entries()){
         if(o.vramClass===choices[index-1]?.vramClass)continue;
@@ -399,12 +405,10 @@
       }
       const coverage=job.offer.comparison?.scan;
       const partial=!!(coverage?.incomplete || coverage?.failed || coverage?.throttled);
-      const fallback=coverage?.downloadFallback===true || choices.some(o=>o.downloadFallback===true);
-      const checked=coverage?.received>0 && coverage.compatible!=null?
+      const checked=!filtered && coverage?.received>0 && coverage.compatible!=null?
         number(coverage.compatible)+' dari '+number(coverage.received)+' penawaran memenuhi syarat. ':'';
-      const priority=fallback?'Tidak ada GPU dengan unduhan ≥ 2.000 Mbps yang lolos pencarian ini. Pilihan cadangan mulai 500 Mbps. ':'';
-      message('OjCoverage',(partial?'Hasil sebagian. ':'')+priority+checked+
-        'Tarif termasuk disk. Transfer gratis dua arah.',partial || fallback);
+      message('OjCoverage',(partial?'Hasil sebagian. ':'')+checked+
+        'Tarif termasuk disk. Transfer gratis dua arah.',partial);
       message('OjExpires',expired?'Penawaran kedaluwarsa. Tekan Perbarui penawaran.':
         'Berlaku hingga '+when(job.expires)+'.',expired);
       showChoices(null);
@@ -421,10 +425,10 @@
     el('Selected').hidden=!ojPicked;
     if(ojPicked){
       const o=job.offer;
-      el('Selection').toggleAttribute('data-warning',o.downloadFallback===true);
-      el('Selection').textContent=(o.downloadFallback?'Pilihan cadangan':'Pilihan Anda')+' · '+o.vramClass+' GB VRAM';
+      el('Selection').removeAttribute('data-warning');
+      el('Selection').textContent='Pilihan Anda · '+o.vramClass+' GB VRAM';
       el('GpuName').textContent=gpuName(o);
-      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],
+      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
       el('LeaseNote').textContent='Sewa dimulai saat Anda menekan Generate. Pemeriksaan video di Vast.ai tetap bisa dikenai biaya jika video tidak valid.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],['Pemeran di video',job.spec.role||'Otomatis'],
@@ -600,9 +604,11 @@
     let summary='Belum ada penawaran yang bisa dipilih.';
     const other=scan?.otherRates;
     const near=scan?.closest;
-    if(near && !scan.compatible)
-      summary='GPU '+number(near.vramClass)+' GB dengan transfer gratis hanya mencapai '+number(near.down)+' Mbps. Syarat unduh '+number(near.required)+' Mbps.';
-    else if(!received && other?.checked && other.checked===other.paid+other.missing)
+    if(near && !scan.compatible){
+      const upload=near.direction==='up';
+      summary='Kecepatan '+(upload?'unggah':'unduh')+' GPU '+number(near.vramClass)+' GB dengan transfer gratis hanya '+
+        number(upload?near.up:near.down)+' Mbps. Minimum '+number(near.required)+' Mbps.';
+    }else if(!received && other?.checked && other.checked===other.paid+other.missing)
       summary='Dari '+number(other.checked)+' penawaran dengan spesifikasi yang sesuai, tidak ada yang terkonfirmasi gratis untuk transfer dua arah.';
     else if(received>0 && scan.compatible===0)
       summary='Dari '+number(received)+' penawaran yang diperiksa, belum ada yang memenuhi syarat.';
