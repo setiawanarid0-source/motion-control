@@ -565,13 +565,26 @@ def inspect_oj(manifest):
     _oj.update(photoWidth=photo_w, photoHeight=photo_h)
     video = folder/'guide.mp4'
     try:
+        # The production image ships FFmpeg 4.4. Pin the input demuxer for
+        # both the probe and the decoder. All references have a .mp4 path,
+        # even when the bytes are a WebM file with an EBML header.
+        with video.open('rb') as stream:
+            demuxer = 'matroska' if stream.read(4) == bytes.fromhex('1a45dfa3') else 'mov'
         result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
-            '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm', '-show_entries',
-            'stream=codec_type,width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,duration_ts,time_base,start_time:'
-            'stream_side_data=rotation:stream_tags=rotate:stream_disposition=attached_pic:format=format_name,duration',
-            '-of','json',str(video)], stdin=subprocess.DEVNULL, capture_output=True, timeout=35, check=True)
-        metadata = json.loads(result.stdout)
-        streams = metadata['streams']
+            '-f', demuxer, '-show_streams', '-show_format', '-of', 'json', str(video)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=35, check=True)
+        raw = json.loads(result.stdout)
+        fields = ('codec_type', 'width', 'height', 'avg_frame_rate', 'r_frame_rate', 'nb_frames',
+                  'duration', 'duration_ts', 'time_base', 'start_time')
+        streams = []
+        for item in raw['streams']:
+            stream_info = {k: item[k] for k in fields if k in item}
+            stream_info['disposition'] = {'attached_pic': item.get('disposition', {}).get('attached_pic', 0)}
+            stream_info['tags'] = {'rotate': item.get('tags', {}).get('rotate', 0)}
+            stream_info['side_data_list'] = [{'rotation': row['rotation']}
+                                             for row in item.get('side_data_list', []) if 'rotation' in row]
+            streams.append(stream_info)
+        metadata = {'streams': streams, 'demuxer': demuxer, 'format': {'duration': raw['format'].get('duration')}}
         v = next(s for s in streams if s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic'))
         w,h = int(v['width']),int(v['height'])
         rotation = next((s['rotation'] for s in v.get('side_data_list',[]) if 'rotation' in s),v.get('tags',{}).get('rotate',0))

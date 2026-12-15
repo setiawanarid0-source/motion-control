@@ -117,6 +117,8 @@ class Source:
     def __init__(self, path, workdir, metadata=None):
         self.path = Path(path).resolve(strict=True)
         self.stamp = stamp(self.path)
+        demuxer = (metadata or {}).get('demuxer')
+        self.local = (*LOCAL, '-f', demuxer) if demuxer in ('mov', 'matroska') else LOCAL
         self.info = info = probe(self.path, metadata)
         check_limit(info)
         self.key = digest(self.path)
@@ -126,7 +128,7 @@ class Source:
         needed = (nearest(info.duration or MAX_SECONDS, 24) + 1 + PAD) * size
         if shutil.disk_usage(self.temp.name).free < needed + 512 * 1024**2:
             raise RuntimeError(f"Ruang temp kurang. Cache RGB perlu sekitar {needed / 1e9:.2f} GB di luar checkpoint H3.")
-        sp.run([*FF, *LOCAL, "-i", str(self.path), "-map", "0:V:0", "-an",
+        sp.run([*FF, *self.local, "-i", str(self.path), "-map", "0:V:0", "-an",
                 "-vf", "setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round,format=rgb24",
                 "-frames:v", str(MAX_SECONDS * SOURCE_FPS + 1), "-threads:v", "2", "-f", "rawvideo",
                 str(self.cache)], check=True)
@@ -159,7 +161,7 @@ class Source:
     def pcm(self):
         if not self.info.audio:
             return np.zeros((1, 2, self.samples), dtype=np.float32)
-        data = sp.check_output([*FF, *LOCAL, "-i", str(self.path), "-map", "0:a:0", "-vn",
+        data = sp.check_output([*FF, *self.local, "-i", str(self.path), "-map", "0:a:0", "-vn",
                                 "-af", audio_filter(self.info, self.samples), "-ac", "2", "-ar", "48000",
                                 "-f", "f32le", "-"])
         return np.frombuffer(data, dtype="<f4").reshape(self.samples, 2).T.copy()[None]
@@ -254,7 +256,7 @@ def export(source, assembled, output, interpolate, progress=lambda i, n: None, t
     writer_args = [*FF, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{w}x{h}",
                    "-framerate", "60", "-i", "pipe:0"]
     if source.info.audio:
-        writer_args += [*LOCAL, "-i", str(source.path), "-map", "0:v:0", "-map", "1:a:0",
+        writer_args += [*source.local, "-i", str(source.path), "-map", "0:v:0", "-map", "1:a:0",
                         "-af", audio_filter(source.info, m * 800), "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     else:
         writer_args += ["-map", "0:v:0", "-an"]

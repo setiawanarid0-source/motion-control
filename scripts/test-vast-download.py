@@ -352,6 +352,8 @@ class OpenJutsuWorkerTest(unittest.TestCase):
             self.assertEqual(post.call_count,1)
 
     def test_header_limits_audio_rotation_and_disk(self):
+        guide = self.folder / 'guide.mp4'
+        guide.write_bytes(b'mov')
         def inspect(duration='120', size=(1920,1080), free=150*10**9):
             video = dict(codec_type='video',width=size[0],height=size[1],side_data_list=[{'rotation':90}],
                          avg_frame_rate='30000/1001')
@@ -360,7 +362,11 @@ class OpenJutsuWorkerTest(unittest.TestCase):
                     patch.object(worker.shutil,'disk_usage',return_value=Mock(free=free)), \
                     patch.object(worker.subprocess,'run',return_value=Mock(stdout=worker.json.dumps(header))) as run:
                 worker.inspect_oj(self.manifest)
-                self.assertNotIn('-count_frames',run.call_args.args[0])
+                cmd = run.call_args.args[0]
+                self.assertNotIn('-count_frames',cmd)
+                self.assertEqual(cmd[cmd.index('-f') + 1], 'matroska' if guide.read_bytes()[:4] == bytes.fromhex('1a45dfa3') else 'mov')
+        inspect()
+        guide.write_bytes(bytes.fromhex('1a45dfa3'))
         inspect()
         m = worker._oj.snapshot()['ojMetrics']
         self.assertEqual((m['duration'],m['sourceWidth'],m['sourceHeight'],m['hasAudio']),(120,1080,1920,True))
