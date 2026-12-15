@@ -7,6 +7,7 @@ import os
 import json
 from pathlib import Path
 import shutil
+import time
 import uuid
 
 from . import media
@@ -17,6 +18,16 @@ MODELS = {"unet_name": "diffusion_models", "lora_name": "loras", "clip_name": "t
 EXTERNAL = {"H3AdvancedSwapPlan", "H3SourceSlice", "RIFEInterpolation"}
 RESOLUTIONS = ["1080p", "736p", "480p"]
 CATEGORY = "OpenJutsu/Advanced RIFE60"
+
+
+def _publish(**updates):
+    """Atomically share the measured timeline with the local single-job worker."""
+    if destination := os.environ.get("VANTA_OJ_REPORT"):
+        file = Path(destination)
+        data = json.loads(file.read_text()) if file.exists() else {}
+        pending = file.with_suffix(".tmp")
+        pending.write_text(json.dumps({**data, **updates}))
+        pending.replace(file)
 
 
 def catalog():
@@ -132,9 +143,15 @@ class OJRead120(Fresh):
             raise ValueError("Video harus berada di folder input ComfyUI.")
         cache = Path(folder_paths.get_temp_directory())
         cache.mkdir(parents=True, exist_ok=True)
-        source = media.Source(path, cache)
-        picks = list(range(24, source.count, 48))[:20] or [0]
-        audio = {"sample_rate": media.AUDIO_RATE, "waveform": torch.from_numpy(source.pcm())}
+        probe_path = os.environ.get("VANTA_OJ_PROBE")
+        metadata = json.loads(Path(probe_path).read_text()) if probe_path else None
+        started = time.monotonic()
+        try:
+            source = media.Source(path, cache, metadata=metadata)
+            picks = list(range(24, source.count, 48))[:20] or [0]
+            audio = {"sample_rate": media.AUDIO_RATE, "waveform": torch.from_numpy(source.pcm())}
+        finally:
+            _publish(decodeMs=max(1, round((time.monotonic() - started) * 1000)))
         print(f"[OJ60] {float(source.duration):.4f} s → {source.count} frame H3 → {source.target} frame MP4")
         return source, audio, source.frames[picks]
 
@@ -167,9 +184,18 @@ class OJPlan120:
         photo_key = hashlib.sha256(picture_1.detach().cpu().contiguous().numpy().tobytes()).hexdigest()
         identifier = source_frames.key + photo_key + str(result[3]) + json.dumps(settings, sort_keys=True)
         result[3] = "oj60v1_" + hashlib.sha256(identifier.encode()).hexdigest()[:20]
-        print(f"[OJ60] {len(json.loads(result[0])['shots'])} segmen. Cakupan {cover} / {source_frames.count}.")
+        lengths = [int(shot["length"]) for shot in json.loads(result[0])["shots"]]
+        print(f"[OJ60] {len(lengths)} segmen. Cakupan {cover} / {source_frames.count}.")
         if indicator := os.environ.get("VANTA_OJ_PLAN"):
-            Path(indicator).write_text(str(len(json.loads(result[0])["shots"])))
+            Path(indicator).write_text(str(len(lengths)))
+        if os.environ.get("VANTA_OJ_REPORT"):
+            _publish(ojInput=dict(
+                sourceWidth=source_frames.info.width, sourceHeight=source_frames.info.height,
+                duration=float(source_frames.duration), hasAudio=source_frames.info.audio,
+                frames=source_frames.count, outputFrames=source_frames.target,
+                width=int(result[1]), height=int(result[2]), h3Segments=len(lengths),
+                h3ModelFrames=sum(lengths), h3Padding=cover-source_frames.count,
+                peakFrames=max(lengths)))
         return tuple(result)
 
 
@@ -280,9 +306,15 @@ class OJRife60Export(Fresh):
         sub = "OpenJutsu60"
         dest = Path(folder_paths.get_output_directory()) / sub / name
         progress = ProgressBar(source.target)
+        timings = {}
+        next_report = 0.0
 
         def update(i, n):
+            nonlocal next_report
             mm.throw_exception_if_processing_interrupted()
+            if time.monotonic() >= next_report:
+                _publish(**timings)
+                next_report = time.monotonic() + 5
             progress.update_absolute(i, n)
 
         try:
@@ -290,9 +322,10 @@ class OJRife60Export(Fresh):
             gc.collect()
             mm.soft_empty_cache()
             with torch.inference_mode():
-                result = media.export(source, path, dest, RifePair(), update)
+                result = media.export(source, path, dest, RifePair(), update, timings)
             print(f"[OJ60] {result.count} frame, {result.rate} FPS, {float(result.duration):.4f} s. {name}")
         finally:
             source.close()
+            _publish(**timings)
         return {"ui": {"images": [{"filename": name, "subfolder": sub, "type": "output"}],
                        "animated": (True,)}, "result": ()}

@@ -1,0 +1,65 @@
+// OpenJutsu discovery policy. Input decoding happens only on the rented worker.
+// Reserve a 120 s Full HD source, timeline, checkpoints, weights and export
+// before knowing its duration. The worker checks the actual source after fetch.
+export const ojMinimum = Object.freeze({
+  vramGiB:24, vramMB:23500, maxVramGiB:96, maxVramMB:96*1024,
+  diskGB:150, ramGiB:64, cores:8, down:2000, up:200, diskBW:1000,
+  reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
+});
+export const ojReleaseSeconds=5;
+
+// Vast reports usable MiB; nominal bins allow driver deductions and rounded
+// decimal listings (e.g. 32560 and 32000 are the same 32 GB class). Keep
+// unusual sizes in their own classes. Never round a card above 96 down.
+const common=[24,32,40,48,64,80,96];
+const lowMb=gb=>gb===24?ojMinimum.vramMB:Math.min(gb*1000,(gb-1)*1024);
+export function vramClass(mib){
+  if(!Number.isFinite(mib) || mib<ojMinimum.vramMB || mib>ojMinimum.maxVramMB)return null;
+  return common.find(gb=>mib>=lowMb(gb) && mib<=gb*1024) ??
+    Math.max(24,Math.round(mib/1024));
+}
+
+// Disjoint search bands avoid a crowded 24 GB page hiding 32–96 GB cards.
+// Final grouping always uses the actual per-card VRAM from the returned row.
+export function ojBands(){
+  const first=common.map(lowMb);
+  return first.map((gte,i)=>({gte,lte:first[i+1]?first[i+1]-1:ojMinimum.maxVramMB}));
+}
+
+export function fitsOJ(o,n=ojMinimum){
+  const atLeast=(x,limit)=>Number.isFinite(x) && x>=limit;
+  return !!o && o.openJutsu===true && o.gpuCount===1 && o.verified===true &&
+    Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
+    typeof o.name==='string' && o.name.trim().length>0 && Number.isFinite(o.vram) &&
+    o.cpuArch==='amd64' && o.gpuArch==='nvidia' && o.releaseSeconds===ojReleaseSeconds &&
+    o.vramClass!=null && o.vramClass===vramClass(o.vram*1024) &&
+    atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
+    atLeast(o.ram,n.ramGiB) && atLeast(o.cores,n.cores) &&
+    atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
+    atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
+    atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
+    atLeast(o.reliability,n.reliability) && o.reliability<=1;
+}
+
+// No render samples yet. Higher prices within 5% remain comparisons only.
+// Rank by whole-machine hour including disk. Reliability and hardware break
+// ties without inventing an H3 benchmark, an ETA or a per-video price.
+function byHour(a,b){
+  return a.hour-b.hour || b.reliability-a.reliability ||
+    (b.memoryBandwidth||0)-(a.memoryBandwidth||0) || (b.dlperf||0)-(a.dlperf||0) ||
+    b.diskBW-a.diskBW || b.down-a.down || b.up-a.up || b.cores-a.cores ||
+    b.ram-a.ram || a.id-b.id;
+}
+export function ojChoices(rows,scan){
+  const groups=new Map();
+  for(const row of rows){
+    if(!groups.has(row.vramClass))groups.set(row.vramClass,[]);
+    groups.get(row.vramClass).push(row);
+  }
+  const choices=[...groups.values()].map(group=>{
+    const first=group.sort(byHour)[0];
+    const nearby=group.filter(o=>o.hour<=first.hour*1.05).length-1;
+    return {...first,comparison:{eligible:group.length,nearby,...(scan?{scan}:{})}};
+  }).sort((a,b)=>a.vramClass-b.vramClass);
+  return {offer:choices[0],choices,repeated:false};
+}

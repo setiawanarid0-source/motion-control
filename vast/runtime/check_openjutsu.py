@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 import worker
 
@@ -13,7 +14,7 @@ graph = json.loads((root / 'advanced.api.json').read_text())
 graph['2']['inputs']['image'] = 'photo.png'
 graph['14']['inputs']['file'] = 'guide.mp4'
 manifest = {
-    'spec': {'revision': 'openjutsu-advanced-standard.1+vast-rife60.1'},
+    'spec': {'revision': worker.OJ_CURRENT, 'openJutsu': True, 'resolution': '1080p'},
     'graph': graph, 'gpuCount': 1, 'memoryProfile': True,
     'openjutsu': {
         'repos': pins,
@@ -36,6 +37,14 @@ folder.mkdir(exist_ok=True)
 ff = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'lavfi', '-i']
 worker.run([*ff, 'color=blue:size=96x64', '-frames:v', '1', '-threads', '1', folder / 'photo.png'])
 worker.run([*ff, 'color=red:size=96x64:rate=24', '-t', '120', '-threads', '1', folder / 'guide.mp4'])
+worker._oj = worker.OjMeasurements()
+# CI validates headers, decoding, planning and the prompt without storing any model weights.
+with patch.object(worker.shutil, 'disk_usage') as disk:
+    disk.return_value.free = 150 * 10**9
+    worker.inspect_oj(manifest)
+for key, value in worker.render_env(manifest).items():
+    if key.startswith('VANTA_OJ_'):
+        os.environ[key] = value
 
 # Run the same CLI and node allow-list as production. Never open a listening socket or queue a prompt.
 os.chdir(worker.COMFY)
@@ -55,12 +64,16 @@ ok, error, outputs, problems = loop.run_until_complete(execution.validate_prompt
 assert ok and set(outputs) == {'84'} and not problems, (error, problems)
 
 from custom_nodes.openjutsu_rife60.media import Source
-src = Source(folder / 'guide.mp4', folder)
+src = Source(folder / 'guide.mp4', folder, metadata=json.loads(Path(os.environ['VANTA_OJ_PROBE']).read_text()))
 try:
     plan = registered['OJPlan120']().build(
         source_frames=src, picture_1=torch.zeros(1, 64, 96, 3), clip_seconds=6, overlap_frames=39,
         resolution='1080p', steps=6, seed=0, roles='', picture_1_text='test', video_people='main character')
     assert (src.count, src.target, len(json.loads(plan[0])['shots'])) == (2880, 7200, 28)
+    measured = worker._oj.snapshot()['ojInput']
+    assert (measured['frames'], measured['outputFrames'], measured['h3Segments']) == (2880, 7200, 28)
+    assert (measured['peakFrames'], measured['h3ModelFrames'], measured['h3Padding']) == (141, 3948, 15)
+    assert (measured['photoWidth'], measured['photoHeight'], measured['hasAudio']) == (96, 64, False)
 finally:
     src.close()
 print('OpenJutsu Advanced Standard: validated 56 nodes, output 84, 28 segments for 120 seconds at 60 fps')

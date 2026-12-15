@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess as sp
 import tempfile
+import time
 import uuid
 
 import numpy as np
@@ -42,11 +43,12 @@ class Info:
     audio_duration: F | None
 
 
-def probe(path):
-    data = json.loads(sp.check_output([
-        "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_streams",
-        "-print_format", "json", str(path)
-    ]))
+def probe(path, data=None):
+    if data is None:
+        data = json.loads(sp.check_output([
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_streams",
+            "-print_format", "json", str(path)
+        ]))
     streams = data["streams"]
     video = next((v for v in streams if v["codec_type"] == "video"
                   and not v.get("disposition", {}).get("attached_pic", 0)), None)
@@ -112,10 +114,10 @@ class Frames:
 
 class Source:
     """One disk-backed 24 fps source shared across all loop iterations."""
-    def __init__(self, path, workdir):
+    def __init__(self, path, workdir, metadata=None):
         self.path = Path(path).resolve(strict=True)
         self.stamp = stamp(self.path)
-        self.info = info = probe(self.path)
+        self.info = info = probe(self.path, metadata)
         check_limit(info)
         self.key = digest(self.path)
         self.temp = tempfile.TemporaryDirectory(prefix="oj60_", dir=workdir)
@@ -136,6 +138,8 @@ class Source:
         if info.duration and abs(info.duration * SOURCE_FPS - self.count) > 1:
             raise ValueError("Durasi dan hasil dekode berbeda lebih dari satu frame. Periksa timestamp video.")
         self.duration = info.duration or F(self.count, SOURCE_FPS)
+        if metadata is not None and (self.count < 6 or self.duration < F(1, 4)):
+            raise ValueError("Durasi video OpenJutsu minimal 0,25 detik.")
         self.target = max(1, nearest(self.duration, TARGET_FPS))
         self.length = self.count + PAD
         with self.cache.open("r+b") as f:
@@ -213,8 +217,26 @@ def _frames(pipe, w, h, n, m, interpolate, progress):
             progress(j + 1, m)
 
 
-def export(source, assembled, output, interpolate, progress=lambda i, n: None):
+def export(source, assembled, output, interpolate, progress=lambda i, n: None, timings=None):
     """Consume the whole assembled timeline once. Only a pair of decoded frames is needed."""
+    # Encoding happens concurrently. Only the pipe write and drain time is additive
+    # to the synchronous RIFE calls. exportMs includes both plus decoding and checks.
+    started = time.monotonic_ns()
+    rife_ns = encode_ns = 0
+
+    def record():
+        if timings is not None:
+            timings.update(rifeMs=rife_ns // 1_000_000, encodeMs=encode_ns // 1_000_000,
+                           exportMs=(time.monotonic_ns() - started) // 1_000_000)
+
+    def predict(a, b, t):
+        nonlocal rife_ns
+        begin = time.monotonic_ns()
+        try:
+            return interpolate(a, b, t)
+        finally:
+            rife_ns += time.monotonic_ns() - begin
+
     if stamp(source.path) != source.stamp or digest(source.path) != source.key:
         raise ValueError("File video asli telah berubah selama pemrosesan.")
     info = probe(assembled)
@@ -242,11 +264,21 @@ def export(source, assembled, output, interpolate, progress=lambda i, n: None):
     try:
         decoder = sp.Popen(reader_args, stdout=sp.PIPE)
         encoder = sp.Popen(writer_args, stdin=sp.PIPE)
-        for image in _frames(decoder.stdout, w, h, n, m, interpolate, progress):
-            encoder.stdin.write(image.tobytes())
-        encoder.stdin.close()
+        for image in _frames(decoder.stdout, w, h, n, m, predict, progress):
+            begin = time.monotonic_ns()
+            try:
+                encoder.stdin.write(image.tobytes())
+            finally:
+                encode_ns += time.monotonic_ns() - begin
+                record()
         decoder.stdout.close()
-        if decoder.wait() or encoder.wait():
+        begin = time.monotonic_ns()
+        try:
+            encoder.stdin.close()
+            status = encoder.wait()
+        finally:
+            encode_ns += time.monotonic_ns() - begin
+        if decoder.wait() or status:
             raise RuntimeError("FFmpeg gagal menyelesaikan ekspor.")
         final = probe(part)
         if (final.rate != TARGET_FPS or final.count != m or final.duration != F(m, TARGET_FPS)
@@ -258,6 +290,7 @@ def export(source, assembled, output, interpolate, progress=lambda i, n: None):
         part.replace(target)
         return final
     finally:
+        record()
         for proc in (decoder, encoder):
             if proc is not None:
                 if proc.poll() is None:

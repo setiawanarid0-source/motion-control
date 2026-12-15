@@ -6,7 +6,7 @@ const splitKeys=['dph_total','inet_down','gpu_mem_bw','disk_bw','cpu_cores_effec
 
 function split(query,rows){
   for(const key of splitKeys){
-    const values=rows.map(r=>Number(r[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
+    const values=rows.map(r=>Number(r?.[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
     if(values.length<2 || values[0]===values.at(-1))continue;
     // Strictly disjoint ranges. Splitting only by price loses whole clusters
     // of identically priced GPUs, so fall through to bandwidth and disk.
@@ -16,6 +16,8 @@ function split(query,rows){
     const pivot=cut===values[0]?values.find(v=>v>values[0]):cut;
     const range=query[key]??{};
     if(range.eq!=null || pivot<=(range.gte??0) || pivot>=(range.lt??Infinity) || pivot>(range.lte??Infinity))continue;
+    if(key==='gpu_ram' && range.lte!=null && Number.isInteger(pivot))
+      return [{...query,gpu_ram:{...range,lte:pivot-1}},{...query,gpu_ram:{...range,gte:pivot}}];
     const {lte,...lo}=range;
     return [{...query,[key]:{...lo,lt:pivot}},{...query,[key]:{...range,gte:pivot}}];
   }
@@ -23,11 +25,8 @@ function split(query,rows){
 
 // Prove coverage on the primary partition only. The extra orderings also
 // find candidates when Vast limits a page or throttles an individual query.
-export async function inventoryPages(body,listings,minutes){
+export async function inventoryPages(body,listings,minutes,oj=null){
   const base={...body,limit:pageSize};
-  const wide={...base};
-  delete wide.gpu_ram;
-  delete wide.cpu_ram;
   const batch=[], queue=[];
   let failed=0, full=0, unresolved=0;
   async function collect(queries,partition=false){
@@ -47,15 +46,26 @@ export async function inventoryPages(body,listings,minutes){
       else unresolved++;
     }
   }
-  // Duration is an upper bound on a job, not a minimum host lifetime.
-  // When Vast omits duration from a result, only a full-window query can
-  // prove availability. Include explicit short listings on every search.
-  await collect([wide,
-    {...base,external:{eq:true},order:by('dlperf_per_dphtotal')},
-    {...base,duration:{gte:1,lt:minutes*60},order:by('gpu_mem_bw')}
-  ],true);
+  if(oj){
+    // Keep all OpenJutsu hardware gates on every request. Search disjoint
+    // VRAM bands, then split saturated pages without relaxing either bound.
+    const queries=oj.bands.map(gpu_ram=>({...base,gpu_ram}));
+    if(oj.short)queries.push({...base,duration:{gte:1,lt:minutes*60}});
+    await collect(queries,true);
+  }else{
+    const wide={...base};
+    delete wide.gpu_ram;
+    delete wide.cpu_ram;
+    // Duration is an upper bound on a job, not a minimum host lifetime.
+    // When Vast omits duration from a result, only a full-window query can
+    // prove availability. Include explicit short listings on every search.
+    await collect([wide,
+      {...base,external:{eq:true},order:by('dlperf_per_dphtotal')},
+      {...base,duration:{gte:1,lt:minutes*60},order:by('gpu_mem_bw')}
+    ],true);
+  }
   const throttled=()=>batch.some(b=>b.result.reason?.providerStatus===429);
-  if((failed || full) && !throttled()){
+  if(!oj && (failed || full) && !throttled()){
     await collect([
       {...base,num_gpus:{eq:1},order:by('dlperf')},
       ...(base.num_gpus?.eq===1?[]:[{...base,num_gpus:{eq:2},order:by('dlperf')}]),
