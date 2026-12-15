@@ -4,7 +4,7 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:16, vramMB:15800, maxVramMB:96000-1,
-  diskGB:140, down:500, up:500, diskBW:400,
+  ramGiB:64, diskGB:140, down:500, up:500, diskBW:400,
   // Admit Ampere and newer. Driver support for the CUDA 13 worker image
   // is independent of the card's compute capability (Vast uses SM x 100).
   reliability:.95, computeCap:800, cuda:13, activationGiB:17, provisional:true
@@ -50,6 +50,7 @@ export function fitsOJ(o,n=ojMinimum){
     o.cpuArch==='amd64' && o.gpuArch==='nvidia' && o.releaseSeconds===ojReleaseSeconds &&
     o.vramClass!=null && o.vramClass===vramClass(o.vram*1024,o.name) &&
     atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
+    atLeast(o.ram,n.ramGiB) &&
     atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
     atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
     atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
