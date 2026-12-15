@@ -1,7 +1,9 @@
 """Run one authorized Vanta video job. ComfyUI is only reachable on this machine's loopback."""
 import concurrent.futures
+from fractions import Fraction
 import hashlib
 import importlib.metadata
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -34,6 +36,9 @@ RIFE_ARCHIVE = {
     'sha256': '1fa9b9cda3d9b8c3e301359e2595960902f97bf926c08598b0e9957a3f3f760e',
 }
 HEADERS = {'Authorization': 'Bearer ' + TOKEN}
+OJ_LEGACY = 'openjutsu-advanced-standard.1+vast-rife60.1'
+OJ_CURRENT = 'openjutsu-advanced-standard.1+vast-rife60.2'
+_oj = None  # One worker per lease, populated only for the new Vast-only input path.
 
 
 def run(args, **kwargs):
@@ -41,8 +46,14 @@ def run(args, **kwargs):
 
 
 def event(stage, detail='', strict=False, progress=None):
+    payload = {'stage': stage, 'detail': detail[:380], 'progress': progress}
+    if _oj is not None:
+        if stage == 'failed':
+            _oj.failed(detail)
+        payload['ojMetrics'] = _oj.snapshot().get('ojMetrics', {})
     try:
-        r = requests.post(REMOTE + '/event', json={'stage': stage, 'detail': detail[:380], 'progress': progress}, headers=HEADERS, timeout=3 if progress else 18)
+        r = requests.post(REMOTE + '/event', json=payload, headers=HEADERS,
+                          timeout=3 if progress else 18, allow_redirects=False)
         r.raise_for_status()
     except requests.RequestException:
         if strict:
@@ -136,10 +147,15 @@ def sample_memory(stop):
     while not stop.is_set():
         stage = _memory_stage
         try:
-            result = subprocess.run(['nvidia-smi','--query-gpu=memory.used,memory.total',
-                                     '--format=csv,noheader,nounits'], capture_output=True,
-                                    text=True, timeout=1.5, check=True)
-            readings = [tuple(map(int,row.split(','))) for row in result.stdout.strip().splitlines()]
+            if _oj is not None:
+                usage = device_report()
+                _oj.observe_resources(usage)
+                readings = [(g['usedMiB'],g['totalMiB']) for g in usage.get('gpus',[])]
+            else:
+                result = subprocess.run(['nvidia-smi','--query-gpu=memory.used,memory.total',
+                                         '--format=csv,noheader,nounits'], capture_output=True,
+                                        text=True, timeout=1.5, check=True)
+                readings = [tuple(map(int,row.split(','))) for row in result.stdout.strip().splitlines()]
             if stage == _memory_stage and len(readings) == _resources[0] and all(
                     0 <= used <= total for used,total in readings):
                 with _stats_lock:
@@ -166,6 +182,10 @@ def report_connection(stop):
             try:
                 if (usage := device_report()):
                     report['resources'] = usage
+                    if _oj is not None:
+                        _oj.observe_resources(usage)
+                if _oj is not None:
+                    report.update(_oj.snapshot())
             except Exception:
                 pass  # Telemetry must never interrupt the lease heartbeat.
             r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=report, timeout=(5, 8), allow_redirects=False)
@@ -390,7 +410,219 @@ def is_relay(manifest):
 
 
 def is_oj(manifest):
-    return manifest.get('spec', {}).get('revision') == 'openjutsu-advanced-standard.1+vast-rife60.1'
+    return manifest.get('spec', {}).get('revision') in (OJ_LEGACY, OJ_CURRENT)
+
+
+def ms_since(start, end=None):
+    return max(1, round(((time.monotonic() if end is None else end) - start) * 1000))
+
+
+class OjMeasurements:
+    """One job, cumulative snapshots. No filenames, prompts or machine secrets cross the boundary."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.values = {}
+        self.stage = 'input'
+        self.last_step = self.model_start = self.first_free = None
+        self.active = None
+        self.report_path = WORK / 'oj-report.json'
+        self.report_path.unlink(missing_ok=True)
+
+    def update(self, **values):
+        with self.lock:
+            self.values.update(values)
+
+    def observe_resources(self, usage):
+        with self.lock:
+            v = self.values
+            def peak(key, val):
+                if val is not None:
+                    v[key] = max(v.get(key, 0), val)
+            peak('peakRamMiB', usage.get('ramMiB'))
+            peak('peakCpuCores', usage.get('cpuCores'))
+            for gpu in usage.get('gpus', []):
+                peak('peakVramMiB', gpu.get('usedMiB'))
+                peak('peakGpuPercent', gpu.get('use'))
+            if (free := usage.get('freeDiskMiB')) is not None:
+                if self.first_free is None:
+                    self.first_free = free
+                v['minFreeDiskMiB'] = min(v.get('minFreeDiskMiB', free), free)
+                peak('diskUsedMiB', self.first_free - v['minFreeDiskMiB'])
+
+    def executing(self, kind):
+        now = time.monotonic()
+        with self.lock:
+            if self.active:
+                stage, start = self.active
+                elapsed = ms_since(start, now)
+                self.values.setdefault(stage+'SegmentsMs', []).append(elapsed)
+                self.values[stage+'Ms'] = self.values.get(stage+'Ms', 0) + elapsed
+            self.stage = {'SAM3_VideoTrack':'sam', 'SamplerCustomAdvanced':'h3',
+                          'OJRife60Export':'rife'}.get(kind, 'render')
+            self.active = (self.stage, now) if self.stage in ('sam', 'h3') else None
+            self.last_step = (0, now) if self.stage == 'h3' else None
+
+    def step(self, value):
+        with self.lock:
+            if self.last_step and type(value) is int:
+                number, start = self.last_step
+                if value > number:
+                    now = time.monotonic()
+                    if value == number+1:
+                        self.values.setdefault('h3StepsMs', []).append(ms_since(start, now))
+                    else:
+                        self.values['samplesPartial'] = True
+                    self.last_step = value, now
+
+    def gap(self):
+        # A reconnect can hide entire nodes. Do not assign the missing time to the last sampler.
+        with self.lock:
+            self.values['samplesPartial'] = True
+            self.active = self.last_step = None
+
+    def failed(self, detail):
+        code = self.stage
+        message = detail.lower()
+        if 'no space left' in message:
+            code = 'disk'
+        elif 'vram' in message or ('cuda' in message and 'out of memory' in message):
+            code = 'vram'
+        elif any(term in message for term in ('oom','cannot allocate memory','batas ram','ram habis','alokasi ram gagal')):
+            code = 'ram'
+        with self.lock:
+            self.values.setdefault('failureCode', code)
+            if self.active:
+                self.values['samplesPartial'] = True
+
+    def snapshot(self):
+        with self.lock:
+            values = {k:(list(v) if isinstance(v, list) else v) for k,v in self.values.items()}
+            if self.model_start is not None:
+                values.setdefault('modelMs', ms_since(self.model_start))
+                values['modelBytes'] = stats().get('bytes', 0)
+                if values['modelBytes']:
+                    values['downloadMbps'] = round(values['modelBytes'] * .008 / values['modelMs'], 3)
+        report = {'ojMetrics': values}
+        try:
+            # Atomic private sidecar from ComfyUI. The child receives no job credential.
+            if self.report_path.stat().st_size > 8192:
+                return report
+            data = json.loads(self.report_path.read_text())
+            values.update({k:data[k] for k in ('decodeMs','rifeMs','encodeMs','exportMs') if k in data})
+            if data.get('ojInput'):
+                report['ojInput'] = {**{k:values[k] for k in ('photoWidth','photoHeight','sourceFps','sourceFrames')
+                                          if k in values}, **data['ojInput']}
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        return report
+
+
+def confirm_oj_input():
+    # The final MP4 must not be released without the exact decoded plan used to make it.
+    report = _oj.snapshot()
+    if not report.get('ojInput'):
+        raise RuntimeError('Rencana OpenJutsu tidak tersedia untuk pemeriksaan hasil.')
+    expected = report['ojInput'].get('h3Segments')
+    metrics = report['ojMetrics']
+    if expected and any(len(metrics.get(key, [])) != expected for key in ('samSegmentsMs','h3SegmentsMs')):
+        # ComfyUI history can report completion even when WebSocket updates were lost.
+        _oj.gap()
+        metrics['samplesPartial'] = True
+    for attempt in range(3):
+        try:
+            r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=report,
+                              timeout=(5, 12), allow_redirects=False)
+            if 200 <= r.status_code < 300:
+                return
+            if r.status_code not in (408, 429, 500, 502, 503, 504):
+                break
+        except requests.RequestException:
+            pass
+        if attempt < 2:
+            time.sleep(2**attempt)
+    raise RuntimeError('Vanta belum mengonfirmasi rencana OpenJutsu.')
+
+
+def photo_dimensions(file):
+    from PIL import Image
+    try:
+        with Image.open(file, formats=['PNG', 'JPEG', 'WEBP']) as image:
+            w, h = image.size
+            if not (64 <= w <= 8192 and 64 <= h <= 8192 and w*h <= 32_000_000 and getattr(image,'n_frames',1) == 1):
+                raise ValueError('Ukuran foto tidak sesuai.')
+            if image.getexif().get(274) in (5,6,7,8):
+                w, h = h, w
+            image.load()
+            return w, h
+    except Exception as exc:
+        raise ValueError('Gunakan satu foto JPG, PNG, atau WebP 64–8192 piksel, maksimal 32 MP.') from exc
+
+
+def inspect_oj(manifest):
+    """Validate both references before model downloads. Do not count/decode video frames here."""
+    folder = COMFY / 'input'
+    photo_w, photo_h = photo_dimensions(folder/'photo.png')
+    _oj.update(photoWidth=photo_w, photoHeight=photo_h)
+    video = folder/'guide.mp4'
+    try:
+        # The production image ships FFmpeg 4.4. Pin the input demuxer for
+        # both the probe and the decoder. All references have a .mp4 path,
+        # even when the bytes are a WebM file with an EBML header.
+        with video.open('rb') as stream:
+            demuxer = 'matroska' if stream.read(4) == bytes.fromhex('1a45dfa3') else 'mov'
+        result = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+            '-f', demuxer, '-show_streams', '-show_format', '-of', 'json', str(video)],
+            stdin=subprocess.DEVNULL, capture_output=True, timeout=35, check=True)
+        raw = json.loads(result.stdout)
+        fields = ('codec_type', 'width', 'height', 'avg_frame_rate', 'r_frame_rate', 'nb_frames',
+                  'duration', 'duration_ts', 'time_base', 'start_time')
+        streams = []
+        for item in raw['streams']:
+            stream_info = {k: item[k] for k in fields if k in item}
+            stream_info['disposition'] = {'attached_pic': item.get('disposition', {}).get('attached_pic', 0)}
+            stream_info['tags'] = {'rotate': item.get('tags', {}).get('rotate', 0)}
+            stream_info['side_data_list'] = [{'rotation': row['rotation']}
+                                             for row in item.get('side_data_list', []) if 'rotation' in row]
+            streams.append(stream_info)
+        metadata = {'streams': streams, 'demuxer': demuxer, 'format': {'duration': raw['format'].get('duration')}}
+        v = next(s for s in streams if s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic'))
+        w,h = int(v['width']),int(v['height'])
+        rotation = next((s['rotation'] for s in v.get('side_data_list',[]) if 'rotation' in s),v.get('tags',{}).get('rotate',0))
+        if round(float(rotation)) % 180 == 90:
+            w,h = h,w
+        def ratio(value):
+            return Fraction(value) if value not in (None,'','N/A','0/0') else None
+        ticks,base = ratio(v.get('duration_ts')),ratio(v.get('time_base'))
+        duration = ticks*base if ticks and base else ratio(v.get('duration'))
+        known = duration if duration is not None else ratio(metadata['format'].get('duration'))
+        fps = ratio(v.get('avg_frame_rate')) or ratio(v.get('r_frame_rate'))
+        count = ratio(v.get('nb_frames'))
+    except (StopIteration, KeyError, TypeError, ArithmeticError, ValueError, OSError, subprocess.SubprocessError) as exc:
+        raise ValueError('Tidak dapat membaca video. Gunakan MP4, MOV, atau WebM yang valid.') from exc
+    _oj.update(sourceWidth=w,sourceHeight=h,hasAudio=any(s['codec_type']=='audio' for s in streams))
+    if fps and 0 < fps < 1_000_000:
+        _oj.update(sourceFps=float(fps))
+    if count and count > 0:
+        _oj.update(sourceFrames=int(count))
+    if known is not None:
+        if not Fraction(1,4) <= known <= 120:
+            raise ValueError('Durasi video OpenJutsu harus 0,25 sampai 120 detik. Video tidak dipotong otomatis.')
+        _oj.update(duration=float(known))
+    if not (64 <= w <= 8192 and 64 <= h <= 8192):
+        raise ValueError('Dimensi sumber harus 64–8192 piksel per sisi.')
+    scale = int(manifest['spec']['resolution'][:-1])/min(w,h)
+    ow,oh = (32*round(n*scale/32) for n in (w,h))
+    if max(ow,oh) > 4096:
+        raise ValueError('Rasio video terlalu lebar atau tinggi. Pilih resolusi lebih kecil.')
+    # Match the reservation basis, including the uncropped source cache and model checkpoints.
+    frames = min(2880, int((known or 120)*24)+1)
+    segments = 1 + max(0,(frames-141+101)//102)
+    needed = 82*10**9 + w*h*3*(frames+16) + ow*oh*4*frames + segments*128*1024**2
+    if shutil.disk_usage(WORK).free < needed:
+        _oj.stage = 'disk'
+        raise ValueError('Ruang disk tidak cukup untuk model dan video. Perlu sekitar %d GB.' % ((needed+10**9-1)//10**9))
+    # Reuse this read of the video header inside OJRead120. No source paths or arbitrary tags.
+    (WORK/'oj-probe.json').write_text(json.dumps(metadata))
 
 
 def oj_repos(manifest):
@@ -428,11 +660,14 @@ def node_repos(manifest):
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
 
-def prepare_tools(manifest):
-    # Run alongside model downloads. Install tools only when absent.
+def ensure_tools():
     if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
         run(['apt-get', 'update', '-qq'])
         run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
+
+
+def prepare_tools(manifest):
+    ensure_tools()
     clone('ComfyUI')
     if is_oj(manifest):
         install_oj(manifest)
@@ -574,6 +809,29 @@ def setup(manifest):
         _stats.clear()
         _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
 
+    references = [('photo', 'photo.png'), ('video', 'guide.mp4')]
+    if _oj is not None:
+        # Avoid starting large transfers for malformed media or insufficient local scratch.
+        _oj.stage = 'packages'
+        ensure_tools()
+        if importlib.util.find_spec('PIL') is None:
+            run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', 'Pillow'])
+        _oj.stage = 'input'
+        begin = time.monotonic()
+        try:
+            for key, filename in references:
+                download(REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True)
+        finally:
+            _oj.update(inputMs=ms_since(begin))
+        _oj.stage = 'validation'
+        begin = time.monotonic()
+        try:
+            inspect_oj(manifest)
+        finally:
+            _oj.update(probeMs=ms_since(begin))
+        _oj.stage = 'packages'
+        _oj.model_start = time.monotonic()
+
     def install():
         lock = manifest.get('packages')
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -592,6 +850,8 @@ def setup(manifest):
         if is_oj(manifest):
             install_oj_packages(manifest)
         start_stage('cuda')
+        if _oj is not None:
+            _oj.stage = 'hardware'
         count = manifest.get('gpuCount', 1)
         try:
             run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
@@ -601,6 +861,9 @@ def setup(manifest):
             raise
         with _stats_lock:
             _stats.update(runtimeKind=kind, installMs=elapsed())
+        if _oj is not None:
+            _oj.update(installMs=ms_since(_oj.model_start))
+            _oj.stage = 'models'
         start_stage('models')
 
     def weight(url, path, checksum):
@@ -624,24 +887,33 @@ def setup(manifest):
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
-        for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
-            jobs.append(inputs.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
-        models_pending = set(jobs[1:-2])
+        models_pending = set(jobs[1:])
+        if _oj is None:
+            for key, filename in references:
+                jobs.append(inputs.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
         for j in concurrent.futures.as_completed(jobs):
             try:
                 j.result()
                 if j in models_pending:
                     models_pending.remove(j)
                     if not models_pending:
+                        if _oj is not None:
+                            _oj.update(modelMs=ms_since(_oj.model_start))
                         with _stats_lock:
                             _stats['modelMs'] = elapsed()
             except Exception as exc:
                 # Inform the owner before other downloads finish draining.
                 for pending in jobs:
                     pending.cancel()
+                if _oj is not None:
+                    if j in models_pending:
+                        _oj.stage = 'models'
+                    else:
+                        _oj.update(installMs=ms_since(_oj.model_start))
+                    _oj.failed(str(exc))
                 stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
                          'persiapan RIFE' if j is jobs[1] else
-                         'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
+                         'unduhan referensi' if j not in models_pending else 'unduhan model')
                 event('failed', f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.')
                 raise
 
@@ -780,6 +1052,9 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         segments[node] = relay_nodes[node]
                     active_node = node
                     kind = graph.get(display, {}).get('class_type')
+                    if oj and _oj is not None:
+                        kind = kind or graph.get(node.split('.')[-1], {}).get('class_type')
+                        _oj.executing(kind)
                     if oj and kind == 'SamplerCustomAdvanced':
                         # The D3voz planner can change the no-cut estimate at hard cuts.
                         try:
@@ -807,12 +1082,16 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
                     node = str(data.get('node') or active_node)
                     phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'OJRife60Export': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get('73' if node in oj_samplers else 'sample' if node in relay_nodes else node, {}).get('class_type'))
+                    if phase == 'render' and _oj is not None:
+                        _oj.step(data.get('value'))
                     if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
                         event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
                         last_progress = time.monotonic()
         except websocket.WebSocketTimeoutException:
             pass
         except (OSError, websocket.WebSocketException, json.JSONDecodeError):
+            if _oj is not None:
+                _oj.gap()
             if ws:
                 ws.close()
             ws = None
@@ -846,8 +1125,13 @@ def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
+    env.pop('VANTA_OJ_REPORT', None)
+    env.pop('VANTA_OJ_PROBE', None)
     if is_oj(manifest):
         env['VANTA_OJ_PLAN'] = str(WORK / 'oj-segments')
+        if manifest['spec']['revision'] == OJ_CURRENT:
+            env['VANTA_OJ_REPORT'] = str(WORK / 'oj-report.json')
+            env['VANTA_OJ_PROBE'] = str(WORK / 'oj-probe.json')
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
     if is_relay(manifest):
@@ -876,6 +1160,8 @@ def render_env(manifest):
 
 
 def render(manifest):
+    if _oj is not None:
+        _oj.stage = 'comfy'
     start_stage('comfy')
     graph = manifest['graph']
     before = oom_snapshot()
@@ -899,6 +1185,8 @@ def render(manifest):
         if missing:
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
         start_stage('ready')
+        if _oj is not None:
+            _oj.stage = 'render'
         event('render')
         client = str(uuid.uuid4())
         # Subscribe before enqueueing so even a fast transition to RIFE is observed.
@@ -906,6 +1194,8 @@ def render(manifest):
         try:
             ws = websocket.create_connection('ws://127.0.0.1:8188/ws?clientId=' + client, timeout=2)
         except (OSError, websocket.WebSocketException):
+            if _oj is not None:
+                _oj.gap()
             ws = None
         request = {'client_id': client, 'prompt': graph}
         if is_oj(manifest):
@@ -1033,7 +1323,7 @@ def fetch_manifest():
 
 
 def run_job():
-    global _resources
+    global _resources, _oj
     WORK.mkdir(parents=True, exist_ok=True)
     marker = WORK / 'render-started'
     final = WORK / 'final.mp4'
@@ -1042,23 +1332,32 @@ def run_job():
             raise RuntimeError('Worker sempat terputus saat render. GPU akan dilepas.')
         manifest = fetch_manifest()
         _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
+        if manifest.get('spec', {}).get('revision') == OJ_CURRENT:
+            _oj = OjMeasurements()
+            _oj.observe_resources(device_report())
         setup(manifest)
         requests_stats = stats()
+        if _oj is not None:
+            requests_stats.update(_oj.snapshot())
         if requests_stats:
             try:
                 requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=requests_stats, timeout=(3, 5), allow_redirects=False)
             except requests.RequestException:
                 pass
         marker.touch()
-        if manifest.get('spec',{}).get('native1080'):
+        if _oj is not None or manifest.get('spec',{}).get('native1080'):
             stop_sample = threading.Event()
             threading.Thread(target=sample_memory,args=(stop_sample,),daemon=True).start()
             try:
-                render(manifest).replace(final)
+                output = render(manifest)
             finally:
                 stop_sample.set()
         else:
-            render(manifest).replace(final)
+            output = render(manifest)
+        if _oj is not None:
+            _oj.stage = 'transfer'
+            confirm_oj_input()
+        output.replace(final)
     deliver(final)
 
 

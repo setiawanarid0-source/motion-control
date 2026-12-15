@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113-rh-e60-20261214-2" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
-  <link rel="stylesheet" href="/vast-akatz.css?v=20261215-openjutsu" />
+  <link rel="stylesheet" href="/vast-akatz.css?v=20261215-oj-vram96" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
 </head>
 <body>
@@ -191,6 +191,13 @@
                   </label>
                 </div>
                 <p id="vastOjHint">Jika ada beberapa orang, jelaskan siapa yang diganti, misalnya “the singer in front”. H3 menyesuaikan ukuran ke kelipatan 32 piksel.</p>
+                <details id="vastOjRequirements">
+                  <summary>Syarat GPU · 24–96 GB VRAM</summary>
+                  <p>1 GPU NVIDIA · CUDA ≥ 13 · kemampuan komputasi ≥ 8.9 · mesin terverifikasi dengan keandalan ≥ 97%.</p>
+                  <p>RAM ≥ 64 GiB · 8 inti CPU efektif atau lebih · disk ≥ 150 GB dengan kecepatan ≥ 1.000 MB/detik.</p>
+                  <p>Unduh ≥ 2.000 Mbps · unggah ≥ 200 Mbps · transfer gratis dua arah.</p>
+                </details>
+                <p>Tiap kelas VRAM menampilkan satu GPU dengan tarif terendah, termasuk disk. Transfer gratis dua arah.</p>
               </section>
               <p id="vastPhotoTarget" role="status" hidden></p>
               <div class="vast-limit-heading">
@@ -203,8 +210,10 @@
               </div>
               <label class="vast-rate" for="vastHour"><span>Tarif maksimum <small>USD/jam · opsional</small></span><input id="vastHour" type="text" inputmode="decimal" placeholder="Semua tarif"></label>
               <p id="vastTarget" role="status" hidden></p>
-              <p>Vanta membandingkan waktu sampai MP4 diterima dan biaya total. Untuk video 15 detik, tambahan US$0,01 harus menghemat setidaknya 2 menit.</p>
-              <p>Biaya mencakup mesin dan disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis. Kosongkan tarif maksimum untuk membandingkan semua tarif.</p>
+              <div id="vastAkatzGuide">
+                <p>Vanta membandingkan waktu sampai MP4 diterima dan biaya total. Untuk video 15 detik, tambahan US$0,01 harus menghemat setidaknya 2 menit.</p>
+                <p>Biaya mencakup mesin dan disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis. Kosongkan tarif maksimum untuk membandingkan semua tarif.</p>
+              </div>
               <p>Vanta meminta pelepasan GPU saat waktu atau anggaran habis. Tagihan Vast.ai mengikuti lama pemakaian aktual.</p>
               <p id="vastSavedSource" role="status"></p>
               <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
@@ -212,6 +221,12 @@
               <p id="vastRounds" role="status" hidden></p>
               <button id="vastStopSearch" type="button" class="ghost-btn" hidden>Hentikan pencarian otomatis</button>
               <div id="vastOptions" hidden></div>
+              <fieldset id="vastOjChoices" aria-describedby="vastOjCoverage" hidden>
+                <legend>Pilih kelas VRAM</legend>
+                <p id="vastOjCoverage" role="status"></p>
+                <div id="vastOjList"></div>
+                <p id="vastOjExpires"></p>
+              </fieldset>
               <div id="vastSelected" hidden>
                 <p id="vastSelection" role="status"></p>
                 <h3 id="vastGpuName"></h3>
@@ -229,7 +244,7 @@
                 </details>
                 <p id="vastQuoteAge"></p>
               </div>
-              <button id="vastGenerate" class="generate-btn" type="button" disabled><span>Generate · sewa GPU</span><span class="btn-arrow" aria-hidden="true">↗</span></button>
+              <button id="vastGenerate" class="generate-btn" type="button" hidden disabled><span>Generate · sewa GPU</span><span class="btn-arrow" aria-hidden="true">↗</span></button>
               <div id="vastGenerateResult" role="status" aria-live="polite" aria-atomic="true" hidden>
                 <span id="vastGenerateStatus"></span>
                 <a id="vastHistoryLink" href="/?view=history" hidden>Buka Motion History →</a>
@@ -384,7 +399,7 @@
       <section id="view-vast-accounts" class="view">
         <div class="section-title account-pool-title">
           <div><div class="eyebrow">ACCOUNT POOL</div><h2>Akun Vast.ai</h2><p id="vastPoolState" role="status">Memeriksa akun Vast.ai…</p></div>
-          <button type="button" class="ghost-btn" id="vastOpenWorkflow">Buka Akatz Motion Control</button>
+          <button type="button" class="ghost-btn" id="vastOpenWorkflow">Buka workflow Vast.ai</button>
         </div>
         <div class="vast-pool-layout">
           <section class="panel vast-credit-panel" id="vastCreditPanel" aria-labelledby="vastCreditTitle" hidden>
@@ -509,8 +524,8 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261215-openjutsu" defer></script>
-  <script src="/app.js?v=20261215-openjutsu" defer></script>
+  <script src="/vast-akatz.js?v=20261215-oj-vram96" defer></script>
+  <script src="/app.js?v=20261215-oj-vram96" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
   <aside id="vastDecisions" aria-label="Keputusan biaya render" hidden></aside>

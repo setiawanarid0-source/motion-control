@@ -1,3 +1,5 @@
+import {ojMinimum,fitsOJ} from './oj-market.js';
+
 // Photo sizes are post-EXIF. Only the temporary H3 border is disposable.
 export function photoLayout(width,height){
   if(![width,height].every(n=>Number.isSafeInteger(n)&&n>=64&&n<=8192)||width*height>32_000_000)
@@ -26,13 +28,14 @@ export function photoRequirements(spec){
   const pixels=w*h,mp=pixels/1e6,step=Math.min(1,peakFrames/124);
   const motion=!!spec.motionBytes;
   if(spec.openJutsu){
-    // One GPU handles tracking, H3 and RIFE in sequence. Reserve disk for
-    // the uncompressed source, overlap, checkpoints, models and return file.
+    if(spec.unprobed || ![w,h,spec.sourceWidth,spec.sourceHeight,frames,peakFrames,spec.h3Segments]
+      .every(x=>Number.isSafeInteger(x)&&x>0))return {...ojMinimum};
     const cache=spec.sourceWidth*spec.sourceHeight*3*(frames+16);
     const checkpoints=pixels*frames*4+spec.h3Segments*128*1024**2;
-    const diskGB=Math.max(100,82+Math.ceil((cache+checkpoints+(spec.inputBytes||0))/1e9));
+    const diskGB=82+Math.ceil((cache+checkpoints+(spec.inputBytes||0))/1e9);
     const ramGiB=40+Math.ceil((peakFrames*(pixels*36+spec.sourceWidth*spec.sourceHeight*12+1008**2*12))/2**30);
-    return {diskGB,ramGiB,vramGiB:24,vramMB:23500,activationGiB:17,provisional:true};
+    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,Math.ceil(diskGB*11/100)*10),
+      ramGiB:Math.max(ojMinimum.ramGiB,ramGiB)};
   }
   if(spec.native1080){
     // Use Relay's normal offload policy. The sampler workspace is a placement
@@ -67,7 +70,7 @@ export function photoRequirements(spec){
   return {activationGiB,vramGiB,vramMB,ramGiB,diskGB};
 }
 export function fitsPhotoHardware(offer,spec){
-  if(spec.openJutsu && (offer?.gpuCount??1)!==1)return false;
+  if(spec.openJutsu)return fitsOJ(offer,photoRequirements(spec));
   if(!spec.photoGrid)return true;
   const req=photoRequirements(spec);
   return !!offer && Number.isFinite(offer.vram)&&offer.vram*1024>=req.vramMB &&

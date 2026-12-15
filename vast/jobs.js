@@ -1,3 +1,5 @@
+import {trackOJ,reportOJ} from './oj-metrics.js';
+import {ojMeasurements,ojRevision,priorOJ} from './openjutsu.js';
 import {fitsPhotoHardware} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
@@ -104,6 +106,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   if(watch)for(const j of jobs.values())armRelease(j);
   function save(j, patch={}) {
+    trackOJ(j,patch,clock());
     if (patch.state && patch.state!==j.state) {
       const now=clock();
       if (j.phaseStarted!=null && timedPhases.has(j.state)) {
@@ -130,7 +133,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
     if('deadline' in patch || patch.releasedAt || patch.state==='unconfirmed')armRelease(j);
-    if(j.releasedAt && (patch.state || patch.releasedAt || patch.chargesAt))performance.record(j);
+    if((j.releasedAt && (patch.state || patch.releasedAt || patch.chargesAt)) ||
+       (j.spec?.openJutsu && (patch.state==='releasing' || patch.state==='unconfirmed' || patch.releaseAttempts || 'lastChargeQuery' in patch)))
+      performance.record(j);
     if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.resources || patch.lastProbe)) onChange();
     return j;
   }
@@ -202,6 +207,11 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if (j.started) return j;
     if (!origin) throw bad('Alamat pengiriman Vanta belum tersedia.',503);
     source(j.id);
+    const oj=j.spec.revision===ojRevision;
+    if(j.spec.revision===priorOJ || (j.spec.openJutsu && !oj))
+      throw bad('Versi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.',410);
+    if(oj && !refreshOnly && (version!==(j.quoteVersion || 1) || !Number.isSafeInteger(offerId) ||
+       !j.choices?.some(o=>o.id===offerId)))throw bad('Pilih GPU dari penawaran terbaru.',409);
     if (version!==(j.quoteVersion || 1)) return j;
     if(j.state==='source')throw bad('Cari GPU sebelum menekan Generate.',409);
     if(!validLeaseMinutes(j.maxMinutes,clock()))
@@ -220,9 +230,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if (j.state!=='quoted') throw bad('Status penawaran tidak sesuai.',409);
     const existing=activeRental(j);
     if(existing)return existing;
-    if(j.spec.motionBytes && j.maxBudget!=null && !selected.estimate?.safety)
+    if(!oj && j.spec.motionBytes && j.maxBudget!=null && !selected.estimate?.safety)
       return await replaceOffer(j,'Pemeriksaan waktu dan biaya sudah diperbarui.');
-    const credit=j.spec.motionBytes && preflight?await preflight(j):undefined;
+    const credit=(oj || j.spec.motionBytes) && preflight?await preflight(j):undefined;
     if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat memeriksa referensi.');
     let targeted;
     try { targeted=await provider.search(j.spec,cap,selected,j.maxMinutes,j.maxBudget); }
@@ -246,13 +256,15 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     }
     if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat diperiksa.');
     const current=match.offer;
-    if(!fitsPhotoHardware(current,j.spec))
+    if(!fitsPhotoHardware(current,j.spec) || (oj && current.vramClass!==selected.vramClass))
       return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
-    const offer=estimateOffer(current,j.spec,provider.jobHistory?.());
+    const offer=oj?current:estimateOffer(current,j.spec,provider.jobHistory?.());
     if(!fitsBudget(offer,j.maxMinutes,j.maxBudget,clock()))
-      return await replaceOffer(j,'Estimasi terbaru melebihi anggaran atau waktu yang tersedia.');
-    const guard=j.maxBudget!=null?offer.estimate?.safety:null;
-    if(Number.isFinite(credit) && credit<(guard?Math.min(j.maxBudget,guard.guardedCost):offer.estimatedCost))
+      return await replaceOffer(j,oj?'Batas sewa tidak lagi sesuai. Periksa penawaran baru.':'Estimasi terbaru melebihi anggaran atau waktu yang tersedia.');
+    const guard=!oj && j.maxBudget!=null?offer.estimate?.safety:null;
+    if(oj && Number.isFinite(credit) && credit<Math.min(j.maxBudget,offer.hour*(j.maxMinutes*60+offer.releaseSeconds)/3600))
+      throw bad('GPU belum disewa. Saldo Vast.ai kurang untuk batas sewa yang dipilih.',409);
+    if(!oj && Number.isFinite(credit) && credit<(guard?Math.min(j.maxBudget,guard.guardedCost):offer.estimatedCost))
       throw bad('GPU belum disewa. Saldo Vast.ai kurang dari perkiraan biaya penyelesaian video ini.',409);
     if(guard && limitedMargin(offer,j.maxMinutes,j.maxBudget,clock()) &&
         !limitedMargin(selected,j.maxMinutes,j.maxBudget,j.quotedAt??j.created))
@@ -271,15 +283,17 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes,j.maxBudget,started);
     if(guard && deadline-started<offer.estimatedSeconds*1000)
       return await replaceOffer(j,'Waktu mesin tidak cukup untuk menyelesaikan MP4.',offer.id);
-    if(j.spec.motionBytes && j.mediaExpires!=null && j.mediaExpires<=started+(guard?.guardedSeconds??offer.estimatedSeconds)*1000)
+    if(oj && !(deadline>started))throw bad('Periksa kembali batas sewa OpenJutsu.',409);
+    if((oj||j.spec.motionBytes) && j.mediaExpires!=null &&
+       j.mediaExpires<=(oj?deadline:started+(guard?.guardedSeconds??offer.estimatedSeconds)*1000))
       throw bad('GPU belum disewa. Referensi akan kedaluwarsa terlalu cepat. Unggah ulang foto dan video.',410);
     if(offer.availableUntil!=null && offer.availableUntil<deadline)
       return await replaceOffer(j,'Sisa waktu mesin sudah kurang dari batas sewa yang dipilih.');
-    if(offer.availableUntil!=null && offer.availableUntil<started+offer.estimatedSeconds*1000)
+    if(!oj && offer.availableUntil!=null && offer.availableUntil<started+offer.estimatedSeconds*1000)
       return await replaceOffer(j,'Sisa waktu mesin lebih pendek dari estimasi sampai MP4 diterima.',offer.id);
     // Do not silently turn a within-lease quote into a likely extension
     // when a refreshed listing or new performance sample changes its ETA.
-    if(selected.estimatedSeconds<=j.maxMinutes*60 && offer.estimatedSeconds>j.maxMinutes*60)
+    if(!oj && selected.estimatedSeconds<=j.maxMinutes*60 && offer.estimatedSeconds>j.maxMinutes*60)
       return await replaceOffer(j,'Estimasi terbaru melewati batas sewa awal.');
     // A lost response must reconcile this intent. It must never start a second lease.
     const hostDeadline=!!guard && deadline-started<j.maxMinutes*60000 && deadline===offer.availableUntil-guard.releaseSeconds*1000;
@@ -314,6 +328,11 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function heartbeat(j,report){
     if(!j.started || j.releasedAt || j.verified || j.state==='releasing' || clock()>=j.deadline)return;
     const now=clock(),patch={heartbeatAt:now,lastWorker:now,...sampledMemory(j,report)};
+    if(j.spec.revision===ojRevision && report?.ojInput!==undefined){
+      try{patch.spec=ojMeasurements(j.spec,report.ojInput);}
+      catch(error){throw bad(error.message,422);}
+    }
+    reportOJ(j,report);
     if(['boot','renting','reconcile'].includes(j.state))Object.assign(patch,{state:'setup',startup:'setup'});
     const usage=usageSample(report?.resources,j.offer?.gpuCount??1,now);
     if(usage)patch.resources=usage;
@@ -354,6 +373,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if (!phases.has(stage)) throw bad('Tahap worker tidak valid.');
     if (j.state === 'returning' || j.state === 'releasing' || j.verified) return;
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
+    reportOJ(j,report);
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
     if (stage === 'failed') save(j,{state:'releasing',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
@@ -417,7 +437,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(!current() || machineState(row)!=='inactive' || (automatic && !firstStartPending(j,row)) ||
         (row.machine_id!=null && String(row.machine_id)!==String(j.offer.machineId)) ||
         (row.dph_total!=null && !(Number(row.dph_total)>=0 && Number(row.dph_total)<=j.offer.hour)) ||
-        (j.spec.motionBytes && !hasZeroRates(row)) || hasPaidTransfer(row) ||
+        ((j.spec.openJutsu || j.spec.motionBytes) && !hasZeroRates(row)) || hasPaidTransfer(row) ||
         [row.inet_down_cost,row.inet_up_cost].some(x=>x!=null && !/^0+(\.0+)?$/.test(String(x).trim())))
       throw bad('Status atau tarif mesin berubah. Tidak ada perintah Start yang dikirim.',409);
     // Persist before the PUT. A lost reply or a concurrent click cannot start it again.
@@ -472,7 +492,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(alert)onAlert(j,alert);
   }
   function releaseAllowanceMs(j){
-    return j.maxBudget==null?0:(j.offer?.estimate?.safety?.releaseSeconds??0)*1000;
+    return j.maxBudget==null?0:(j.offer?.releaseSeconds??j.offer?.estimate?.safety?.releaseSeconds??0)*1000;
   }
   function hasExtensionWindow(j) {
     return j.offer?.availableUntil==null || j.deadline+EXTENSION+releaseAllowanceMs(j)<=j.offer.availableUntil;
@@ -508,7 +528,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
-      resources:j.resources,sampledMiB:j.sampledMiB,forecast:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
+      resources:j.resources,sampledMiB:j.sampledMiB,ojMetrics:j.ojMetrics,forecast:j.spec?.openJutsu?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.maxBudget==null?DEFAULT_MAX_HOUR:null),availability:j.availability,
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
@@ -566,7 +586,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
         }
         // Only an explicit paid rate on the confirmed lease warrants an
         // immediate release. A partial status response is not a price change.
-        if(j.spec.motionBytes && instance?.label===j.label && hasPaidTransfer(instance) && !j.verified){
+        if((j.spec.openJutsu || j.spec.motionBytes) && instance?.label===j.label && hasPaidTransfer(instance) && !j.verified){
           patch.state='releasing';
           patch.error='Vast.ai melaporkan transfer berbayar. Vanta meminta pelepasan GPU.';
         }
@@ -642,6 +662,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     finally { billing.delete(j.id); }
   }
   async function tick() {
+    performance.retry();
     const now=clock();
     await Promise.all([...jobs.values()].map(async j=>{
       if (j.state==='quoted' && now>=j.expires && !busy.has(j.id)) save(j,{state:'expired'});
@@ -660,6 +681,6 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     }));
   }
   return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,refreshCharges,
-    performanceHistory:performance.list,
+    performanceHistory:performance.list,ojHistory:performance.openJutsu,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

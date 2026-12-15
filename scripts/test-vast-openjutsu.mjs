@@ -15,10 +15,23 @@ import {photoRequirements} from '../vast/photo-grid.js';
 const input={photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true};
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const options={workflow:'openjutsu',role:'the singer',resolution:'480p'};
-const fixture={id:42,machine_id:64,cpu_arch:'amd64',num_gpus:1,gpu_name:'Local fixture',gpu_ram:96000,cpu_ram:256000,
-  disk_space:320,cpu_cores_effective:16,inet_down:2000,inet_down_cost:0,inet_up_cost:0,dph_total:.21};
+const fixture={id:42,machine_id:64,cpu_arch:'amd64',gpu_arch:'nvidia',num_gpus:1,gpu_name:'RTX 4090',
+  gpu_ram:24564,cpu_ram:128*1024,disk_space:320,disk_bw:2000,cpu_cores_effective:12,
+  inet_down:4000,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
+  verification:'verified',verified:true,rentable:true,rented:false,compute_cap:890,cuda_max_good:13};
+const listings=[
+  {...fixture,id:41,machine_id:63,dph_total:.22,inet_down:8000},
+  {...fixture,id:45,machine_id:89,gpu_name:'Oversized',gpu_ram:128*1024,dph_total:.01},
+  {...fixture,id:44,machine_id:88,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.82},
+  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.33},
+  {...fixture,id:46,machine_id:91,disk_bw:100,dph_total:.02},
+  {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
+  fixture
+];
+const terms={...options,maxBudget:.35,maxMinutes:30,includeAlternatives:true};
 
 test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps export',()=>{
+  assert.equal(ojRevision,'openjutsu-advanced-standard.1+vast-rife60.2');
   for(const [duration,n] of [[.25,1],[7,2],[15,4],[21,5],[30,7],[60,14],[120,28]]){
     const {spec,graph}=ojPlan({...input,duration,frames:duration*24,outputFrames:duration*60});
     assert.deepEqual([spec.width,spec.height,spec.h3Segments,spec.outputFrames],[1088,1920,n,duration*60]);
@@ -30,8 +43,9 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
     assert.deepEqual(graph[84].inputs.job,['83',0]);
     assert.equal(graph[84].class_type,'OJRife60Export');
     assert.equal(Object.keys(graph).length,56);
-    assert.ok(photoRequirements(spec).diskGB>=100);
+    assert.ok(photoRequirements(spec).diskGB>=150);
     assert.equal(offerInfo({...fixture,num_gpus:2},spec),null);
+    assert.equal(offerInfo({...fixture,gpu_ram:128*1024},spec),null);
     assert.throws(()=>ojManifest(graph,spec,{gpuCount:2}));
     assert.deepEqual(ojDelivery(graph,spec),graph);
     graph[20].inputs.steps=8;
@@ -54,19 +68,22 @@ function harness(t){
        '-t',String(duration),'-c:v','libx264','-pix_fmt','yuv420p','-preset','ultrafast','-threads','1',dest);
     return dest;
   }
-  const events=[],files=new Map();
+  const events=[],files=new Map(),inventory=listings.map(row=>({...row})),rented=[],downloads=[];
   let token,output;
   const media={ready:true,putFile:async(key,file)=>{
     const data=fs.readFileSync(file);files.set(key,data);return {key,size:data.length,sha256:hash(data)};
-  },download:async(file,dest)=>fs.writeFileSync(dest,files.get(file.key)),
+  },download:async(file,dest)=>{downloads.push(file.key);fs.writeFileSync(dest,files.get(file.key));},
+    open:async key=>({body:Readable.from([files.get(key)]),contentLength:files.get(key).length}),
     verify:async(file)=>assert.equal(hash(files.get(file.key)),file.sha256)};
-  const provider={search:async spec=>[offerInfo(fixture,spec),{...offerInfo(fixture,spec),id:47,machineId:72,gpuCount:2,hour:.01}],
-    rent:async(o,_label,_url,bearer)=>{assert.equal(o.gpuCount,1);events.push('rent');token=bearer;return 123;},
+  const provider={search:async(spec,_cap,target)=>inventory.filter(row=>!target||row.machine_id===target.machineId)
+      .map(row=>offerInfo(row,spec)).filter(Boolean),
+    rent:async(o,_label,_url,bearer)=>{assert.equal(o.gpuCount,1);events.push('rent');rented.push(o);token=bearer;return 123;},
     listLabel:async()=>[],charges:async()=>null,destroy:async()=>events.push('release')};
   const results={ready:true,mirror:async(j,{sourceFile})=>{output=fs.readFileSync(sourceFile);events.push('saved');},
     exists:async()=>!!output,open:async()=>({body:Readable.from([output]),contentLength:output.length,contentType:'video/mp4'})};
-  const studio=createVastStudio({dataDir:dir,env:{VANTA_VAST_ORIGIN:'https://example.org'},media,results,
+  const restart=()=>createVastStudio({dataDir:dir,env:{VANTA_VAST_ORIGIN:'https://example.org'},media,results,
     provider,encrypt:String,decrypt:String,watch:false});
+  const studio=restart();
   const app=express();
   app.use(express.json());
   app.use('/api/vast-worker',studio.worker);
@@ -76,72 +93,227 @@ function harness(t){
   app.use(express.static('public'));
   const server=app.listen(0,'127.0.0.1');
   t.after(()=>{server.closeAllConnections();server.close();});
-  return {image,video,events,files,studio,get auth(){return {Authorization:'Bearer '+token};},
+  return {image,video,events,files,studio,restart,inventory,rented,downloads,get auth(){return {Authorization:'Bearer '+token};},
     async start(){
       if(!server.listening)await new Promise(resolve=>server.once('listening',resolve));
       return 'http://127.0.0.1:'+server.address().port;
     }};
 }
 
-test('HTTP staged upload, quote, mock lease, worker manifest, events and verified MP4 return',async t=>{
+async function ownerApi(t){
   const h=harness(t),root=await h.start(),api=root+'/api/vast/';
   const headers={'X-Vanta-Action':'vast'};
   const post=(url,json)=>fetch(api+url,{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify(json)});
-  const upload=async duration=>{
+  const upload=async data=>{
     const form=new FormData();
     for(const [key,value] of Object.entries(options))form.set(key,value);
     form.set('photo',new Blob([fs.readFileSync(h.image)],{type:'image/png'}),'p.png');
-    form.set('video',new Blob([fs.readFileSync(h.video(duration))],{type:'video/mp4'}),'v.mp4');
-    return fetch(api+'sources?workflow=openjutsu',{method:'POST',headers,body:form});
+    form.set('video',new Blob([data],{type:'video/mp4'}),'v.mp4');
+    const res=await fetch(api+'sources?workflow=openjutsu',{method:'POST',headers,body:form});
+    const receipt=await res.json();
+    assert.equal(res.status,201,JSON.stringify(receipt));
+    return receipt;
   };
-  const invalid=await upload(121);
-  assert.equal(invalid.status,422);assert.match((await invalid.json()).error,/120/);
-  assert.equal(h.files.size,0);
-  const long=await (await upload(120)).json();
-  assert.equal(long.duration,120,JSON.stringify(long));
-  const terms={...options,maxBudget:20,maxMinutes:720,includeAlternatives:true};
-  const full=await (await post('quotes',{...terms,sourceId:long.id})).json();
-  assert.equal(full.spec?.outputFrames,7200,JSON.stringify(full.error));
-  assert.equal(full.spec.h3Segments,28);assert.equal(full.estimate?.outputFrames??full.offer.estimate.outputFrames,7200);
-  const short=await (await upload(.5)).json();
-  const q=await (await post('quotes',{...terms,sourceId:short.id})).json();
-  assert.deepEqual(q.choices.map(x=>x.id),[42]);assert.equal(q.spec.outputFrames,30);
-  const switched=await (await post('quotes',{...terms,sourceId:short.id,role:'new role',resolution:'736p'})).json();
-  assert.equal(switched.spec.role,'new role');assert.equal(switched.spec.height,736);
-  assert.equal(h.files.size,4);
-  const order='jobs/'+q.id+'/generate';
-  assert.equal((await post(order,{offerId:42})).status,409);
-  assert.equal((await post(order,{...options,offerId:42,role:'wrong'})).status,409);
+  const quote=async(sourceId,changes={})=>{
+    const res=await post('quotes',{...terms,sourceId,...changes});
+    const job=await res.json();
+    assert.equal(res.status,201,JSON.stringify(job));
+    return job;
+  };
+  const worker=(id,url,body)=>fetch(root+'/api/vast-worker/'+id+'/'+url,{method:'POST',
+    headers:{...h.auth,'Content-Type':'application/json'},body:JSON.stringify(body)});
+  const history=async()=>{
+    const res=await fetch(api+'openjutsu/history');
+    assert.equal(res.status,200);
+    return res.json();
+  };
+  return {h,root,api,post,upload,quote,worker,history};
+}
+
+function unprobed(x){
+  assert.equal(x.openJutsu,true);
+  assert.equal(x.unprobed,true);
+  for(const key of ['duration','frames','width','height','h3Segments','outputFrames'])
+    assert.equal(x[key]??null,null,key);
+}
+function hourlyOnly(job){
+  assert.equal(job.forecast??null,null);
+  for(const offer of [job.offer,...(job.choices||[])]){
+    assert.equal(typeof offer.hour,'number');
+    for(const key of ['estimatedSeconds','estimatedCost','estimate','setupMinutes','renderMinutes','recommendation'])
+      assert.equal(offer[key]??null,null,key);
+  }
+}
+
+test('OpenJutsu requires explicit limits and never substitutes another policy for an empty class list',async t=>{
+  const {h,upload,api,post,history}=await ownerApi(t);
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const restored=await (await fetch(api+'sources/'+source.id)).json();
+  unprobed(restored);
+  for(const missing of ['maxMinutes','maxBudget']){
+    const response=await post('quotes',{...terms,sourceId:source.id,[missing]:undefined});
+    assert.equal(response.status,400,await response.text());
+  }
+  // Only unsuitable, oversized or multi-GPU rows cost less than $0.20/h.
+  const rejected=await post('quotes',{...terms,sourceId:source.id,maxHour:.20});
+  assert.equal(rejected.status,200);
+  const job=await rejected.json();
+  assert.equal(job.state,'no_match');
+  assert.equal(job.offer,undefined);
+  assert.deepEqual(job.alternatives,[]);
   assert.deepEqual(h.events,[]);
-  const started=await post(order,{...options,offerId:42});
-  assert.equal(started.status,202,await started.text());
+  assert.equal((await history()).total,0);
+});
+
+test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and persistent measurements',async t=>{
+  const {h,root,api,post,upload,quote,worker,history}=await ownerApi(t);
+  const original=fs.readFileSync(h.video(.5));
+  let q;
+  // Both input files are stored unmodified. Neither the initial quote nor a changed
+  // role/resolution may run the Railway ffmpeg/ffprobe media pipeline.
+  const oldPath=process.env.PATH;
+  try{
+    process.env.PATH=path.dirname(h.image);
+    const source=await upload(original);
+    unprobed(source);
+    assert.equal(h.files.size,2);
+    for(const data of [original,fs.readFileSync(h.image)])
+      assert.ok([...h.files.values()].some(file=>file.equals(data)));
+    q=await quote(source.id);
+    unprobed(q.spec);
+    assert.equal(q.spec.revision,ojRevision);
+    hourlyOnly(q);
+    assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[96,44]]);
+    assert.equal(q.choices[0].comparison.eligible,2);
+    const switched=await quote(source.id,{role:'new role',resolution:'1080p'});
+    unprobed(switched.spec);
+    assert.equal(switched.spec.role,'new role');
+    assert.equal(switched.spec.resolution,'1080p');
+    assert.ok(switched.spec.requirements.diskGB>=150);
+    assert.equal(h.files.size,2);
+    assert.deepEqual(h.downloads,[]);
+  }finally{process.env.PATH=oldPath}
+  const order='jobs/'+q.id+'/generate';
+  for(const invalid of [{offerId:42},{...options,offerId:42,role:'wrong'},
+    {...options,offerId:42,resolution:'736p'},options,{...options,offerId:41},{...options,offerId:45}]){
+    const response=await post(order,invalid);
+    assert.equal(response.status,409,await response.text());
+  }
+  assert.deepEqual(h.events,[]);
+  // Select the second class. The first displayed class must not be used implicitly.
+  const started=await post(order,{...options,offerId:43});
+  const lease=await started.json();
+  assert.equal(started.status,202,JSON.stringify(lease));
+  assert.equal(lease.offer.vramClass,32);
+  assert.equal(lease.deadline-lease.started,terms.maxMinutes*60000);
+  hourlyOnly(lease);
+  assert.deepEqual(h.rented.map(x=>x.id),[43]);
   assert.deepEqual(h.events,['rent']);
   const remote=root+'/api/vast-worker/'+q.id+'/';
   assert.equal((await fetch(remote+'manifest')).status,403);
   const manifest=await (await fetch(remote+'manifest',{headers:h.auth})).json();
+  unprobed(manifest.spec);
+  for(const [role,bytes] of [['photo',fs.readFileSync(h.image)],['video',original]]){
+    assert.equal(manifest[role].sha256,hash(bytes));
+    const stream=await fetch(remote+role,{headers:h.auth});
+    assert.equal(stream.status,200);
+    assert.deepEqual(Buffer.from(await stream.arrayBuffer()),bytes);
+  }
   assert.equal(manifest.graph[20].inputs.roles,options.role);
   assert.equal(manifest.graph[20].inputs.resolution,options.resolution);
   assert.equal(manifest.graph[14].inputs.file,'guide.mp4');assert.equal(manifest.graph[2].inputs.image,'photo.png');
   assert.equal(manifest.models.length,7);
   assert.ok(manifest.openjutsu.files['engine.py'].includes('H3AdvancedSwapPlan'));
   assert.equal(manifest.graph[490],undefined);
-  assert.deepEqual([manifest.spec.width,manifest.spec.height],[704,480]);
+  const send=data=>fetch(remote+'result',{method:'PUT',headers:{...h.auth,'x-content-sha256':hash(data),'content-type':'video/mp4'},body:data});
+  const output=fs.readFileSync(h.video(.5,60,'704x480'));
+  assert.equal((await send(output)).status,409);
+  assert.equal(h.studio.jobs.get(q.id).upload??null,null);
   for(const stage of ['render','rife']){
-    const message=await fetch(remote+'event',{method:'POST',headers:{...h.auth,'Content-Type':'application/json'},
-      body:JSON.stringify({stage,progress:{value:2,max:6,segment:1,segments:1}})});
+    const message=await worker(q.id,'event',{stage,progress:{value:2,max:6,segment:1,segments:1}});
     assert.ok(message.ok);
     const job=(await (await fetch(api+'jobs')).json()).jobs.find(j=>j.id===q.id);
     assert.equal(job.state,stage);assert.equal(job.progress.value,2);
+    hourlyOnly(job);
   }
-  const send=data=>fetch(remote+'result',{method:'PUT',headers:{...h.auth,'x-content-sha256':hash(data),'content-type':'video/mp4'},body:data});
+  const source={photoWidth:512,photoHeight:512,sourceWidth:96,sourceHeight:64,sourceFps:30,
+    sourceFrames:15,hasAudio:true,duration:.5,frames:12,outputFrames:30};
+  const {width,height,h3Segments,h3ModelFrames,h3Padding,peakFrames}=ojPlan(source,options).spec;
+  const ojInput={...source,width,height,h3Segments,h3ModelFrames,h3Padding,peakFrames};
+  for(const invalid of [{duration:121},{width:width+32},{frames:2881},{outputFrames:240}]){
+    const response=await worker(q.id,'heartbeat',{ojInput:{...ojInput,...invalid}});
+    assert.equal(response.status,422,await response.text());
+  }
+  assert.equal((await send(output)).status,409);
+  const ojMetrics={samMs:340,h3Ms:1200,h3SegmentsMs:[1200],peakVramMiB:20480,
+    modelBytes:100000,modelMs:1000,private:'not-saved'};
+  const heartbeat=await worker(q.id,'heartbeat',{ojInput,ojMetrics});
+  assert.equal(heartbeat.status,204,await heartbeat.text());
+  // A retry may repeat the same measurements but cannot change the binding.
+  assert.equal((await worker(q.id,'heartbeat',{ojInput})).status,204);
+  assert.equal((await worker(q.id,'heartbeat',{ojInput:{...ojInput,sourceFps:60}})).status,422);
+  const updated=h.studio.jobs.get(q.id);
+  assert.deepEqual([updated.spec.width,updated.spec.height,updated.spec.outputFrames],[704,480,30]);
+  assert.equal(updated.spec.resolution,options.resolution);
   assert.equal((await send(fs.readFileSync(h.video(.5,24,'704x480')))).status,422);
-  const output=fs.readFileSync(h.video(.5,60,'704x480'));
-  assert.equal((await send(output)).status,200);
+  const receipt=await send(output);
+  assert.equal(receipt.status,200,await receipt.text());
   const saved=await fetch(api+'jobs/'+q.id+'/video?download=1');
   assert.match(saved.headers.get('content-disposition'),/OpenJutsu/);
   assert.deepEqual(Buffer.from(await saved.arrayBuffer()),output);
   assert.deepEqual(h.events,['rent','saved','release']);
   assert.equal(h.studio.jobs.get(q.id).state,'done');
+  const result=await history();
+  assert.equal(result.total,1);
+  const [record]=result.records;
+  assert.equal(record.state,'done');
+  assert.equal(record.verified,true);
+  assert.ok(record.releasedAt>=record.started);
+  assert.equal(record.offer.vramClass,32);
+  assert.equal(record.spec.revision,ojRevision);
+  assert.equal(record.spec.outputFrames,30);
+  assert.deepEqual([record.spec.sourceWidth,record.spec.sourceHeight,record.spec.sourceFps],[96,64,30]);
+  assert.deepEqual(record.metrics.h3SegmentsMs,[1200]);
+  assert.equal(record.metrics.samMs,340);
+  assert.equal(record.metrics.peakVramMiB,20480);
+  assert.equal(record.metrics.downloadMbps,.8);
+  assert.doesNotMatch(JSON.stringify(record),/not-saved|the singer|p\.png|v\.mp4/);
+  assert.equal(h.restart().jobs.ojHistory().records[0].state,'done');
+});
+
+test('stale class refresh, mandatory single-class selection, budget limit and failed worker telemetry',async t=>{
+  const {h,upload,quote,post,worker,history}=await ownerApi(t);
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const q=await quote(source.id,{maxBudget:.10,maxMinutes:90});
+  const order='jobs/'+q.id+'/generate';
+  // Simulate a disappearance between search and confirmation.
+  h.inventory.splice(0,h.inventory.length,{...fixture});
+  const replaced=await post(order,{...options,offerId:43,quoteVersion:q.quoteVersion});
+  const fresh=await replaced.json();
+  assert.equal(replaced.status,200,JSON.stringify(fresh));
+  assert.equal(fresh.state,'quoted');
+  assert.equal(fresh.quoteVersion,q.quoteVersion+1);
+  assert.deepEqual(fresh.choices.map(x=>x.id),[42]);
+  for(const stale of [{quoteVersion:fresh.quoteVersion},{quoteVersion:q.quoteVersion,offerId:42},
+    {offerId:42},{quoteVersion:fresh.quoteVersion,offerId:43}]){
+    const response=await post(order,{...options,...stale});
+    assert.equal(response.status,409,await response.text());
+  }
+  assert.deepEqual(h.events,[]);
+  const start=await post(order,{...options,offerId:42,quoteVersion:fresh.quoteVersion});
+  const lease=await start.json();
+  assert.equal(start.status,202,JSON.stringify(lease));
+  assert.equal(lease.deadline-lease.started,Math.floor(.10*3600000/fixture.dph_total)-5000);
+  assert.ok((await worker(q.id,'event',{stage:'setup'})).ok);
+  const failure=await worker(q.id,'event',{stage:'failed',detail:'Input rejected',
+    ojMetrics:{inputMs:819,probeMs:17,failureCode:'input'}});
+  assert.ok(failure.ok);
+  assert.deepEqual(h.events,['rent','release']);
+  const {total,records:[record]}=await history();
+  assert.equal(total,1);assert.equal(record.state,'failed');assert.ok(record.releasedAt);
+  assert.equal(record.metrics.inputMs,819);
+  assert.equal(record.failure.stage,'setup');
+  assert.equal(h.restart().jobs.ojHistory().records[0].state,'failed');
 });
 
 test('mobile browser keeps inputs, drops stale offers, and routes Generate to OpenJutsu only',
@@ -162,26 +334,47 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     await page.locator('#videoReference').setInputFiles(h.video(7));
     await page.locator('#vastOjRole').fill('the singer');
     await page.locator('#vastOjSize').selectOption('480p');
+    assert.equal(await page.locator('#vastBudget').inputValue(),'');
+    assert.equal(await page.locator('#vastMinutes').inputValue(),'');
+    assert.ok(await page.locator('#vastAkatzGuide').isHidden());
+    assert.match(await page.locator('#vastOjRequirements').textContent(),/24–96 GB/);
+    assert.match(await page.locator('#vastTarget').textContent(),/Vast\.ai/);
     await page.locator('#vastMinutes').fill('180');
     await page.locator('#vastBudget').fill('5');
-    await page.locator('#vastSearch').click();
-    await page.locator('#vastGenerate').waitFor();
+    const generate=page.locator('#vastGenerate');
+    const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
+    async function searchAndChoose(vram){
+      const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
+      await page.locator('#vastSearch').click();
+      const result=await response;
+      assert.equal(result.status(),201,await result.text());
+      await offers.first().waitFor();
+      assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
+        [['24','42'],['32','43'],['96','44']]);
+      assert.equal(await page.locator('#vastOjList input:checked').count(),0);
+      assert.ok(await generate.isHidden());
+      assert.doesNotMatch(await page.locator('#vastOjList').textContent(),/tercepat|paling hemat|paling seimbang|estimasi waktu/i);
+      await page.locator('#vastOjList input[data-vram="'+vram+'"]').check();
+      await generate.waitFor();
+    }
+    await searchAndChoose(24);
+    assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
     assert.equal(h.files.size,2);assert.equal(h.events.length,0);
     await page.locator('[data-workflow="vastAkatzE3"]').click();
     assert.ok(await page.locator('#vastOjSettings').isHidden());
     assert.ok(await page.locator('#vastGenerate').isHidden());
     await page.locator('[data-workflow="vastOpenJutsu"]').click();
-    await page.locator('#vastSearch').click();
-    await page.locator('#vastGenerate').waitFor();
+    await searchAndChoose(96);
+    assert.match(await page.locator('#vastGpuName').textContent(),/RTX PRO 6000/);
     await page.locator('#vastOjRole').fill('front dancer');
     assert.ok(await page.locator('#vastGenerate').isHidden());
-    await page.locator('#vastSearch').click();
-    await page.locator('#vastGenerate').waitFor();
+    await searchAndChoose(32);
     const response=page.waitForResponse(res=>res.url().endsWith('/generate'));
     await page.locator('#vastGenerate').click();
     const job=await (await response).json();
     assert.equal(job.spec.role,'front dancer');assert.equal(job.spec.revision,ojRevision);
+    assert.deepEqual(h.rented.map(x=>x.id),[43]);
     assert.deepEqual(h.events,['rent']);assert.equal(h.files.size,2);
     assert.deepEqual(errors,[]);
   });

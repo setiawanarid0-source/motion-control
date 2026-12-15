@@ -2,12 +2,11 @@
 // A saved job owns its recipe. No paths, code or model URLs come from the client.
 import {readFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
-import {isDeepStrictEqual as equal, promisify} from 'node:util';
-import {execFile} from 'node:child_process';
+import {isDeepStrictEqual as equal} from 'node:util';
 import {photoLayout} from './photo-grid.js';
-import {prepareMedia,restoreStagedMedia} from './relay.js';
 
-export const ojRevision='openjutsu-advanced-standard.1+vast-rife60.1';
+export const priorOJ='openjutsu-advanced-standard.1+vast-rife60.1';
+export const ojRevision='openjutsu-advanced-standard.1+vast-rife60.2';
 const read=name=>readFileSync(new URL('./openjutsu/'+name,import.meta.url),'utf8');
 const template=JSON.parse(read('advanced.api.json'));
 const weights=JSON.parse(read('models.json'));
@@ -15,8 +14,8 @@ const files=Object.fromEntries(['__init__.py','engine.py','media.py','advanced.a
 const pins=JSON.parse(read('sources.json'));
 const repos=Object.fromEntries(['swap','loop','prompt','kj','vfi'].map(id=>[id,pins[id]]));
 const digest=createHash('sha256').update(JSON.stringify({weights,files,repos})).digest('hex');
-const run=promisify(execFile);
-export const isOJ=spec=>spec?.revision===ojRevision;
+
+export const isOJ=spec=>spec?.revision===ojRevision || spec?.revision===priorOJ;
 
 export function ojSettings({resolution='1080p',role=''}={}){
   if(!['480p','736p','1080p'].includes(resolution) || typeof role!=='string' ||
@@ -31,8 +30,28 @@ function grid(size){
   return Math.max(32,(x-lo===.5 && lo%2===0?lo:Math.round(x))*32);
 }
 
-export function ojPlan(input,options={}){
+// Quotes bind only the visual recipe. No input download, probe or frame pass here.
+export function ojRecipe(options={}){
   const {resolution,role}=ojSettings(options);
+  const graph=structuredClone(template);
+  graph[2].inputs.image='photo.png';
+  graph[14].inputs.file='guide.mp4';
+  Object.assign(graph[20].inputs,{roles:role,resolution});
+  const spec={revision:ojRevision,openJutsu:true,ojDigest:digest,role,resolution,unprobed:true,
+    photoGrid:true,native1080:resolution==='1080p',fps:60,pixelFormat:'yuv420p'};
+  return {spec,graph};
+}
+
+export function prepareOJ(video,photo,options){
+  if(!video.size || !photo.size)throw Error('Berkas foto dan video tidak boleh kosong.');
+  return {...ojRecipe(options),photo:photo.path,video:video.path};
+}
+
+// An independent arithmetic check on reported measurements. Only the worker
+// sees scene boundaries, so this no-cut count is never a search or billing input.
+export function ojPlan(input,options={}){
+  const {spec:recipe,graph}=ojRecipe(options);
+  const {resolution}=recipe;
   const {photoWidth,photoHeight,sourceWidth,sourceHeight,frames,hasAudio,duration,outputFrames}=input;
   photoLayout(photoWidth,photoHeight);
   if(![sourceWidth,sourceHeight].every(n=>Number.isSafeInteger(n)&&n>=64&&n<=8192) ||
@@ -46,22 +65,49 @@ export function ojPlan(input,options={}){
   // Estimate without cuts. The worker uses the actual D3voz shot plan, including scene breaks.
   const covered=5+17*Math.ceil((frames-5)/17);
   const h3Segments=1+Math.ceil(Math.max(0,covered-141)/102);
-  const graph=structuredClone(template);
-  graph[2].inputs.image='photo.png';
-  graph[14].inputs.file='guide.mp4';
-  Object.assign(graph[20].inputs,{roles:role,resolution});
-  const spec={revision:ojRevision,openJutsu:true,ojDigest:digest,role,resolution,
-    photoWidth,photoHeight,sourceWidth,sourceHeight,frames,hasAudio,duration,outputFrames,
-    width,height,nativeWidth:width,nativeHeight:height,photoGrid:true,native1080:resolution==='1080p',
-    fps:60,pixelFormat:'yuv420p',h3Segments,peakFrames:Math.min(covered,141),h3ModelFrames:covered+39*(h3Segments-1),
-    h3Padding:covered-frames,motionBytes:9000000000};
+  const spec={...recipe,unprobed:false,photoWidth,photoHeight,sourceWidth,sourceHeight,
+    frames,hasAudio,duration,outputFrames,width,height,nativeWidth:width,nativeHeight:height,
+    h3Segments,peakFrames:Math.min(covered,141),h3ModelFrames:covered+39*(h3Segments-1),h3Padding:covered-frames};
   return {spec,graph};
 }
 
+// Only a job-scoped worker may bind source measurements. Do not accept a graph,
+// paths, pricing fields or executable settings through the reporting channel.
+export function ojMeasurements(spec,data){
+  if(spec.revision!==ojRevision || !data || typeof data!=='object' || Array.isArray(data))
+    throw Error('Laporan masukan OpenJutsu tidak valid.');
+  const plan=ojPlan(data,spec).spec;
+  const {width,height,sourceFps,sourceFrames,h3Segments,h3ModelFrames,h3Padding,peakFrames}=data;
+  const int=(v,lo,hi)=>Number.isSafeInteger(v) && v>=lo && v<=hi;
+  if(width!==plan.width || height!==plan.height ||
+     (sourceFps!=null && !(Number.isFinite(sourceFps) && sourceFps>0)) ||
+     (sourceFrames!=null && !int(sourceFrames,1,Number.MAX_SAFE_INTEGER)) ||
+     !int(h3Segments,1,plan.frames+16) || !int(h3Padding,0,16) ||
+     !int(peakFrames,5,141) || (peakFrames-5)%17!==0 ||
+     !int(h3ModelFrames,Math.max(peakFrames,plan.frames+h3Padding),h3Segments*peakFrames) ||
+     (h3ModelFrames-5*h3Segments)%17!==0)
+    throw Error('Dimensi atau segmen dari worker tidak sesuai dengan OpenJutsu.');
+  const measured={...plan,h3Segments,h3ModelFrames,h3Padding,peakFrames,
+    ...(sourceFps!=null?{sourceFps}:{}),...(sourceFrames!=null?{sourceFrames}:{})};
+  if(!spec.unprobed && (Object.entries(measured).some(([key,value])=>!equal(spec[key],value)) ||
+      spec.sourceFps!==measured.sourceFps || spec.sourceFrames!==measured.sourceFrames))
+    throw Error('Laporan sumber tidak boleh berubah saat render.');
+  return {...spec,...measured};
+}
+
 export function ojDelivery(graph,spec){
-  const bound=ojPlan(spec,spec);
-  if(!equal(bound.graph,graph)||Object.entries(bound.spec).some(([key,val])=>!equal(spec[key],val)))
+  const bound=ojRecipe(spec);
+  // Already rented v1 jobs may finish after a restart. They cannot be quoted again.
+  if(spec.revision===priorOJ){
+    bound.spec.revision=priorOJ;
+    bound.spec.ojDigest='cb56d9ef685db8cd63f8dd297698709f02e09636de20c3b816bdbebf8262f85f';
+  }
+  if(!equal(bound.graph,graph)||Object.entries(bound.spec).some(([key,val])=>key!=='unprobed' && !equal(spec[key],val)))
     throw Error('Konfigurasi OpenJutsu berubah. Cari GPU lagi agar referensi dan workflow sesuai.');
+  if(!spec.unprobed){
+    if(spec.revision===ojRevision)ojMeasurements(spec,spec);
+    else ojPlan(spec,spec);
+  }
   return bound.graph;
 }
 
@@ -69,27 +115,3 @@ export function ojManifest(graph,spec,offer){
   if((offer.gpuCount??1)!==1)throw Error('OpenJutsu memerlukan satu GPU.');
   return {graph:ojDelivery(graph,spec),models:weights,openjutsu:{files,repos}};
 }
-
-async function inspect(inputs,path,_photo,probe){
-  const video=probe.streams.find(s=>s.codec_type==='video'&&!s.disposition?.attached_pic);
-  if(!video)throw Error('Trek video tidak ditemukan.');
-  const rotation=video.side_data_list?.find(x=>x.rotation!=null)?.rotation??video.tags?.rotate??0;
-  const rotate=Math.abs(Math.round(rotation))%180===90;
-  const [num,den]=(video.time_base||'').split('/').map(Number);
-  const ticks=Number(video.duration_ts);
-  const timed=[ticks,num,den].every(x=>Number.isSafeInteger(x)&&x>0);
-  const seconds=timed?ticks*num/den:Number(video.duration);
-  if(seconds>120)throw Error('Video OpenJutsu melebihi 120 detik. Video tidak dipotong otomatis.');
-  const {stdout}=await run('ffmpeg',['-nostdin','-v','error','-protocol_whitelist','file','-threads','2','-i',path,
-    '-map','0:V:0','-an','-vf','setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round',
-    '-frames:v','2881','-progress','pipe:1','-nostats','-f','null','-'],{timeout:240000,maxBuffer:2**20})
-    .catch(()=>{throw Error('Frame video OpenJutsu tidak dapat dibaca.');});
-  const frames=Number([...stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
-  const duration=seconds || frames/24;
-  const outputFrames=timed?Math.floor((ticks*num*120+den)/(2*den)):Math.round(duration*60);
-  return {...inputs,sourceWidth:rotate?video.height:video.width,sourceHeight:rotate?video.width:video.height,
-    frames,duration,outputFrames};
-}
-const inspector=options=>async(...args)=>ojPlan(await inspect(...args),options);
-export const prepareOJ=(video,photo,options)=>prepareMedia(video,photo,inspector(options));
-export const restoreOJ=(src,media,options)=>restoreStagedMedia(src,media,inspector(options));

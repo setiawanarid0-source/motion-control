@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {startupText} from './startup.js';
+import {ojJob,createOJHistory} from './oj-metrics.js';
 
 const hostIssues=new Set(['driver','disk','hardware','offline','exited','stopped','runtime']);
 
@@ -86,11 +87,12 @@ function sample(j) {
 export function createPerformanceHistory(dir,jobs) {
   const file=path.join(dir,'performance-v1.json');
   const records=new Map();
+  const openJutsu=createOJHistory(dir);
   const key=r=>[r.offer.machineId,r.offer.gpuCount,r.started].join(':');
   try {
     const stored=JSON.parse(fs.readFileSync(file,'utf8'));
     for(const r of stored.slice(0,limit)){
-      if(r?.offer?.machineId && positive(r.started) && r.spec && r.phaseMs)records.set(key(r),r);
+      if(!ojJob(r) && r?.offer?.machineId && positive(r.started) && r.spec && r.phaseMs)records.set(key(r),r);
     }
   }catch(e){if(e.code!=='ENOENT')console.warn('E3 performance history unavailable');}
   let rows;
@@ -111,7 +113,13 @@ export function createPerformanceHistory(dir,jobs) {
     }catch{console.warn('Could not persist E3 performance history');}
   }
   let changed=false;
-  for(const j of jobs)if(remember(j))changed=true;
+  for(const j of jobs){
+    if(ojJob(j))openJutsu.record(j);
+    else if(remember(j))changed=true;
+  }
   refresh(changed);
-  return {list:()=>rows,record(j){if(remember(j))refresh(true);}};
+  return {list:()=>rows,openJutsu:openJutsu.list,retry:openJutsu.retry,record(j){
+    if(ojJob(j))return openJutsu.record(j);
+    if(remember(j))refresh(true);
+  }};
 }
