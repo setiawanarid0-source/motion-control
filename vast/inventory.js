@@ -4,8 +4,10 @@ const pageSize=100, extraPages=6;
 const by=(key,dir='desc')=>[[key,dir],['inet_down','desc']];
 const splitKeys=['dph_total','inet_down','gpu_mem_bw','disk_bw','cpu_cores_effective','gpu_ram'];
 
-function split(query,rows){
+function split(query,rows,oj){
   for(const key of splitKeys){
+    // A CPU range would silently exclude offers with unreported host stats.
+    if(oj && key==='cpu_cores_effective')continue;
     const values=rows.map(r=>Number(r?.[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
     if(values.length<2 || values[0]===values.at(-1))continue;
     // Strictly disjoint ranges. Splitting only by price loses whole clusters
@@ -43,7 +45,7 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       if(result.value.length<limit)continue;
       full++;
       if(!partition)continue;
-      const pair=split(query,result.value);
+      const pair=split(query,result.value,oj);
       if(pair)queue.push(...pair);
       else unresolved++;
     }

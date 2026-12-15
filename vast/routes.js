@@ -386,13 +386,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   if(watch && !override && configured() && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
      env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
     setTimeout(async()=>{
-      const marker=path.join(dir,'.oj-availability-500-v1');
+      const marker=path.join(dir,'.oj-availability-optional-host-stats-v1');
       try{fs.writeFileSync(marker,'',{flag:'wx',mode:0o600});}catch{return;}
       try{
         const {spec}=ojRecipe();
         const {choices=[],availability}=await findGpuOptions(provider,spec,null,DEFAULT_MINUTES);
         console.info('OpenJutsu inventory check',JSON.stringify({
-          options:choices.map(o=>({vram:o.vramClass,down:o.down,up:o.up,hour:o.hour,
+          options:choices.map(o=>({gpu:o.name,vram:o.vramClass,down:o.down,up:o.up,hour:o.hour,
+            storageHour:o.storageHour,ram:o.ram,cores:o.cores,eligible:o.comparison?.eligible,
             fallback:!!o.downloadFallback,free:o.ingress===0 && o.egress===0})),
           scan:choices[0]?.comparison?.scan ?? availability?.scan}));
       }catch(e){console.warn('OpenJutsu inventory check failed',Number(e.providerStatus)||0);}
