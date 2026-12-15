@@ -68,7 +68,7 @@ function matchSelection(rows, selected, maxHour) {
   return {reason:'Tarif atau biaya transfer mesin belum bisa dikonfirmasi.'};
 }
 
-export function createVastJobs({dir, provider, origin, preflight, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, clock=Date.now, watch=false}) {
+export function createVastJobs({dir, provider, origin, preflight, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, onLease=()=>{}, clock=Date.now, watch=false}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
   // Give a worker two heartbeat intervals to reconnect after a Vanta restart.
   // A restart never changes the user-approved deadline.
@@ -85,7 +85,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   const performance=createPerformanceHistory(dir,jobs.values());
   // Schedule release independently of the 20-second status poll and the browser.
-  // Re-arm from the persisted deadline on restart or an approved extension.
+  // The same timer handles approved extensions and automatic OpenJutsu renewals.
+  // An extension only moves the stop time of this instance. Never create a new one.
   const timers=new Map();
   function armRelease(j) {
     if(!watch)return;
@@ -94,6 +95,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(!j.started || !j.deadline || j.releasedAt || terminal.has(j.state) || j.state==='unconfirmed')return;
     const fire=()=>{
       if(clock()<j.deadline)return armRelease(j);
+      if(renewDue(j))return;
       if(busy.has(j.id) || polling.has(j.id)){
         timers.set(j.id,setTimeout(fire,250).unref());
         return;
@@ -154,9 +156,10 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       throw bad('Masa simpan referensi berakhir. Pilih kembali foto dan video.',410);
     return record;
   }
-  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires}) {
+  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires,autoExtend=false}) {
     const created=clock();
     const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
+      ...(spec.revision===ojRevision && spec.openJutsu && autoExtend===true && maxHour==null && maxBudget==null?{autoExtend:true}:{}),
       pricing:PRICING_POLICY,spec,offer,choices,maxHour:maxHour ?? (spec.openJutsu || maxBudget!=null?null:DEFAULT_MAX_HOUR),maxBudget,maxMinutes,sourceId,mediaExpires,
       photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
       label:'vanta-e3-'+id};
@@ -459,7 +462,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(j.releaseIssueAt)return {kind:'release',at:j.releaseIssueAt,title:'Pelepasan GPU belum dikonfirmasi',
       message:'Biaya mungkin masih berjalan. Vanta terus mencoba melepas GPU. Periksa status mesin di Vast.ai.'};
     if(j.verified || j.state==='releasing' || j.state==='returning' || clock()>=j.deadline)return null;
-    if(j.instance && j.deadline-clock()<=DECISION_LEAD && !hasExtensionWindow(j))
+    if(!j.autoExtend && j.instance && j.deadline-clock()<=DECISION_LEAD && !hasExtensionWindow(j))
       return {kind:'leaseLimit',at:j.deadline-DECISION_LEAD,title:'Batas sewa mesin hampir habis',
         message:'Mesin ini tidak tersedia untuk tambahan 10 menit. Vanta akan melepasnya saat batas sewa tercapai.'};
     if(!j.lastWorker){
@@ -500,8 +503,55 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function hasExtensionWindow(j) {
     return j.offer?.availableUntil==null || j.deadline+EXTENSION+releaseAllowanceMs(j)<=j.offer.availableUntil;
   }
+  function automaticLease(j){
+    return j?.autoExtend===true && j.spec?.revision===ojRevision && j.spec.openJutsu===true &&
+      j.maxBudget==null && j.maxHour==null && j.started && j.instance && !j.releasedAt &&
+      !j.verified && !j.pendingProof && !j.error && timedPhases.has(j.state) &&
+      (!j.upload || j.upload.offset<j.upload.total);
+  }
+  function renewalBlock(j,now){
+    if(!hasExtensionWindow(j))return 'Mesin tidak tersedia untuk 10 menit tambahan.';
+    if(j.state==='boot'){
+      const active=['creating','scheduling','loading','starting','running','fetch'].includes(j.startup);
+      return active && now-Math.max(j.lastProbe||0,j.fetchAt||0)<SILENT_WARNING &&
+        now-(j.startupAt || j.started)<PROGRESS_WARNING ? null : 'Mesin belum menunjukkan aktivitas terbaru.';
+    }
+    if(!j.lastWorker || now-j.lastWorker>=SILENT_WARNING)return 'Koneksi ke mesin belum pulih.';
+    // A heartbeat alone can outlive a stuck render. Accept long GPU kernels
+    // with actual utilization, model bytes, or new progress in the current stage.
+    const gpuActive=['render','rife','encode'].includes(j.state) &&
+      j.resources?.gpus?.some(g=>g.use>0) && now-j.resources.at<SILENT_WARNING;
+    const last=Math.max(j.progressAt||0,j.stateChangedAt||j.started,
+      j.progress?.unit==='bytes'?j.progress.at||0:0);
+    return gpuActive || now-last<PROGRESS_WARNING ? null : 'Tidak ada kemajuan yang terukur selama 10 menit.';
+  }
+  function leaseNotice(j){
+    if(!automaticLease(j))return null;
+    const now=clock(),left=j.deadline-now;
+    if(left<=0 || left>EXTENSION)return null;
+    // A short initial rental can already be inside the reminder window
+    // before Vast has returned its first status. Wait for that status.
+    if(j.state==='boot' && j.startup==='checking' && !j.lastProbe && !j.fetchAt)return null;
+    const leadMinutes=left<=DECISION_LEAD?5:10;
+    const renewed=j.extensions>0 && leadMinutes===10;
+    const reason=renewed?null:renewalBlock(j,now);
+    const kind=reason?'blocked':renewed?'renewed':'reminder';
+    return {kind,deadline:j.deadline,leadMinutes,minutes:EXTENSION/60000,
+      extraRental:roundUp(EXTENSION/3600000*j.offer.hour),...(reason?{reason}:{})};
+  }
+  function renewDue(j){
+    // Synchronous with save() so the deadline timer, worker and reconciliation
+    // cannot extend the same boundary twice. Never catch up a missed long outage.
+    if(!j?.autoExtend)return false;
+    const now=clock();
+    if(now<j.deadline || now-j.deadline>=30000 || !automaticLease(j) || renewalBlock(j,now))return false;
+    const deadline=j.deadline+EXTENSION;
+    save(j,{deadline,extensions:(j.extensions||0)+1});
+    onLease(j,leaseNotice(j));
+    return true;
+  }
   function decisionOffer(j) {
-    if (j && !hasExtensionWindow(j)) return null;
+    if (j?.autoExtend || (j && !hasExtensionWindow(j))) return null;
     if (j?.upload && j.upload.offset===j.upload.total) return null;
     if (!j?.instance || j.releasedAt || j.verified || ![...timedPhases,'returning'].includes(j.state)) return null;
     const left=j.deadline-clock();
@@ -531,6 +581,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
+      ...(j.autoExtend?{autoExtend:true,leaseNotice:leaseNotice(j)}:{}),
       resources:j.resources,sampledMiB:j.sampledMiB,ojMetrics:j.ojMetrics,forecast:j.spec?.openJutsu?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.spec.openJutsu || j.maxBudget!=null?null:DEFAULT_MAX_HOUR),availability:j.availability,
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
@@ -548,6 +599,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       // Resume across a restart after S3 accepted the verified file but before the local receipt was committed.
       if (!j.upload && j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
+      renewDue(j);
       if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
         const limit=j.hostDeadline?'Batas ketersediaan mesin':j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
         const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
@@ -683,7 +735,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       if (!polling.has(j.id)) await refreshCharges(j);
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,save,publicJob,reconcile,tick,refreshCharges,
+  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,leaseNotice,renewDue,save,publicJob,reconcile,tick,refreshCharges,
     performanceHistory:performance.list,ojHistory:performance.openJutsu,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

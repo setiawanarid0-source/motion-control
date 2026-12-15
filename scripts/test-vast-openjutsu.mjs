@@ -31,7 +31,8 @@ const listings=[
   {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
   fixture
 ];
-const terms={...options,includeAlternatives:true};
+const orderOptions={...options,autoExtend:true};
+const terms={...orderOptions,includeAlternatives:true};
 
 test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps export',()=>{
   assert.equal(ojRevision,'openjutsu-advanced-standard.1+vast-rife60.2');
@@ -58,6 +59,13 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
   assert.throws(()=>ojPlan(input,{role:'x\nanother'}));
   assert.throws(()=>ojPlan(input,{resolution:'4k'}));
 });
+
+function rentalClock(t){
+  const realNow=Date.now;
+  let now;
+  t.mock.method(Date,'now',()=>now??realNow());
+  return time=>{now=time;};
+}
 
 function harness(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'vanta-oj-test-'));
@@ -125,6 +133,7 @@ async function ownerApi(t){
     const res=await post('quotes',{...terms,sourceId,...changes});
     const job=await res.json();
     assert.equal(res.status,201,JSON.stringify(job));
+    assert.equal(job.autoExtend,true);
     return job;
   };
   const worker=(id,url,body)=>fetch(root+'/api/vast-worker/'+id+'/'+url,{method:'POST',
@@ -144,6 +153,7 @@ function unprobed(x){
     assert.equal(x[key]??null,null,key);
 }
 function hourlyOnly(job){
+  assert.equal(job.autoExtend,true);
   assert.equal(job.forecast??null,null);
   assert.equal(job.maxHour,null);
   assert.equal(Object.hasOwn(job,'maxBudget'),false);
@@ -159,7 +169,7 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
   const source=await upload(fs.readFileSync(h.video(.5)));
   const restored=await (await fetch(api+'sources/'+source.id)).json();
   unprobed(restored);
-  const minimal={workflow:'openjutsu',sourceId:source.id};
+  const minimal={workflow:'openjutsu',sourceId:source.id,autoExtend:true};
   const response=await post('quotes',minimal);
   const quote=await response.json();
   assert.equal(response.status,201,JSON.stringify(quote));
@@ -170,7 +180,7 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
   for(const legacy of [{maxBudget:.35},{maxHour:.20},{maxBudget:1,maxHour:.7,maxMinutes:30}]){
     const response=await post('quotes',{...minimal,...legacy});
     assert.equal(response.status,409,await response.text());
-    const order=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',offerId:42,...legacy});
+    const order=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',autoExtend:true,offerId:42,...legacy});
     assert.equal(order.status,409,await order.text());
   }
   for(const maxMinutes of [0,-1,1.5,'invalid']){
@@ -183,7 +193,7 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
   for(const legacy of [{maxBudget:.25,maxHour:null},{maxBudget:undefined,maxHour:.3}]){
     h.studio.jobs.save(saved,legacy);
     for(const refreshOnly of [true,false]){
-      const response=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',offerId:42,refreshOnly});
+      const response=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',autoExtend:true,offerId:42,refreshOnly});
       assert.equal(response.status,409,await response.text());
     }
   }
@@ -202,7 +212,51 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
   assert.equal((await history()).total,0);
 });
 
+test('OpenJutsu rejects stale clients and quotes that never authorized automatic extensions',async t=>{
+  const {h,upload,quote,post}=await ownerApi(t);
+  const {id:sourceId}=await upload(fs.readFileSync(h.video(.5)));
+  const q=await quote(sourceId);
+  const order='jobs/'+q.id+'/generate';
+  const request={...orderOptions,offerId:42,quoteVersion:q.quoteVersion};
+  for(const autoExtend of [undefined,false,null,1,'true']){
+    const rejected=await post('quotes',{...terms,sourceId,autoExtend});
+    assert.equal(rejected.status,409,await rejected.text());
+    for(const refreshOnly of [true,false]){
+      const res=await post(order,{...request,autoExtend,refreshOnly});
+      assert.equal(res.status,409,await res.text());
+    }
+  }
+  const refreshed=await post(order,{...request,refreshOnly:true});
+  assert.equal(refreshed.status,200);
+  const fresh=await refreshed.json();
+  assert.equal(fresh.autoExtend,true);
+  assert.equal(fresh.quoteVersion,q.quoteVersion+1);
+  const old=h.studio.jobs.get(q.id);
+  h.studio.jobs.save(old,{autoExtend:undefined});
+  for(const refreshOnly of [true,false]){
+    const res=await post(order,{...request,quoteVersion:fresh.quoteVersion,refreshOnly});
+    assert.equal(res.status,409,await res.text());
+  }
+  assert.deepEqual(h.events,[]);
+  assert.equal(old.started,undefined);
+
+  // A duplicate Generate from the new UI must leave a pre-upgrade rental
+  // on its original manual terms, with its existing decision still usable.
+  const deadline=Date.now()+4*60000;
+  h.studio.jobs.save(old,{state:'render',started:deadline-60*60000,deadline,instance:123});
+  const retried=await post(order,{...request,quoteVersion:fresh.quoteVersion});
+  assert.equal(retried.status,202);
+  const current=await retried.json();
+  assert.ok(!current.autoExtend && !current.leaseNotice);
+  assert.equal(current.decision.deadline,deadline);
+  const manual=await post('jobs/'+q.id+'/decision',{action:'extend',deadline});
+  assert.equal(manual.status,200);
+  assert.equal((await manual.json()).deadline,deadline+10*60000);
+  assert.deepEqual(h.events,[]);
+});
+
 test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and persistent measurements',async t=>{
+  const setTime=rentalClock(t);
   const {h,root,api,post,upload,quote,worker,history}=await ownerApi(t);
   const selectedHost=h.inventory.find(row=>row.id===43);
   Object.assign(selectedHost,{cpu_ram:32*1024,cpu_cores_effective:4});
@@ -235,9 +289,9 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.deepEqual(h.downloads,[]);
   }finally{process.env.PATH=oldPath}
   const order='jobs/'+q.id+'/generate';
-  for(const invalid of [{offerId:42},{...options,offerId:42,role:'wrong'},
-    {...options,offerId:42,resolution:'736p'},options,{...options,offerId:41},{...options,offerId:45},
-    {...options,offerId:48},{...options,offerId:49},{...options,offerId:50}]){
+  for(const invalid of [{offerId:42,autoExtend:true},{...orderOptions,offerId:42,role:'wrong'},
+    {...orderOptions,offerId:42,resolution:'736p'},orderOptions,{...orderOptions,offerId:41},{...orderOptions,offerId:45},
+    {...orderOptions,offerId:48},{...orderOptions,offerId:49},{...orderOptions,offerId:50}]){
     const response=await post(order,invalid);
     assert.equal(response.status,409,await response.text());
   }
@@ -246,7 +300,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   // Optional host details may disappear between search and recheck.
   delete selectedHost.cpu_ram;
   delete selectedHost.cpu_cores_effective;
-  const started=await post(order,{...options,offerId:43});
+  const started=await post(order,{...orderOptions,offerId:43});
   const lease=await started.json();
   assert.equal(started.status,202,JSON.stringify(lease));
   assert.equal(lease.offer.vramClass,32);
@@ -301,6 +355,17 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   const updated=h.studio.jobs.get(q.id);
   assert.deepEqual([updated.spec.width,updated.spec.height,updated.spec.outputFrames],[704,480,30]);
   assert.equal(updated.spec.resolution,options.resolution);
+  // Complete an extension with the browser closed. Worker heartbeats arriving
+  // at the same boundary must not add two windows or rent a second instance.
+  setTime(lease.deadline-10000);
+  assert.ok((await worker(q.id,'event',{stage:'rife',progress:{value:5,max:6}})).ok);
+  assert.equal((await post('jobs/'+q.id+'/decision',{action:'extend',deadline:lease.deadline})).status,409);
+  setTime(lease.deadline);
+  for(let i=0;i<2;i++)assert.equal((await worker(q.id,'heartbeat',{})).status,204);
+  assert.equal(updated.deadline,lease.deadline+10*60000);
+  assert.equal(updated.extensions,1);
+  assert.deepEqual(h.events,['rent']);
+  setTime(lease.deadline+60000);
   assert.equal((await send(fs.readFileSync(h.video(.5,24,'704x480')))).status,422);
   const receipt=await send(output);
   assert.equal(receipt.status,200,await receipt.text());
@@ -309,6 +374,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.deepEqual(Buffer.from(await saved.arrayBuffer()),output);
   assert.deepEqual(h.events,['rent','saved','release']);
   assert.equal(h.studio.jobs.get(q.id).state,'done');
+  assert.equal(updated.releasedAt,lease.deadline+60000);
+  assert.equal(h.studio.jobs.publicJob(updated).leaseNotice,null);
   const result=await history();
   assert.equal(result.total,1);
   const [record]=result.records;
@@ -335,13 +402,13 @@ test('a higher hourly rate requires another explicit choice, including above the
   const q=await quote(source.id);
   const order='jobs/'+q.id+'/generate';
   h.inventory.find(row=>row.id===44).dph_total=.88;
-  const response=await post(order,{...options,offerId:44,quoteVersion:q.quoteVersion});
+  const response=await post(order,{...orderOptions,offerId:44,quoteVersion:q.quoteVersion});
   const fresh=await response.json();
   assert.equal(response.status,200,JSON.stringify(fresh));
   hourlyOnly(fresh);
   assert.equal(fresh.quoteVersion,q.quoteVersion+1);
   assert.equal(fresh.choices.find(o=>o.id===44).hour,.88);
-  assert.equal((await post(order,{...options,offerId:44,quoteVersion:q.quoteVersion})).status,409);
+  assert.equal((await post(order,{...orderOptions,offerId:44,quoteVersion:q.quoteVersion})).status,409);
   assert.deepEqual(h.events,[]);
 });
 
@@ -352,7 +419,7 @@ test('stale class refresh, mandatory single-class selection, optional lease dura
   const order='jobs/'+q.id+'/generate';
   // Simulate a disappearance between search and confirmation.
   h.inventory.splice(0,h.inventory.length,{...fixture});
-  const replaced=await post(order,{...options,offerId:43,quoteVersion:q.quoteVersion});
+  const replaced=await post(order,{...orderOptions,offerId:43,quoteVersion:q.quoteVersion});
   const fresh=await replaced.json();
   assert.equal(replaced.status,200,JSON.stringify(fresh));
   assert.equal(fresh.state,'quoted');
@@ -360,11 +427,11 @@ test('stale class refresh, mandatory single-class selection, optional lease dura
   assert.deepEqual(fresh.choices.map(x=>x.id),[42]);
   for(const stale of [{quoteVersion:fresh.quoteVersion},{quoteVersion:q.quoteVersion,offerId:42},
     {offerId:42},{quoteVersion:fresh.quoteVersion,offerId:43}]){
-    const response=await post(order,{...options,...stale});
+    const response=await post(order,{...orderOptions,...stale});
     assert.equal(response.status,409,await response.text());
   }
   assert.deepEqual(h.events,[]);
-  const start=await post(order,{...options,offerId:42,quoteVersion:fresh.quoteVersion});
+  const start=await post(order,{...orderOptions,offerId:42,quoteVersion:fresh.quoteVersion});
   const lease=await start.json();
   assert.equal(start.status,202,JSON.stringify(lease));
   hourlyOnly(lease);
@@ -381,13 +448,15 @@ test('stale class refresh, mandatory single-class selection, optional lease dura
   assert.equal(h.restart().jobs.ojHistory().records[0].state,'failed');
 });
 
-test('mobile browser keeps inputs, drops stale offers, and routes Generate to OpenJutsu only',
+test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal and shows lease notices',
   {skip:!process.env.VANTA_TEST_CHROMIUM},async t=>{
     const {chromium}=await import('playwright-core');
+    const setTime=rentalClock(t);
     const h=harness(t),url=await h.start();
     const browser=await chromium.launch({executablePath:process.env.VANTA_TEST_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
     t.after(()=>browser.close());
     const page=await browser.newPage({viewport:{width:412,height:900}});
+    await page.clock.install();
     page.setDefaultTimeout(15000);
     const errors=[];
     page.on('pageerror',err=>errors.push(err.message));
@@ -407,11 +476,13 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     };
     const noCaps=data=>{
       for(const key of ['maxBudget','maxHour'])assert.equal(Object.hasOwn(data,key),false,key);
+      assert.equal(data.autoExtend,true);
     };
     await noPriceInputs();
     assert.equal(await page.locator('#vastOjSize').inputValue(),'1080p');
     assert.ok(await page.locator('#vastOjMinutes').isHidden());
     assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
+    assert.match(await page.locator('#vastOjLeaseHint').textContent(),/otomatis.*10 menit/i);
     const requirements=await page.locator('#vastOjRequirements').textContent();
     assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
     assert.doesNotMatch(requirements,/\bRAM\b|\bCPU\b|2\.000 Mbps|cadangan|200 Mbps/i);
@@ -436,16 +507,31 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
       await generate.waitFor();
       await noPriceInputs();
       assert.match(await page.locator('#vastSpecs').innerText(),new RegExp(minutes+' menit'));
+      const note=page.locator('#vastLeaseNote');
+      assert.ok(await note.isVisible());
+      assert.match(await note.innerText(),/perpanjangan otomatis.*10 menit/i);
     }
     h.inventory.audit={received:listings.length,compatible:4,incomplete:true,failed:1};
     Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
+    assert.match(await page.locator('#vastLeaseNote').innerText(),/0,035 per 10 menit/);
     assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 10 penawaran/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
     assert.match(await page.locator('#vastHardware').textContent(),/48 GiB RAM · 4 vCPU/);
     assert.equal(h.files.size,2);assert.equal(h.events.length,0);
+    // An old quote must not authorize a new automatic lease, even at the same rate.
+    await page.route('**/api/vast/quotes',async route=>{
+      const response=await route.fetch(),json=await response.json();
+      delete json.autoExtend;
+      await route.fulfill({response,json});
+    },{times:1});
+    await page.locator('#vastSearch').click();
+    await page.locator('#vastFeedback').filter({hasText:'Cari GPU lagi'}).waitFor();
+    assert.ok(await generate.isHidden());
+    assert.equal(await offers.count(),0);
+    assert.equal(h.events.length,0);
     await page.route('**/api/vast/quotes',route=>route.fulfill({status:429,json:{error:'busy'}}),{times:1});
     await page.locator('#vastSearch').click();
     await page.locator('#vastFeedback').filter({hasText:'membatasi permintaan'}).waitFor();
@@ -517,15 +603,73 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     await page.locator('#vastOjRole').fill('front dancer');
     assert.ok(await page.locator('#vastGenerate').isHidden());
     await searchAndChoose(32,90);
+    assert.match(await page.locator('#vastLeaseNote').innerText(),/0,105 per 10 menit/);
     const response=page.waitForResponse(res=>res.url().endsWith('/generate'));
     await page.locator('#vastGenerate').click();
     const result=await response;
     noCaps(result.request().postDataJSON());
     const job=await result.json();
+    assert.equal(job.autoExtend,true);
+    assert.equal(job.leaseNotice,null);
     assert.equal(job.deadline-job.started,90*60000);
     assert.equal(job.offer.hour,.63);
     assert.equal(job.spec.role,'front dancer');assert.equal(job.spec.revision,ojRevision);
     assert.deepEqual(h.rented.map(x=>x.id),[43]);
     assert.deepEqual(h.events,['rent']);assert.equal(h.files.size,2);
+    await page.locator('#vastGenerateStatus').filter({hasText:'Sewa dikonfirmasi'}).waitFor();
+
+    // Drive the existing history poll. The browser never needs to post an
+    // extension or fetch a separate notice endpoint, even after dismissal.
+    const jobs=h.studio.jobs,active=jobs.get(job.id);
+    setTime(job.deadline-11*60000);
+    await page.clock.pauseAt(new Date(Date.now()));
+    await page.evaluate(()=>window.vantaVast.refresh());
+    const requests=[];
+    page.on('request',req=>{
+      if(req.url().startsWith(url+'/api/vast/'))requests.push(req.method()+' '+req.url().slice(url.length));
+    });
+    const card=kind=>page.locator('#vastDecisions [data-lease-notice="'+kind+'"]');
+    async function poll(now,value,renew=false){
+      setTime(now);
+      jobs.save(active,{state:'render',progressAt:now,lastWorker:now,progress:{segment:3,segments:4,value,max:8,at:now}});
+      if(renew)assert.equal(jobs.renewDue(active),true);
+      await page.clock.setSystemTime(new Date(now-5000));
+      await page.clock.runFor(5000);
+      await page.locator('#vastJob').filter({hasText:'langkah '+value+'/8'}).waitFor();
+      assert.deepEqual(requests.splice(0),['GET /api/vast/jobs']);
+    }
+    await poll(job.deadline-10*60000,2);
+    const reminder=card('reminder');
+    await reminder.waitFor();
+    assert.match(await reminder.innerText(),/Sisa waktu 10 menit/);
+    assert.match(await reminder.innerText(),/segmen 3\/4.*langkah 2\/8/);
+    assert.match(await reminder.innerText(),/0,105 per 10 menit/);
+    assert.equal(await page.getByRole('button',{name:/Lanjutkan \+/}).count(),0);
+    await reminder.getByRole('button',{name:'Tutup'}).click();
+    await poll(job.deadline-9*60000,3);
+    assert.equal(await reminder.count(),0);
+    await poll(job.deadline-5*60000,4);
+    await reminder.waitFor();
+    assert.match(await reminder.innerText(),/Sisa waktu 5 menit/);
+    assert.match(await reminder.innerText(),/langkah 4\/8/);
+    await poll(job.deadline,5,true);
+    const renewed=card('renewed');
+    await renewed.waitFor();
+    assert.match(await renewed.innerText(),/Sewa diperpanjang 10 menit/);
+    assert.match(await renewed.innerText(),/langkah 5\/8/);
+    assert.equal(active.deadline,job.deadline+10*60000);
+    assert.deepEqual(h.events,['rent']);
+    jobs.save(active,{offer:{...active.offer,availableUntil:active.deadline}});
+    await poll(active.deadline-5*60000,6);
+    const blocked=card('blocked');
+    await blocked.waitFor();
+    assert.match(await blocked.innerText(),/Mesin tidak tersedia/);
+    assert.match(await blocked.innerText(),/langkah 6\/8/);
+    page.once('dialog',dialog=>dialog.accept());
+    const stopped=page.waitForResponse(res=>res.url().endsWith('/cancel'));
+    await blocked.getByRole('button',{name:'Hentikan sewa'}).click();
+    assert.equal((await stopped).status(),200);
+    await page.locator('#vastDecisions [data-lease-notice]').waitFor({state:'hidden'});
+    assert.deepEqual(h.events,['rent','release']);
     assert.deepEqual(errors,[]);
   });

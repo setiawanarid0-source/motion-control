@@ -1008,6 +1008,78 @@ test('opted-in devices receive the actionable quote once per deadline, with retr
   await service.notify(job,d);assert.equal(log.length,3);
 });
 
+test('OpenJutsu lease pushes use real progress and deduplicate across polls, phase changes and restarts',async t=>{
+  const {createRentalNotifications}=await import('../vast/notifications.js');
+  let now=Date.now();
+  t.mock.method(Date,'now',()=>now);
+  const dir=root(t),sent=[];
+  const restore=()=>createRentalNotifications(dir,'https://vanta.example',async(_sub,body)=>sent.push(JSON.parse(body)));
+  let service=restore();
+  const job={id:randomUUID(),autoExtend:true,instance:23,spec:{openJutsu:true,videoName:'private-file.mp4'},
+    deadline:Date.now()+600000,state:'render',progress:{segment:2,segments:3,value:5,max:8,at:Date.now()}};
+  const reminder={kind:'reminder',leadMinutes:10,deadline:job.deadline,minutes:10,extraRental:.0713};
+  await service.notifyLease(job,reminder);
+  assert.equal(sent.length,0);
+  service.subscribe({endpoint:'https://fcm.googleapis.com/fcm/send/lease',keys:{auth:'A'.repeat(22),p256dh:service.publicKey()}});
+  for(const invalid of [{releasedAt:now},{verified:{bytes:1024}},{deadline:job.deadline+600000},{spec:{}}])
+    await service.notifyLease({...job,...invalid},reminder);
+  assert.equal(sent.length,0);
+  await Promise.all([service.notifyLease(job,reminder),service.notifyLease(job,reminder)]);
+  job.progress.value=6;
+  await service.notifyLease(job,reminder);
+  service=restore();
+  job.state='rife';
+  await service.notifyLease(job,reminder);
+  assert.equal(sent.length,1);
+  assert.match(sent[0].message,/segmen 2\/3.*langkah 5\/8/i);
+  assert.equal(sent[0].expiresAt,reminder.deadline-300000);
+  for(const offset of [50,75]){
+    now=job.deadline;
+    job.deadline+=600000;
+    job.state='transfer';job.progress={unit:'bytes',value:offset,max:100};
+    const renewed={...reminder,kind:'renewed',deadline:job.deadline};
+    await service.notifyLease(job,renewed);
+    await service.notifyLease(job,renewed);
+    assert.match(sent.at(-1).message,new RegExp(offset+'% terkirim'));
+  }
+  const blocked={...reminder,kind:'blocked',reason:'Waktu mesin terbatas.',deadline:job.deadline};
+  await service.notifyLease(job,blocked);
+  await service.notifyLease(job,blocked);
+  assert.match(sent.at(-1).message,/Waktu mesin terbatas/);
+  assert.deepEqual(sent.map(d=>d.lease),['reminder','renewed','renewed','blocked']);
+  for(const d of sent){
+    assert.equal(d.jobId,job.id);assert.equal(d.workflow,'openjutsu');
+    assert.equal(d.warning,'lease-'+d.lease);
+    assert.doesNotMatch(JSON.stringify(d),/private-file|Akatz/);
+    if(d.lease!=='blocked'){
+      assert.match(d.title+' '+d.message,/10 menit/);
+      assert.match(d.message,/US\$0,0713/);
+    }
+  }
+  const setup={...job,id:randomUUID(),deadline:now+600000,state:'setup',progress:null,preparation:{done:3,total:8}};
+  const setupReminder={...reminder,deadline:setup.deadline};
+  await service.notifyLease(setup,setupReminder);
+  assert.equal(sent.length,5);
+  assert.match(sent.at(-1).message,/3\/8 berkas/);
+  now+=300000;
+  await service.notifyLease({...setup,id:randomUUID()},setupReminder);
+  const lastCall={...setupReminder,leadMinutes:5};
+  await service.notifyLease(setup,lastCall);
+  await restore().notifyLease(setup,lastCall);
+  assert.equal(sent.length,6);
+  assert.equal(sent.at(-1).jobId,setup.id);
+  assert.equal(sent.at(-1).leadMinutes,5);
+  assert.match(sent.at(-1).title+' '+sent.at(-1).message,/5 menit/);
+  const legacy={...setup,autoExtend:false};
+  await service.notify(legacy,{...lastCall,projectedTotal:.499});
+  await service.warn(legacy,{kind:'progress',at:now,title:'test',message:'test'});
+  assert.equal(sent.length,8);
+  for(const payload of sent.slice(-2)){
+    assert.equal(payload.workflow,'openjutsu');
+    assert.equal(payload.lease,undefined);
+  }
+});
+
 test('device notification shows progress and cost; only an explicit action on a live deadline requests a decision',async()=>{
   const {runInNewContext}=await import('node:vm');
   const handlers={}, notices=[], requests=[],opened=[];
@@ -1025,9 +1097,27 @@ test('device notification shows progress and cost; only an explicit action on a 
   assert.match(notices[0].options.body,/segmen 2\/3.*langkah 5\/8/);assert.match(notices[0].options.body,/0,455/);
   const click=async(action)=>{handlers.notificationclick({action,notification:{data,close(){}},waitUntil});await done;};
   await click('');assert.equal(requests.length,0);assert.equal(opened.length,1);
+  assert.equal(new URL(opened[0]).searchParams.get('workflow'),'vastAkatzE3');
   await click('extend');assert.deepEqual(JSON.parse(requests[0].options.body),{action:'extend',deadline:data.deadline});
   ok=false;await click('stop');assert.equal(opened.length,2);
   data.deadline=Date.now()-1;await click('extend');assert.equal(requests.length,2);assert.equal(opened.length,3);
+  Object.assign(data,{workflow:'openjutsu',deadline:Date.now()+600000});
+  await click('');
+  const target='https://vanta.example/?workflow=openjutsu&decision='+data.jobId;
+  assert.equal(opened.at(-1),target);
+  for(const lease of ['reminder','renewed','blocked']){
+    Object.assign(data,{lease,warning:'lease-'+lease,title:'OpenJutsu',message:'Segmen 2/3 · langkah 5/8'});
+    handlers.push({data:{json:()=>data},waitUntil});await done;
+    const {options}=notices.at(-1);
+    assert.equal(options.actions?.length??0,0);
+    assert.match(options.body,/Segmen 2\/3 · langkah 5\/8/);
+    await click('');await click('extend');
+    assert.equal(opened.at(-1),target);
+    assert.equal(requests.length,2);
+  }
+  const count=notices.length;
+  handlers.push({data:{json:()=>({...data,expiresAt:Date.now()-1})},waitUntil});await done;
+  assert.equal(notices.length,count);
 });
 
 test('MP4 transfer resumes after restart, validates parts, survives storage failures and limits the receipt token',async t=>{

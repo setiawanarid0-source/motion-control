@@ -2,9 +2,46 @@ import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
 import {bad} from './jobs.js';
+import {ojJob} from './oj-metrics.js';
 
 const providers=['fcm.googleapis.com','push.services.mozilla.com','push.apple.com','notify.windows.com'];
 const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender Akatz',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
+const phase=job=>job.state==='render' && ojJob(job)?'Merender OpenJutsu':phases[job.state];
+
+// Only send the current counters. Leave filenames, prompts, tokens and telemetry on the server.
+function leaseProgress(job){
+  const progress={}, p=job.progress, prep=job.preparation;
+  const valid=(value,max)=>Number.isSafeInteger(value) && Number.isSafeInteger(max) && value>=0 && max>0 && value<=max;
+  if(job.state==='setup' && valid(prep?.done,prep?.total))
+    return {unit:'files',value:prep.done,max:prep.total};
+  if(job.state==='transfer' && valid(job.upload?.offset,job.upload?.total))
+    return {unit:'bytes',value:job.upload.offset,max:job.upload.total};
+  if(valid(p?.segment,p?.segments) && p.segment>0)Object.assign(progress,{segment:p.segment,segments:p.segments});
+  if(valid(p?.value,p?.max))Object.assign(progress,{value:p.value,max:p.max,...(p.unit==='bytes'?{unit:'bytes'}:{})});
+  return progress;
+}
+
+function leasePayload(job,notice,leadMinutes,expiresAt){
+  const {kind,deadline,minutes,extraRental:extra}=notice;
+  const stage=phase(job),progress=leaseProgress(job);
+  const parts=[stage];
+  if(progress.segment)parts.push('segmen '+progress.segment+'/'+progress.segments);
+  if(progress.unit==='files')parts.push(progress.value+'/'+progress.max+' berkas siap');
+  else if(progress.unit==='bytes')parts.push(Math.floor(100*progress.value/progress.max)+'% terkirim');
+  else if(progress.max)parts.push('langkah '+progress.value+'/'+progress.max);
+  const until=new Date(deadline).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Jakarta'});
+  const left=Math.max(1,Math.ceil((deadline-Date.now())/60000));
+  const title=kind==='renewed'?'Sewa diperpanjang otomatis '+minutes+' menit':
+    kind==='blocked'?'Perpanjangan otomatis tidak tersedia':'Sisa waktu sewa '+left+' menit';
+  const cost=Number.isFinite(extra)?'Biaya '+minutes+' menit penuh sekitar US$'+
+    extra.toLocaleString('id-ID',{minimumFractionDigits:2,maximumFractionDigits:4})+'.':'';
+  const detail=kind==='blocked'?notice.reason || 'Periksa status sewa di Vanta.':
+    (kind==='renewed'?'':'Sewa otomatis bertambah '+minutes+' menit jika tugas belum selesai. ')+cost;
+  const message=parts.join(' · ')+'. Batas pukul '+until+' WIB. '+detail;
+  // Older service workers also treat warnings as informational, with no decision actions.
+  return JSON.stringify({jobId:job.id,workflow:'openjutsu',lease:kind,warning:'lease-'+kind,
+    title,message,stage,progress,minutes,extra,deadline,leadMinutes,expiresAt});
+}
 
 function validSubscription(sub) {
   try {
@@ -42,16 +79,27 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
   async function notify(job, offer) {
     if (!origin || !offer) return;
     const transfer=job.state==='transfer', marker=job.id+(transfer?'|mp4':'');
-    const payload=JSON.stringify({jobId:job.id,transfer,stage:phases[job.state],progress:job.progress,
+    const payload=JSON.stringify({jobId:job.id,workflow:ojJob(job)?'openjutsu':undefined,transfer,stage:phase(job),progress:job.progress,
       deadline:offer.deadline,minutes:offer.minutes,extra:offer.extraRental,total:offer.projectedTotal});
     return dispatch(marker,offer.deadline,payload);
+  }
+  async function notifyLease(job,notice){
+    if(!origin || !state.devices.length || !ojJob(job) || job.autoExtend!==true || !notice || job.releasedAt || job.verified ||
+        !phases[job.state] || !['reminder','renewed','blocked'].includes(notice.kind) ||
+        !Number.isSafeInteger(notice.deadline) || notice.deadline!==job.deadline)return;
+    const {kind,deadline}=notice;
+    const leadMinutes=notice.leadMinutes===5?5:10;
+    const marker=job.id+'|lease|'+kind+'|'+leadMinutes+'|'+deadline;
+    // A delayed ten-minute notice must not overtake the five-minute reminder.
+    const expiresAt=deadline-(leadMinutes===10?300000:0);
+    return dispatch(marker,expiresAt,()=>leasePayload(job,notice,leadMinutes,expiresAt));
   }
   async function warn(job,alert){
     if(!origin || !alert || job.releasedAt)return;
     const marker=job.id+'|'+alert.kind+'|'+alert.at;
     // Delivery on a release failure must work even after the original deadline.
     const expires=alert.kind==='release'?alert.at+86400000:job.deadline;
-    const payload=JSON.stringify({jobId:job.id,warning:alert.kind,title:alert.title,
+    const payload=JSON.stringify({jobId:job.id,workflow:ojJob(job)?'openjutsu':undefined,warning:alert.kind,title:alert.title,
       message:alert.message,instance:job.instance,deadline:expires});
     return dispatch(marker,expires,payload,120);
   }
@@ -63,6 +111,8 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
       if(ttl<1)return;
       inFlight.add(key);
       try {
+        // A lease notice may be checked on every existing tick. Format once, only when due.
+        if(typeof payload==='function')payload=payload();
         await send(device.sub,payload,{TTL:ttl,urgency:'high',timeout:8000,vapidDetails:{subject:origin,...state.vapid}});
         for(const [id,deadline] of Object.entries(device.delivered)) if(deadline<now)delete device.delivered[id];
         device.delivered[marker]=deadlineAt;persist();retryAt.delete(key);
@@ -73,5 +123,5 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
     }));
     for (const [key,time] of retryAt) if(time<=Date.now())retryAt.delete(key);
   }
-  return {publicKey,subscribe,remove,notify,warn};
+  return {publicKey,subscribe,remove,notify,notifyLease,warn};
 }

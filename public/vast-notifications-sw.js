@@ -3,11 +3,11 @@ const clock=time=>new Date(time).toLocaleTimeString('id-ID',{hour:'2-digit',minu
 self.addEventListener('push',event=>{
   if(!event.data)return;
   const d=event.data.json();
-  if(!d.jobId || Date.now()>=d.deadline)return;
-  if(d.warning){
+  if(!d.jobId || Date.now()>=d.deadline || Date.now()>=d.expiresAt)return;
+  if(d.warning || d.lease){
     event.waitUntil(self.registration.showNotification('Vanta · '+d.title,{
-      body:(d.instance?'GPU #'+d.instance+'. ':'')+d.message,tag:'vast-warning-'+d.jobId,
-      requireInteraction:true,renotify:true,data:d
+      body:(d.instance?'GPU #'+d.instance+'. ':'')+d.message,tag:(d.lease?'vast-lease-':'vast-warning-')+d.jobId,
+      requireInteraction:!d.lease || d.lease==='blocked',renotify:true,data:d
     }));
     return;
   }
@@ -24,7 +24,7 @@ self.addEventListener('notificationclick',event=>{
   const d=event.notification.data;
   event.notification.close();
   event.waitUntil((async()=>{
-    if(!d.warning && ['extend','stop'].includes(event.action) && Date.now()<d.deadline){
+    if(!d.lease && !d.warning && ['extend','stop'].includes(event.action) && Date.now()<d.deadline){
       try {
         const result=await fetch('/api/vast/jobs/'+encodeURIComponent(d.jobId)+'/decision',{
           method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json','X-Vanta-Action':'vast'},
@@ -38,7 +38,8 @@ self.addEventListener('notificationclick',event=>{
         }
       } catch { /* Open Vanta to see the current decision when offline or signed out. */ }
     }
-    const url=new URL('/?workflow=vastAkatzE3&decision='+encodeURIComponent(d.jobId),self.location.origin);
+    const workflow=d.workflow==='openjutsu'?'openjutsu':'vastAkatzE3';
+    const url=new URL('/?workflow='+workflow+'&decision='+encodeURIComponent(d.jobId),self.location.origin);
     await self.clients.openWindow(url.href);
   })());
 });

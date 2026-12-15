@@ -368,3 +368,112 @@ test('partial inventory and contradictory listings never look complete or free',
   await assert.rejects(market.rent({...selected.offer,vram:128},'test','test','test'),/Spesifikasi/);
   calls.forEach(checkQuery);
 });
+
+const minute=60000;
+async function rentalClock(t,{autoExtend=true,watch=false}={}){
+  let now=Date.now();
+  const events=[],actions=[],plan=ojRecipe(),offer=offerInfo(row(1,24564,.42),plan.spec);
+  const dir=mkdtempSync(join(tmpdir(),'oj-renew-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const opts={dir,origin:'https://example.org',clock:()=>now,watch,onLease:(_,d)=>events.push(d),
+    provider:{search:async()=>[offer],rent:async()=>{actions.push('rent');return 7;},
+      listLabel:async()=>[{id:7,actual_status:'running'}],destroy:async id=>actions.push(['release',id,now])}};
+  const jobs=createVastJobs(opts);
+  const j=jobs.createQuote({...plan,offer,choices:[offer],maxMinutes:60,autoExtend});
+  await jobs.generate(j,1,false,1);
+  assert.equal(j.deadline,j.started+60*minute);
+  return {j,jobs,actions,events,at:ms=>now=j.started+ms,restart:()=>createVastJobs(opts)};
+}
+
+test('Automatic OpenJutsu renewals reuse one rental, persist across restart and end as soon as the MP4 is verified',async t=>{
+  const {j,jobs,actions,events,at,restart}=await rentalClock(t);
+  const mark=(ms,step)=>{at(ms);jobs.event(j,'render','',{segment:2,segments:9,value:step,max:8});return jobs.publicJob(j);};
+  assert.equal(mark(50*minute-1,1).leaseNotice,null);
+  const first=mark(50*minute,2);
+  assert.equal(first.leaseNotice.kind,'reminder');
+  assert.equal(first.leaseNotice.leadMinutes,10);
+  assert.equal(first.decision,null);
+  assert.equal(mark(55*minute,3).leaseNotice.leadMinutes,5);
+  mark(60*minute-1,4);
+  assert.equal(jobs.renewDue(j),false);
+  at(60*minute);
+  await jobs.reconcile(j);
+  assert.equal(jobs.renewDue(j),false);
+  assert.deepEqual(events.map(d=>[d.kind,d.leadMinutes,d.deadline]),[['renewed',10,j.started+70*minute]]);
+  const next=restart(),k=next.get(j.id);
+  assert.equal(k.deadline,j.started+70*minute);
+  assert.equal(k.extensions,1);
+  at(65*minute);
+  next.event(k,'rife','',{value:30,max:80});
+  assert.equal(next.leaseNotice(k).leadMinutes,5);
+  const now=at(70*minute-1);
+  next.save(k,{state:'transfer',lastWorker:now,progress:{unit:'bytes',value:2,max:3,at:now},upload:{offset:2,total:3}});
+  at(70*minute);
+  assert.equal(next.renewDue(k),true);
+  await next.reconcile(k);
+  assert.equal(events.length,2);
+  assert.equal(k.extensions,2);
+  assert.equal(k.deadline,j.started+80*minute);
+  assert.deepEqual(actions,['rent']);
+  const end=at(72*minute);
+  next.save(k,{verified:{bytes:3},state:'releasing',upload:null,finishedAt:new Date(end).toISOString()});
+  await next.reconcile(k);
+  at(80*minute);
+  await next.reconcile(k);
+  assert.equal(next.leaseNotice(k),null);
+  assert.equal(k.state,'done');
+  assert.deepEqual(actions,['rent',['release',7,end]]);
+});
+
+test('A blocked, stale, completed, cancelled or legacy rental cannot trigger a new paid period',async t=>{
+  for(const scenario of ['host','offline','stalled','uploaded','cancel','failed','legacy','late']){
+    const {j,jobs,actions,events,at}=await rentalClock(t,{autoExtend:scenario!=='legacy'});
+    at(49*minute);
+    jobs.event(j,'render','',{value:2,max:10});
+    at(59*minute+59000);
+    if(scenario==='stalled')jobs.heartbeat(j,{});
+    else if(scenario!=='offline')jobs.event(j,'render','',{value:3,max:10});
+    if(scenario==='host')j.offer.availableUntil=j.started+70*minute-1;
+    if(scenario==='uploaded')jobs.save(j,{state:'transfer',upload:{offset:3,total:3}});
+    if(scenario==='cancel')jobs.cancel(j);
+    if(scenario==='failed')jobs.event(j,'failed','test error');
+    if(scenario==='legacy')assert.ok(jobs.decisionOffer(j));
+    if(['offline','stalled','host'].includes(scenario))assert.equal(jobs.leaseNotice(j)?.kind,'blocked',scenario);
+    const end=at(60*minute+(scenario==='late'?30000:0));
+    assert.equal(jobs.renewDue(j),false,scenario);
+    await jobs.reconcile(j);
+    assert.equal(events.length,0,scenario);
+    assert.deepEqual(actions,['rent',['release',7,end]],scenario);
+  }
+});
+
+test('The existing deadline timer renews without an open page or another status poll',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const {j,jobs,at,events,actions}=await rentalClock(t,{watch:true});
+  at(48*minute);
+  jobs.event(j,'render','',{value:2,max:8});
+  at(60*minute-1000);
+  jobs.heartbeat(j,{resources:{gpus:[{use:85,usedMiB:19000,totalMiB:24000}]}});
+  at(60*minute);
+  t.mock.timers.tick(60*minute);
+  assert.equal(j.deadline,j.started+70*minute);
+  assert.equal(events.length,1);
+  assert.deepEqual(actions,['rent']);
+  const end=at(70*minute);
+  t.mock.timers.tick(10*minute);
+  await Promise.resolve();
+  assert.equal(events.length,1);
+  assert.deepEqual(actions,['rent',['release',7,end]]);
+});
+
+test('Model download bytes allow the same extension during setup even before the first render step',async t=>{
+  const {j,jobs,at,events}=await rentalClock(t);
+  at(45*minute);
+  jobs.heartbeat(j,{done:0,total:5,cached:0,bytes:100});
+  at(60*minute-1);
+  jobs.heartbeat(j,{done:0,total:5,cached:0,bytes:9500});
+  at(60*minute);
+  assert.equal(jobs.renewDue(j),true);
+  assert.equal(events.length,1);
+  assert.equal(j.state,'setup');
+});

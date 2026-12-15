@@ -87,6 +87,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   const jobs=createVastJobs({dir,provider,origin,watch,preflight,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
+    onLease:(j,notice)=>{if(watch)void notifications.notifyLease(j,notice).catch(()=>{});},
     onAlert:(j,alert)=>{if(watch)void notifications.warn(j,alert).catch(()=>{});}});
   const owner=express.Router(),worker=express.Router();
   const delivery=createDelivery({dir,jobs,results,verify,updateLease});
@@ -226,7 +227,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
     const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
     const options=settings(req);
-    if(options)checkOjPriceFields(req.body);
+    if(options){
+      checkOjPriceFields(req.body);
+      // Never apply new paid terms to a quote from an older page.
+      if(req.body?.autoExtend!==true)throw bad('Aturan perpanjangan OpenJutsu berubah. Muat ulang halaman dan cari GPU lagi.',409);
+    }
     // Older clients explicitly rented by hourly rate alone. Never silently
     // reinterpret their saved limit as an unlimited hourly search.
     const hasBudget=!options && Object.hasOwn(req.body ?? {},'maxBudget');
@@ -263,7 +268,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
-      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxBudget,maxMinutes});
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxBudget,maxMinutes,
+      autoExtend:!!options && req.body.autoExtend===true});
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
@@ -271,6 +277,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       checkOjPriceFields(req.body);
       if(selected.spec.revision===priorOJ)throw bad('Versi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.',410);
       if(req.body?.workflow!=='openjutsu')throw bad('Pilih OpenJutsu dan cari GPU lagi.',409);
+      if(selected.autoExtend!==true || req.body?.autoExtend!==true)
+        throw bad('Penawaran lama belum mencakup perpanjangan otomatis. Muat ulang halaman dan cari GPU lagi.',409);
       const {role,resolution}=settings(req);
       if(role!==selected.spec.role || resolution!==selected.spec.resolution)
         throw bad('Pengaturan OpenJutsu berubah. Cari GPU lagi.',409);
@@ -333,6 +341,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.set('Cache-Control','private, no-store');
     const j=jobs.get(req.params.id), header=req.headers.authorization || '';
     if (!header.startsWith('Bearer ') || !jobs.authorize(j,header.slice(7))) return res.sendStatus(403);
+    // A worker can reach the deadline just ahead of the existing lease timer.
+    jobs.renewDue(j);
     req.vastJob=j;next();
   });
   worker.get('/:id/worker.py',(req,res)=>{
@@ -403,8 +413,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const poll=()=>{
       for (const j of jobs.list()){
         if(j.upload)void delivery.recover(j).catch(()=>{});
-        const decision=jobs.decisionOffer(j);
-        if(decision)void notifications.notify(j,decision).catch(()=>{});
+        if(j.autoExtend){
+          const notice=jobs.leaseNotice(j);
+          if(notice)void notifications.notifyLease(j,notice).catch(()=>{});
+        }else{
+          const decision=jobs.decisionOffer(j);
+          if(decision)void notifications.notify(j,decision).catch(()=>{});
+        }
       }
       return jobs.tick();
     };
