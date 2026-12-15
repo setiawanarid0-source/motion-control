@@ -28,14 +28,13 @@ export function photoRequirements(spec){
   const pixels=w*h,mp=pixels/1e6,step=Math.min(1,peakFrames/124);
   const motion=!!spec.motionBytes;
   if(spec.openJutsu){
-    if(spec.unprobed || ![w,h,spec.sourceWidth,spec.sourceHeight,frames,peakFrames,spec.h3Segments]
+    if(spec.unprobed || ![w,h,spec.sourceWidth,spec.sourceHeight,frames,spec.h3Segments]
       .every(x=>Number.isSafeInteger(x)&&x>0))return {...ojMinimum};
     const cache=spec.sourceWidth*spec.sourceHeight*3*(frames+16);
     const checkpoints=pixels*frames*4+spec.h3Segments*128*1024**2;
     const diskGB=82+Math.ceil((cache+checkpoints+(spec.inputBytes||0))/1e9);
-    const ramGiB=40+Math.ceil((peakFrames*(pixels*36+spec.sourceWidth*spec.sourceHeight*12+1008**2*12))/2**30);
-    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,Math.ceil(diskGB*11/100)*10),
-      ramGiB:Math.max(ojMinimum.ramGiB,ramGiB)};
+    // The measured source can increase required disk, never introduce a host RAM or core floor.
+    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,Math.ceil(diskGB*11/100)*10)};
   }
   if(spec.native1080){
     // Use Relay's normal offload policy. The sampler workspace is a placement

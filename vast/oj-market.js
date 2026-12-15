@@ -3,7 +3,7 @@
 // before knowing its duration. The worker checks the actual source after fetch.
 export const ojMinimum = Object.freeze({
   vramGiB:24, vramMB:23500, maxVramGiB:96, maxVramMB:96*1024,
-  diskGB:150, ramGiB:64, cores:8, down:2000, up:200, diskBW:1000,
+  diskGB:150, down:2000, up:200, diskBW:1000,
   reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
@@ -35,7 +35,6 @@ export function fitsOJ(o,n=ojMinimum){
     o.cpuArch==='amd64' && o.gpuArch==='nvidia' && o.releaseSeconds===ojReleaseSeconds &&
     o.vramClass!=null && o.vramClass===vramClass(o.vram*1024) &&
     atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
-    atLeast(o.ram,n.ramGiB) && atLeast(o.cores,n.cores) &&
     atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
     (o.downloadFallback===true ? atLeast(o.down,ojFallbackMbps) && o.down<n.down : atLeast(o.down,n.down)) &&
     atLeast(o.up,n.up) &&
@@ -49,8 +48,7 @@ export function fitsOJ(o,n=ojMinimum){
 function byHour(a,b){
   return a.hour-b.hour || b.reliability-a.reliability ||
     (b.memoryBandwidth||0)-(a.memoryBandwidth||0) || (b.dlperf||0)-(a.dlperf||0) ||
-    b.diskBW-a.diskBW || b.down-a.down || b.up-a.up || b.cores-a.cores ||
-    b.ram-a.ram || a.id-b.id;
+    b.diskBW-a.diskBW || b.down-a.down || b.up-a.up || a.id-b.id;
 }
 export function ojChoices(rows,scan){
   const groups=new Map();

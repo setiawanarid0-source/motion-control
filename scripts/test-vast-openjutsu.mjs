@@ -201,6 +201,8 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
 
 test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and persistent measurements',async t=>{
   const {h,root,api,post,upload,quote,worker,history}=await ownerApi(t);
+  const selectedHost=h.inventory.find(row=>row.id===43);
+  Object.assign(selectedHost,{cpu_ram:32*1024,cpu_cores_effective:4});
   const original=fs.readFileSync(h.video(.5));
   let q;
   // Both input files are stored unmodified. Neither the initial quote nor a changed
@@ -218,6 +220,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.equal(q.spec.revision,ojRevision);
     hourlyOnly(q);
     assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[96,44]]);
+    assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[32,4]);
     assert.equal(q.choices[0].comparison.eligible,2);
     const switched=await quote(source.id,{role:'new role',resolution:'1080p'});
     unprobed(switched.spec);
@@ -235,6 +238,9 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   }
   assert.deepEqual(h.events,[]);
   // Select the second class. The first displayed class must not be used implicitly.
+  // Optional host details may disappear between search and recheck.
+  delete selectedHost.cpu_ram;
+  delete selectedHost.cpu_cores_effective;
   const started=await post(order,{...options,offerId:43});
   const lease=await started.json();
   assert.equal(started.status,202,JSON.stringify(lease));
@@ -402,6 +408,7 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     assert.ok(await page.locator('#vastOjMinutes').isHidden());
     assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
     assert.match(await page.locator('#vastOjRequirements').textContent(),/24–96 GB/);
+    assert.doesNotMatch(await page.locator('#vastOjRequirements').textContent(),/\bRAM\b|\bCPU\b/i);
     assert.match(await page.locator('#vastOjRequirements').textContent(),/2\.000 Mbps.*semua kelas.*500 Mbps/);
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
@@ -424,11 +431,13 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
       assert.match(await page.locator('#vastSpecs').innerText(),new RegExp(minutes+' menit'));
     }
     h.inventory.audit={received:7,compatible:4,incomplete:true,failed:1};
+    Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
     assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 7 penawaran/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
+    assert.match(await page.locator('#vastHardware').textContent(),/48 GiB RAM · 4 vCPU/);
     assert.equal(h.files.size,2);assert.equal(h.events.length,0);
     await page.route('**/api/vast/quotes',route=>route.fulfill({status:429,json:{error:'busy'}}),{times:1});
     await page.locator('#vastSearch').click();
@@ -453,7 +462,10 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     }
     assert.equal(h.events.length,0);
     delete h.inventory.audit;
-    h.inventory.push(...listings);
+    h.inventory.push(...listings.map(row=>({...row})));
+    const missingDetails=h.inventory.find(row=>row.id===43);
+    delete missingDetails.cpu_ram;
+    delete missingDetails.cpu_cores_effective;
     // Show a secondary-tier quote from the local fixture, without submitting it.
     await page.route('**/api/vast/quotes',async route=>{
       const response=await route.fetch(),json=await response.json();
@@ -488,6 +500,7 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     await page.locator('#vastOjMinutes').fill('90');
     assert.ok(await generate.isHidden());
     await searchAndChoose(32,90);
+    assert.doesNotMatch(await page.locator('#vastHardware').textContent(),/NaN|undefined|\bRAM\b|vCPU/);
     await page.locator('#vastOjRole').fill('front dancer');
     assert.ok(await page.locator('#vastGenerate').isHidden());
     await searchAndChoose(32,90);

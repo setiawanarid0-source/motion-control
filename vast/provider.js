@@ -349,20 +349,23 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now(),fallb
   // totalHour already covers every card and the requested disk for this offer.
   const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = rentalRate(o);
-  if(spec.openJutsu && (rateValue(o.num_gpus)!==1 || o.is_vm_deverified===true || o.cpu_cores_effective==null ||
+  const coreCount=o.cpu_cores_effective ?? o.cpu_cores;
+  if(spec.openJutsu && (rateValue(o.num_gpus)!==1 || o.is_vm_deverified===true ||
       !(o.verified===true || o.verification==='verified') ||
       [o.reliability,o.reliability2].some(v=>v!=null && !(rateValue(v)>=n.reliability && rateValue(v)<=1))))return null;
   if((spec.openJutsu || spec.motionBytes) && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
       (o.verification!=null && o.verification!=='verified') ||
       ((o.reliability2??o.reliability)!=null && !(Number(o.reliability2??o.reliability)>=.97)) || !(Number(o.inet_down)>0) ||
-      !(Number(o.cpu_cores_effective ?? o.cpu_cores)>0) || !String(o.gpu_name??'').trim()))return null;
+      (!spec.openJutsu && !(Number(coreCount)>0)) || !String(o.gpu_name??'').trim()))return null;
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
       Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
-      (n.ramGiB && !(Number.isFinite(Number(o.cpu_ram)) && Number(o.cpu_ram)>=n.ramGiB*1024)) ||
-      ![o.gpu_ram,o.disk_space,o.inet_down,o.cpu_cores_effective ?? o.cpu_cores].every(nonnegative) ||
+      (!spec.openJutsu && n.ramGiB && !(Number.isFinite(Number(o.cpu_ram)) && Number(o.cpu_ram)>=n.ramGiB*1024)) ||
+      (!spec.openJutsu && !nonnegative(coreCount)) ||
+      ![o.gpu_ram,o.disk_space,o.inet_down].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
-  const memory = Number(o.cpu_ram);
+  // For OpenJutsu, optional host stats are recorded solely for display and run history.
+  const memory=Number(o.cpu_ram), cores=Number(coreCount);
   const offer = {
     ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram)),verified:true,
       ...(fallback && Number(o.inet_down)<n.down?{downloadFallback:true}:{}),
@@ -371,7 +374,8 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now(),fallb
     ...(Number.isFinite(until)?{availableUntil:until}:{}),
     id:o.id, gpuCount, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
     machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
-    ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null, cores:Number(o.cpu_cores_effective ?? o.cpu_cores),
+    ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null,
+    cores:spec.openJutsu && !(Number.isFinite(cores) && cores>0)?null:cores,
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:nonnegative(o.disk_bw)&&Number(o.disk_bw)>0?Number(o.disk_bw):null, dlperf:Number(o.dlperf)||null,
     memoryBandwidth:Number(o.gpu_mem_bw)||null, region:o.geolocation || o.country_code || '',
     ingress:0, egress:0, transferEstimate:0, down:Number(o.inet_down), up:Number(o.inet_up)||null,
@@ -414,8 +418,8 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     const oj=spec.openJutsu;
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:oj?{eq:1}:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB,...(oj?{lte:n.maxVramMB}:{})},
-      ...(n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
-      ...(oj?{cpu_cores_effective:{gte:n.cores},inet_down:{gte:n.down},inet_up:{gte:n.up},
+      ...(!oj && n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
+      ...(oj?{inet_down:{gte:n.down},inet_up:{gte:n.up},
         disk_bw:{gte:n.diskBW},external:{eq:true}}:{}),
       compute_cap:{gte:n.computeCap??890},cuda_max_good:{gte:n.cuda??13.0},
       disk_space:{gte:n.diskGB},reliability:{gte:n.reliability??.97},allocated_storage:n.diskGB,
@@ -587,7 +591,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
           if(rates.has(id))rejected.transfer++;
           else if(invalid.has(id))rejected.invalid++;
           else if(!(row.disk_space>=n.diskGB && row.disk_bw>=n.diskBW))rejected.disk++;
-          else if(!(row.inet_down>=n.down && row.inet_up>=n.up)){
+          else if(!(row.inet_down>=required && row.inet_up>=n.up)){
             rejected.network++;
             const down=rateValue(row.inet_down),gb=vramClass(Number(row.gpu_ram));
             if(gb && row.inet_up>=n.up && down>0 && down<required && (!closest || down>closest.down))

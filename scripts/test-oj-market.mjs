@@ -32,10 +32,13 @@ function mockMarket(search){
   return {market,calls};
 }
 const byVram=(q,r)=>r.gpu_ram>=q.gpu_ram.gte && r.gpu_ram<=q.gpu_ram.lte;
+function checkNoHostCapacityFilter(q){
+  for(const key of ['cpu_ram','cpu_cores_effective','cpu_cores'])assert.equal(Object.hasOwn(q,key),false,key);
+}
 function checkQuery(q){
   assert.equal(q.num_gpus.eq,1);
   assert.ok(q.gpu_ram.gte>=23500 && q.gpu_ram.lte<=98304 && q.gpu_ram.gte<=q.gpu_ram.lte);
-  assert.equal(q.cpu_ram.gte,65536);assert.equal(q.cpu_cores_effective.gte,8);
+  checkNoHostCapacityFilter(q);
   assert.ok([2000,500].includes(q.inet_down.gte));
   assert.equal(q.inet_up.gte,200);assert.equal(q.disk_bw.gte,1000);
   assert.equal(q.disk_space.gte,150);assert.equal(q.allocated_storage,150);
@@ -54,35 +57,71 @@ test('nominal VRAM classes stay in 24–96 GiB, including driver deductions and 
   for(let i=1;i<bands.length;i++)assert.equal(bands[i-1].lte+1,bands[i].gte);
   for(const settings of [spec,{openJutsu:true}, {...spec,photoGrid:false,native1080:false,resolution:'480p'}]){
     const limits=needs(settings);
-    assert.equal(limits.ramGiB,64);assert.equal(limits.diskGB,150);assert.equal(limits.maxVramGiB,96);
+    assert.equal(limits.ramGiB,undefined);assert.equal(limits.cores,undefined);
+    assert.equal(limits.diskGB,150);assert.equal(limits.maxVramGiB,96);
     assert.ok(offerInfo({...sample,gpu_ram:98304},settings));
     assert.equal(offerInfo({...sample,gpu_ram:98305},settings),null);
   }
   const longest=needs({...spec,unprobed:false,sourceWidth:1080,sourceHeight:1920,nativeWidth:1088,nativeHeight:1920,
     frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200});
   assert.equal(longest.diskGB,150);
-  assert.equal(longest.ramGiB,64);
+  assert.equal(longest.ramGiB,undefined);assert.equal(longest.cores,undefined);
 });
 
-test('missing or downgraded specs fail both on ingest and on a saved offer',async()=>{
+test('missing or downgraded required specs fail both on ingest and on a saved offer',async()=>{
   const eligible=candidate(sample);
   assert.ok(fitsPhotoHardware(eligible,spec));
   for(const patch of [
     {gpu_ram:16384},{gpu_ram:98305},{gpu_ram:131072},{gpu_ram:NaN},{num_gpus:2},{num_gpus:true},{gpu_arch:'amd'},
-    {cpu_arch:'arm64'},{cpu_ram:65535},{cpu_cores_effective:undefined},{cpu_cores_effective:7.9},
+    {cpu_arch:'arm64'},
     {disk_space:149},{disk_bw:999.9},{inet_down:1999},{inet_up:199},{inet_down_cost:.2},{inet_up_cost:null},
     {internet_down_cost_per_tb:.01},{cuda_max_good:12.9},{compute_cap:889},{reliability:.9699},
     {reliability2:.92},{reliability2:.99,reliability:.95},{reliability:true},
     {verified:false},{verification:'unverified'},{verification:null},{is_bid:true},
     {rented:true},{rentable:false},{search:{totalHour:.5,gpuCostPerHour:.49,diskHour:.02}}
   ])assert.equal(candidate({...sample,...patch}),null,JSON.stringify(patch));
-  for(const key of ['cpu_ram','disk_space','disk_bw','inet_down','inet_up','verification','reliability','compute_cap','cuda_max_good','gpu_arch'])
+  for(const key of ['disk_space','disk_bw','inet_down','inet_up','verification','reliability','compute_cap','cuda_max_good','gpu_arch'])
     assert.equal(candidate({...sample,[key]:undefined}),null,key);
   const bad=[{openJutsu:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
     {id:null},{machineId:0},{name:''},{vram:'24'},
-    {cpuArch:'arm64'},{cores:7},{diskBW:999},{disk:149},{ram:63},{up:199},{down:1999},{cuda:12},{computeCap:880},{reliability:.96}];
+    {cpuArch:'arm64'},{diskBW:999},{disk:149},{up:199},{down:1999},{cuda:12},{computeCap:880},{reliability:.96}];
   for(const patch of bad)assert.equal(fitsPhotoHardware({...eligible,...patch},spec),false,JSON.stringify(patch));
   assert.equal((await choose(bad.map(p=>({...eligible,...p})))).offer,undefined);
+});
+
+const noHostStats={cpu_ram:undefined,cpu_cores_effective:undefined,cpu_cores:undefined};
+test('small, zero or missing host capacity is allowed from search through a saved quote and recheck',async()=>{
+  const fleet=[
+    row(1,24564,.19,{cpu_ram:32768,cpu_cores_effective:2}),
+    row(2,24564,.22),row(3,32560,.24,noHostStats),
+    row(4,49120,.33,{cpu_ram:0,cpu_cores_effective:0,cpu_cores:0}),
+    row(5,24564,.05,{...noHostStats,inet_down_cost:.01}),
+    row(6,32560,.08,{...noHostStats,cpu_arch:'arm64'})
+  ];
+  const {market,calls}=mockMarket(q=>fleet.filter(r=>!q.machine_id||r.machine_id===q.machine_id.eq));
+  const result=await findGpuOptions(market,spec,null,60);
+  assert.deepEqual(result.choices.map(o=>[o.vramClass,o.id]),[[24,1],[32,3],[48,4]]);
+  const measured={...spec,unprobed:false,sourceWidth:1920,sourceHeight:1080,nativeWidth:1920,nativeHeight:1088,
+    frames:2880,peakFrames:141,h3Segments:28};
+  for(const choice of result.choices){
+    const saved=JSON.parse(JSON.stringify(choice));
+    assert.ok(fitsPhotoHardware(saved,measured));
+    const inspected=await market.search(measured,null,saved,60);
+    assert.deepEqual(inspected.map(o=>o.id),[saved.id]);
+  }
+  assert.equal(calls.filter(q=>q.machine_id).length,3);
+  calls.forEach(checkQuery);
+});
+
+test('additional host RAM or cores do not win an otherwise identical hourly tie',async()=>{
+  for(const extra of [{cpu_ram:262144},{cpu_cores_effective:32}]){
+    const rows=[candidate(row(2,24564,.19,extra)),candidate(row(1,24564,.19))];
+    for(const order of [rows,rows.slice().reverse()]){
+      const {offer}=await choose(order);
+      assert.equal(offer.comparison.eligible,2);
+      assert.equal(offer.id,1);
+    }
+  }
 });
 
 test('one cheapest hourly ask in every qualified class, no old history, time prediction, or five-item cap',async()=>{
@@ -148,10 +187,21 @@ test('empty list distinguishes unconfirmed and paid transfers without exposing t
   const {market,calls}=mockMarket(q=>q.inet_down_cost?[]:[row(1,24564,.1,{inet_down_cost:.5}),row(2,32560,.2,{inet_up_cost:undefined})]);
   const result=await findGpuOptions(market,spec,null,60);
   assert.deepEqual(calls.map(q=>q.inet_down.gte),[2000,500,500]);
+  calls.forEach(checkNoHostCapacityFilter);
   assert.equal(result.offer,undefined);
   assert.deepEqual(result.availability.scan.otherRates,{checked:2,paid:1,missing:1});
   assert.equal(result.availability.scan.received,0);
   assert.deepEqual(result.alternatives,[]);
+});
+
+test('fallback rejections use the active download floor and still flag incompatible GPUs',async()=>{
+  const {market}=mockMarket(q=>q.inet_down.gte===2000?[]:[
+    row(1,24564,.2,{...noHostStats,inet_down:500,compute_cap:860}),
+    row(2,24564,.2,{...noHostStats,inet_down:501,duration:45}),
+    row(3,32560,.3,{...noHostStats,inet_down:499})]);
+  const result=await findGpuOptions(market,spec,null,60);
+  assert.equal(result.offer,undefined);
+  assert.deepEqual(result.availability.scan.rejected,{transfer:0,invalid:0,network:1,disk:0,availability:1,hardware:1});
 });
 
 const slower=row(1,97887,.45,{inet_down:601.8,inet_up:1058.3});
@@ -221,8 +271,18 @@ test('Generate rechecks all classes and requires a new choice on slowdown or rec
   await jobs.generate(j,j.quoteVersion,false,1);
   assert.equal(rented.length,0);
   assert.equal(j.offer.down,512);
+  fleet=[{...slower,inet_down:512,...noHostStats}];
   await jobs.generate(j,j.quoteVersion,false,1);
   assert.deepEqual(rented.map(o=>o.down),[512]);
+  calls.forEach(checkQuery);
+});
+
+test('saturated pages do not partition by effective core count when prices and speeds tie',async()=>{
+  const fleet=Array.from({length:64},(_,i)=>row(i+1,i%2?24564:24565,.25,{cpu_cores_effective:i+1}));
+  const {market,calls}=mockMarket(q=>fleet.filter(r=>byVram(q,r)).slice(0,q.limit));
+  const {offer}=await findGpuOptions(market,spec,null,60);
+  assert.equal(offer.comparison.eligible,64);
+  calls.forEach(checkQuery);
 });
 
 test('legacy budget and lease constrain billed time only, no extrapolated render deadline',async()=>{

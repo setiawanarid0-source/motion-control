@@ -230,8 +230,11 @@
   }
   function offerRows(o) {
     const unit=o.openJutsu?' GiB':' GB';
-    const ram=o.ram>0?number(o.ram)+unit+' RAM':'RAM tidak tercantum';
-    return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',number(o.vram)+unit+' VRAM per GPU · '+ram+' · '+number(o.cores)+' vCPU'],
+    const specs=[number(o.vram)+unit+' VRAM per GPU'];
+    if(o.ram>0)specs.push(number(o.ram)+unit+' RAM');
+    else if(!o.openJutsu)specs.push('RAM tidak tercantum');
+    if(o.cores>0 || !o.openJutsu)specs.push(number(o.cores)+' vCPU');
+    return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',specs.join(' · ')],
       ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW>0?' · baca '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ...(o.down>0?[['Kecepatan unduh mesin',number(o.down)+' Mbps menurut Vast.ai']]:[]),
       ...(o.openJutsu && o.up>0?[['Kecepatan unggah mesin',number(o.up)+' Mbps menurut Vast.ai']]:[]),
