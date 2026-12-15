@@ -7,6 +7,7 @@ export const ojMinimum = Object.freeze({
   reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
+export const ojFallbackMbps=500;
 
 // Vast reports usable MiB; nominal bins allow driver deductions and rounded
 // decimal listings (e.g. 32560 and 32000 are the same 32 GB class). Keep
@@ -19,7 +20,7 @@ export function vramClass(mib){
     Math.max(24,Math.round(mib/1024));
 }
 
-// Disjoint search bands avoid a crowded 24 GB page hiding 32–96 GB cards.
+// A saturated scan can split on nominal VRAM class boundaries.
 // Final grouping always uses the actual per-card VRAM from the returned row.
 export function ojBands(){
   const first=common.map(lowMb);
@@ -36,7 +37,8 @@ export function fitsOJ(o,n=ojMinimum){
     atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
     atLeast(o.ram,n.ramGiB) && atLeast(o.cores,n.cores) &&
     atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
-    atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
+    (o.downloadFallback===true ? atLeast(o.down,ojFallbackMbps) && o.down<n.down : atLeast(o.down,n.down)) &&
+    atLeast(o.up,n.up) &&
     atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
     atLeast(o.reliability,n.reliability) && o.reliability<=1;
 }
