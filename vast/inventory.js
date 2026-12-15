@@ -68,11 +68,13 @@ export async function inventoryPages(body,listings,minutes,oj=null){
     if(full && oj.bands.length>1){
       queue.length=0;
       unresolved=0;
-      // Split at the 32 GB boundary first so a full 24 GB page cannot
-      // obscure every larger card. Subsequent splits retain both bounds.
-      const pivot=oj.bands[1].gte;
-      queue.push({...base,gpu_ram:{gte:pivot,lte:base.gpu_ram.lte}},
-        {...base,gpu_ram:{gte:base.gpu_ram.gte,lte:pivot-1}});
+      // Keep the new 16 GB tier separate from 24 GB and the larger cards.
+      // A page full of cheap 16 GB listings must not displace the old tiers.
+      // Never spend an extra page on the gap between 16 and 24 GB.
+      const [small,standard,larger]=oj.bands;
+      queue.push({...base,gpu_ram:standard});
+      if(larger)queue.push({...base,gpu_ram:{gte:larger.gte,lte:base.gpu_ram.lte}});
+      queue.push({...base,gpu_ram:small});
     }
     if(oj.short && !failed)await collect([{...base,duration:{gte:1,lt:minutes*60}}],true);
   }else{

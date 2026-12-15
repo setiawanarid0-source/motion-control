@@ -56,6 +56,7 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
     assert.equal(graph[84].class_type,'OJRife60Export');
     assert.equal(Object.keys(graph).length,56);
     const requirements=photoRequirements(spec);
+    assert.equal(requirements.ramGiB,64);
     assert.deepEqual([requirements.diskGB,requirements.diskBW,requirements.reliability],[140,400,.95]);
     assert.equal(offerInfo({...fixture,num_gpus:2},spec),null);
     assert.equal(offerInfo({...fixture,gpu_ram:128*1024},spec),null);
@@ -279,11 +280,63 @@ test('OpenJutsu rejects stale clients and quotes that never authorized automatic
   assert.deepEqual(h.events,[]);
 });
 
+test('HTTP explicitly selecting 16 GB keeps the 1080p OpenJutsu and RIFE graph on a mocked worker',async t=>{
+  const {h,root,upload,quote,post}=await ownerApi(t);
+  const small={...fixture,id:61,machine_id:101,gpu_name:'RTX 5080',compute_cap:1200,
+    gpu_ram:16376,dph_total:.18,cpu_ram:64*1024,cpu_cores_effective:undefined};
+  h.inventory.push(small,{...small,id:62,machine_id:102,dph_total:.14,cpu_ram:65535},
+    {...small,id:63,machine_id:103,dph_total:.13,cpu_ram:undefined});
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const q=await quote(source.id,{resolution:'1080p'});
+  assert.deepEqual(q.choices.map(o=>[o.vramClass,o.id]),[[16,61],[24,42],[32,43],[80,44]]);
+  assert.equal(q.choices[0].comparison.eligible,1);
+  assert.equal(q.choices[0].ram,64);
+  const order='jobs/'+q.id+'/generate';
+  const request={...orderOptions,quoteVersion:q.quoteVersion,resolution:'1080p'};
+  assert.equal((await post(order,request)).status,409);
+  assert.deepEqual(h.events,[]);
+  const response=await post(order,{...request,offerId:61});
+  const result=await response.json();
+  assert.equal(response.status,202,JSON.stringify(result));
+  assert.deepEqual(h.rented.map(o=>[o.id,o.vramClass,o.disk,o.ram]),[[61,16,140,64]]);
+  const manifest=await (await fetch(root+'/api/vast-worker/'+q.id+'/manifest',{headers:h.auth})).json();
+  assert.equal(manifest.spec.resolution,'1080p');
+  assert.equal(manifest.graph[20].inputs.resolution,'1080p');
+  assert.equal(manifest.graph[61].class_type,'H3GreyMannequins');
+  assert.equal(manifest.graph[84].class_type,'OJRife60Export');
+  assert.equal(manifest.models.length,7);
+});
+
+test('OpenJutsu refreshes stale RAM quotes and requires 64 GiB again at rental time',async t=>{
+  const {h,upload,quote,post}=await ownerApi(t);
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const row=h.inventory.find(r=>r.id===42);
+  for(const stale of [true,false]){
+    for(const ram of [undefined,62.9,65535/1024]){
+      row.cpu_ram=65536;
+      const q=await quote(source.id);
+      if(stale){
+        const saved=h.studio.jobs.get(q.id);
+        const choices=saved.choices.map(o=>o.id===42?{...o,ram}:o);
+        h.studio.jobs.save(saved,{choices,offer:choices[0]});
+      }else row.cpu_ram=ram==null?undefined:ram*1024;
+      const response=await post('jobs/'+q.id+'/generate',{...orderOptions,offerId:42,quoteVersion:q.quoteVersion});
+      const fresh=await response.json();
+      assert.equal(response.status,200,JSON.stringify(fresh));
+      assert.equal(fresh.state,'quoted');
+      assert.equal(fresh.quoteVersion,q.quoteVersion+1);
+      assert.ok(fresh.choices.every(o=>o.ram>=64));
+      assert.equal(fresh.choices[0].id,stale?42:41);
+      assert.deepEqual(h.events,[]);
+    }
+  }
+});
+
 test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and persistent measurements',async t=>{
   const setTime=rentalClock(t);
   const {h,root,api,post,upload,quote,worker,history}=await ownerApi(t);
   const selectedHost=h.inventory.find(row=>row.id===43);
-  Object.assign(selectedHost,{cpu_ram:32*1024,cpu_cores_effective:4});
+  Object.assign(selectedHost,{cpu_ram:64*1024,cpu_cores_effective:4});
   const original=fs.readFileSync(h.video(.5));
   let q;
   // Both input files are stored unmodified. Neither the initial quote nor a changed
@@ -304,7 +357,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.deepEqual(q.choices.map(x=>[x.name,x.computeCap,x.down,x.up]),
       [['RTX 3090',860,500,500],['RTX 5090',1200,689,875],['A100',800,1000,1000]]);
     assert.deepEqual(q.choices.map(x=>[x.disk,x.diskBW,x.reliability]),[[140,400,.95],[140,400,.95],[140,400,.95]]);
-    assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[32,4]);
+    assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[64,4]);
     assert.equal(q.choices[0].comparison.eligible,2);
     const switched=await quote(source.id,{role:'new role',resolution:'1080p'});
     unprobed(switched.spec);
@@ -312,6 +365,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.equal(switched.spec.resolution,'1080p');
     assert.equal(switched.spec.requirements.diskGB,140);
     assert.equal(switched.spec.requirements.diskBW,400);
+    assert.equal(switched.spec.requirements.ramGiB,64);
     assert.equal(switched.spec.requirements.reliability,.95);
     assert.equal(h.files.size,2);
     assert.deepEqual(h.downloads,[]);
@@ -326,8 +380,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   }
   assert.deepEqual(h.events,[]);
   // Select the second class. The first displayed class must not be used implicitly.
-  // Optional host details may disappear between search and recheck.
-  delete selectedHost.cpu_ram;
+  // The CPU count may disappear between search and recheck. RAM remains mandatory.
   delete selectedHost.cpu_cores_effective;
   const started=await post(order,{...orderOptions,offerId:43});
   const lease=await started.json();
@@ -526,11 +579,12 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
     assert.match(await page.locator('#vastOjLeaseHint').textContent(),/otomatis.*10 menit/i);
     const requirements=await page.locator('#vastOjRequirements').textContent();
-    assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
+    assert.match(requirements,/VRAM 16 GB atau 24 GB hingga di bawah 96 GB/);
+    assert.match(requirements,/Semua kelas GPU memerlukan RAM sistem minimal 64 GiB/);
     assert.match(requirements,/CUDA ≥ 13 · Compute Capability ≥ 8\.0/);
     assert.match(requirements,/keandalan (?:≥|minimal) 95%/i);
     assert.match(requirements,/Disk 140 GB dengan kecepatan baca minimal 400 MB\/detik\./);
-    assert.doesNotMatch(requirements,/\bRAM\b|\bCPU\b|2\.000 Mbps|cadangan|[25]00 Mbps/i);
+    assert.doesNotMatch(requirements,/\bCPU\b|2\.000 Mbps|cadangan|[25]00 Mbps/i);
     assert.equal(await page.locator('#vastOjRequirements').evaluate(d=>d.open),false);
     const network=page.locator('#vastOjSettings #vastOjNetwork');
     assert.ok(await network.isVisible());
@@ -538,7 +592,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.equal(await page.locator('#vastSearch').innerText(),'Cari GPU');
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
-    async function searchAndChoose(vram,minutes=60){
+    async function searchAndChoose(vram,minutes=60,extra=[]){
       const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
       await page.locator('#vastSearch').click();
       const result=await response;
@@ -547,7 +601,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
       assert.equal((await result.json()).maxMinutes,minutes);
       await offers.first().waitFor();
       assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
-        [['24','42'],['32','43'],['80','44']]);
+        [...extra,['24','42'],['32','43'],['80','44']]);
       assert.equal(await page.locator('#vastOjList input:checked').count(),0);
       assert.ok(await generate.isHidden());
       assert.doesNotMatch(await page.locator('#vastOjList').textContent(),/tercepat|paling hemat|paling seimbang|estimasi waktu/i);
@@ -559,16 +613,27 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
       assert.ok(await note.isVisible());
       assert.match(await note.innerText(),/perpanjangan otomatis.*10 menit/i);
     }
-    h.inventory.audit={received:listings.length,compatible:4,incomplete:true,failed:1};
-    Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
+    const small={...fixture,id:61,machine_id:106,gpu_name:'RTX 4080',compute_cap:890,gpu_ram:15800,
+      cpu_ram:65536,cpu_cores_effective:undefined,dph_total:.17};
+    h.inventory.push(small,{...small,id:62,machine_id:107,gpu_ram:16384,dph_total:.12,inet_up_cost:.001});
+    await searchAndChoose(16,60,[['16','61']]);
+    assert.match(await page.locator('#vastSelection').innerText(),/Pilihan Anda · 16 GB VRAM/);
+    assert.match(await page.locator('#vastGpuName').innerText(),/RTX 4080/);
+    assert.match(await page.locator('#vastOjList label').filter({hasText:'16 GB VRAM'}).innerText(),/RAM 64 GiB/);
+    assert.match(await page.locator('#vastOjList label').filter({hasText:'16 GB VRAM'}).innerText(),/1080p belum teruji.*VRAM habis/);
+    assert.equal(h.events.length,0);
+    h.inventory.splice(-2);
+    h.inventory.audit={received:listings.length,compatible:4,incomplete:true,failed:1,rejected:{ram:2}};
+    Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:64*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
     assert.match(await page.locator('#vastLeaseNote').innerText(),/0,035 per 10 menit/);
     assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 12 penawaran yang dikirim Vast\.ai/);
+    assert.match(await page.locator('#vastOjCoverage').innerText(),/2 penawaran .*RAM di bawah 64 GiB/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 3090/);
     assert.match(await page.locator('#vastHardware').textContent(),/Compute Capability 8\.6 · CUDA 13/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
-    assert.match(await page.locator('#vastHardware').textContent(),/48 GiB RAM · 4 vCPU/);
+    assert.match(await page.locator('#vastHardware').textContent(),/64 GiB RAM · 4 vCPU/);
     assert.match(await page.locator('#vastHardware').textContent(),/140 GB · baca 400 MB\/detik/);
     assert.match(await page.locator('#vastHardware').textContent(),/Keandalan95% · terverifikasi/);
     assert.equal(h.files.size,2);assert.equal(h.events.length,0);
@@ -598,7 +663,8 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
         /unggah.*32 GB.*499,99 Mbps.*500 Mbps/],
       [{received:0,compatible:0,failed:2,incomplete:true},/Hasil sebagian/,/2 permintaan.*gagal/],
       [{received:0,compatible:0,failed:1,throttled:true},/Hasil sebagian/,/membatasi pencarian/],
-      [{received:19,compatible:0,rejected:{network:14,transfer:5}},/19 penawaran/,/14 .*jaringan.*5 .*transfer/]
+      [{received:19,compatible:0,rejected:{network:14,transfer:5}},/19 penawaran/,/14 .*jaringan.*5 .*transfer/],
+      [{received:2,compatible:0,rejected:{ram:2}},/2 penawaran/,/2 tidak mencantumkan RAM atau memiliki RAM di bawah 64 GiB/]
     ]){
       h.inventory.audit=scan;
       await page.locator('#vastSearch').click();
@@ -612,8 +678,18 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     delete h.inventory.audit;
     h.inventory.push(...listings.map(row=>({...row})));
     const missingDetails=h.inventory.find(row=>row.id===43);
-    delete missingDetails.cpu_ram;
     delete missingDetails.cpu_cores_effective;
+    // Quotes from before the RAM minimum must not enable Generate.
+    await page.route('**/api/vast/quotes',async route=>{
+      const response=await route.fetch(),json=await response.json();
+      json.choices.forEach((o,i)=>{o.ram=[62.9,undefined,65535/1024][i];});
+      json.offer=json.choices[0];
+      await route.fulfill({response,json});
+    },{times:1});
+    await page.locator('#vastSearch').click();
+    await page.locator('#vastFeedback').filter({hasText:'RAM sistem minimal 64 GiB'}).waitFor();
+    assert.equal(await offers.count(),0);
+    assert.ok(await generate.isHidden());
     // Restored quotes must still meet all current thresholds, including reliability.
     await page.route('**/api/vast/quotes',async route=>{
       const response=await route.fetch(),json=await response.json();
@@ -630,6 +706,15 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
         {...valid,id:58,vramClass:48,vram:48,reliability:1.001},
         {...valid,id:59,vramClass:40,vram:40,reliability:'0.95'},
         {...valid,id:60,vramClass:40,vram:40,reliability:undefined},
+        {...valid,id:61,vramClass:16,vram:15799/1024},
+        {...valid,id:62,vramClass:16,vram:16385/1024},
+        {...valid,id:63,vramClass:20,vram:20},
+        {...valid,id:64,vramClass:16,vram:16,up:499.9},
+        {...valid,id:65,vramClass:16,vram:16,egress:.001},
+        {...valid,id:66,vramClass:16,vram:16,ram:62.9},
+        {...valid,id:67,vramClass:48,vram:48,ram:65535/1024},
+        {...valid,id:68,vramClass:64,vram:64,ram:undefined},
+        {...valid,id:69,vramClass:40,vram:40,ram:'64'},
         {...valid,id:51,vramClass:48,vram:96000/1024},
         {...valid,id:52,name:'RTX PRO 6000',vramClass:90,vram:90});
       await route.fulfill({response,json});
@@ -663,7 +748,8 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     await page.locator('#vastOjMinutes').fill('90');
     assert.ok(await generate.isHidden());
     await searchAndChoose(32,90);
-    assert.doesNotMatch(await page.locator('#vastHardware').textContent(),/NaN|undefined|\bRAM\b|vCPU/);
+    assert.match(await page.locator('#vastHardware').textContent(),/128 GiB RAM/);
+    assert.doesNotMatch(await page.locator('#vastHardware').textContent(),/NaN|undefined|vCPU/);
     await page.locator('#vastOjRole').fill('front dancer');
     assert.ok(await page.locator('#vastGenerate').isHidden());
     await searchAndChoose(32,90);
@@ -769,6 +855,7 @@ test('tablet OpenJutsu refresh searches again and survives an older history resp
     const search=page.locator('#vastSearch'),offers=page.locator('#vastOjList input');
     const feedback=page.locator('#vastFeedback'),generate=page.locator('#vastGenerate');
     const current=()=>page.evaluate(()=>sessionStorage.getItem('vanta.vast.selectedQuote'));
+    h.inventory.push({...fixture,id:99,machine_id:199,cpu_ram:62.9*1024,dph_total:.01});
     await search.tap();
     await offers.first().waitFor();
     await offers.first().check();
@@ -777,6 +864,8 @@ test('tablet OpenJutsu refresh searches again and survives an older history resp
     assert.ok(firstId);
     assert.match(await feedback.innerText(),/Pencarian selesai pukul .* WIB/);
     assert.match(await page.locator('#vastOjList').innerText(),/RTX 3090 · Mesin #64/);
+    assert.match(await page.locator('#vastOjList').innerText(),/RAM 128 GiB/);
+    assert.doesNotMatch(await page.locator('#vastOjList').innerText(),/Mesin #199/);
     assert.equal(await search.innerText(),'Perbarui penawaran');
 
     // A status poll starts during the search and returns its earlier snapshot last.
@@ -820,6 +909,7 @@ test('tablet OpenJutsu refresh searches again and survives an older history resp
       assert.notEqual(next.id,id);
       assert.equal(await current(),next.id);
       assert.ok(next.choices.every(o=>o.ingress===0 && o.egress===0));
+      assert.ok(next.choices.every(o=>o.ram>=64));
       assert.ok(await generate.isHidden());
     }
     const row=h.inventory.find(r=>r.id===42);

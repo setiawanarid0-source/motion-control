@@ -270,11 +270,20 @@
     const reason=limit===job.maxMinutes*60?'waktu':host<=budget?'ketersediaan mesin':'anggaran';
     return {limit,reason,tight:!!g && (g.guardedSeconds>limit || g.guardedSeconds>=job.maxMinutes*60 || g.guardedCost>job.maxBudget)};
   }
+  function ojVramAllowed(o) {
+    // 16 GB is a separate class. Keep the existing 24 GB floor for all other cards.
+    if(!Number.isFinite(o.vram) || !Number.isInteger(o.vramClass))return false;
+    const mib=o.vram*1024;
+    return o.vramClass===16 ? mib>=15800 && mib<=16384 :
+      o.vramClass>=24 && o.vramClass<96 && mib>=23500 && mib<96000;
+  }
+  const ojRamAllowed=o=>Number.isFinite(o.ram) && o.ram>=64;
+  const ojRamReason='tidak mencantumkan RAM atau memiliki RAM di bawah 64 GiB';
   function withinBudget(job) {
     const o=job.offer, guard=o.estimate?.safety;
     // Also validate quotes restored from older sessions. Vast reports usable MiB.
-    if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
-      o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
+    if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && ojVramAllowed(o) && ojRamAllowed(o) &&
+      !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
       Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
       o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=400 &&
       Number.isFinite(o.reliability) && o.reliability>=.95 && o.reliability<=1 &&
@@ -419,6 +428,8 @@
       const choices=(job.choices||[]).filter(o=>withinBudget({...job,offer:o}))
         .sort((a,b)=>a.vramClass-b.vramClass || a.hour-b.hour);
       if(!choices.length){
+        if(job.choices?.length && job.choices.every(o=>!ojRamAllowed(o)))
+          return showQuote(null,'RAM sistem minimal 64 GiB belum terkonfirmasi. Cari GPU lagi dengan referensi tersimpan.');
         if(job.choices?.length)return showQuote(null,'Spesifikasi penawaran sudah berubah. Cari GPU lagi dengan referensi tersimpan.');
         return showNoMatch(job);
       }
@@ -437,8 +448,10 @@
           showQuote({...job,offer:o},null,true);
         };
         info.append(elem('strong',o.vramClass+' GB VRAM'),elem('b',rate(o.hour)+'/jam'),
-          elem('small',o.name+' · Mesin #'+o.machineId+(o.region?' · '+o.region:'')),
+          elem('small',o.name+' · Mesin #'+o.machineId+' · RAM '+number(o.ram)+' GiB'+(o.region?' · '+o.region:'')),
           elem('small','Unduh '+number(o.down)+' · unggah '+number(o.up)+' Mbps'));
+        if(o.vramClass===16 && job.spec.resolution==='1080p')
+          info.append(elem('small','1080p belum teruji di Vanta pada 16 GB. Render bisa gagal jika VRAM habis.'));
         row.append(radio,info);
         list.append(row);
       }
@@ -446,7 +459,9 @@
       const partial=!!(coverage?.incomplete || coverage?.failed || coverage?.throttled);
       const checked=!filtered && coverage?.received>0 && coverage.compatible!=null?
         number(coverage.compatible)+' dari '+number(coverage.received)+' penawaran yang dikirim Vast.ai memenuhi syarat. ':'';
-      message('OjCoverage',(partial?'Hasil sebagian. ':'')+checked+
+      const ramRejected=!filtered && coverage?.rejected?.ram>0?
+        number(coverage.rejected.ram)+' penawaran '+ojRamReason+'. ':'';
+      message('OjCoverage',(partial?'Hasil sebagian. ':'')+checked+ramRejected+
         'Tarif termasuk disk. Transfer gratis dua arah.',partial);
       message('OjExpires',expired?'Penawaran kedaluwarsa. Tekan Perbarui penawaran.':
         'Berlaku hingga '+when(job.expires)+'.',expired);
@@ -657,9 +672,9 @@
     else if(received===0)
       summary='Vast.ai belum mengirim penawaran untuk pencarian ini.';
     message('Feedback',(partial?'Hasil sebagian. ':'')+summary+' GPU belum disewa.',partial);
-    if(received>0 && !near){
+    if(received>0 && (!near || scan.rejected?.ram)){
       const reasons={transfer:'tanpa konfirmasi transfer gratis',hardware:'tidak memenuhi spesifikasi mesin',
-        network:'tidak memenuhi syarat jaringan',disk:'tidak memenuhi syarat disk',
+        ram:ojRamReason,network:'tidak memenuhi syarat jaringan',disk:'tidak memenuhi syarat disk',
         availability:'tidak tersedia cukup lama',invalid:'memiliki data yang tidak valid'};
       const rejected=Object.entries(reasons).filter(([key])=>scan.rejected?.[key]>0)
         .sort(([a],[b])=>scan.rejected[b]-scan.rejected[a])
