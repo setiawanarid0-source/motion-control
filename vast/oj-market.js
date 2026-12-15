@@ -4,7 +4,7 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:24, vramMB:23500, maxVramMB:96000-1,
-  diskGB:150, down:1000, up:1000, diskBW:1000,
+  diskGB:140, down:1000, up:1000, diskBW:600,
   reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
@@ -41,6 +41,12 @@ export function fitsOJ(o,n=ojMinimum){
     atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
     atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
     atLeast(o.reliability,n.reliability) && o.reliability<=1;
+}
+
+// The host can have more free space. The quoted allocation, however, must
+// match the amount priced by Vast. Do not reuse a larger pre-upgrade quote.
+export function fitsOJQuote(o,n=ojMinimum){
+  return o?.disk===ojMinimum.diskGB && fitsOJ(o,n);
 }
 
 // No render samples yet. Higher prices within 5% remain comparisons only.

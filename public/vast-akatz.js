@@ -262,6 +262,7 @@
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
       o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
       Number.isFinite(o.down) && o.down>=1000 && Number.isFinite(o.up) && o.up>=1000 &&
+      o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=600 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
       (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
@@ -383,7 +384,10 @@
     if(!choiceOnly){
       const choices=(job.choices||[]).filter(o=>withinBudget({...job,offer:o}))
         .sort((a,b)=>a.vramClass-b.vramClass || a.hour-b.hour);
-      if(!choices.length)return showNoMatch(job);
+      if(!choices.length){
+        if(job.choices?.length)return showQuote(null,'Spesifikasi penawaran sudah berubah. Cari GPU lagi dengan referensi tersimpan.');
+        return showNoMatch(job);
+      }
       // A restored first offer might be ineligible. Require an explicit radio selection.
       const filtered=choices.length!==job.choices.length;
       job={...job,offer:choices[0],choices};

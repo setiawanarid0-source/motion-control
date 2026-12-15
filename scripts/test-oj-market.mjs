@@ -11,7 +11,7 @@ import {ojBands,vramClass} from '../vast/oj-market.js';
 
 const spec={openJutsu:true,unprobed:true,native1080:true,photoGrid:true,motionBytes:9e9};
 const sample={id:1,machine_id:31,cpu_arch:'amd64',gpu_arch:'nvidia',gpu_name:'Test GPU',gpu_ram:24564,num_gpus:1,
-  cpu_ram:65536,cpu_cores_effective:8,cpu_cores:64,inet_down:1000,inet_up:1000,disk_space:150,disk_bw:1000,
+  cpu_ram:65536,cpu_cores_effective:8,cpu_cores:64,inet_down:1000,inet_up:1000,disk_space:140,disk_bw:600,
   verification:'verified',reliability:.97,cuda_max_good:13,compute_cap:890,inet_down_cost:0,inet_up_cost:0,dph_total:.4};
 const row=(id,gpu_ram=24564,hour=.4,extra={})=>({...sample,id,machine_id:id+100,gpu_ram,dph_total:hour,...extra});
 const candidate=raw=>offerInfo(raw,spec);
@@ -40,8 +40,8 @@ function checkQuery(q){
   assert.ok(q.gpu_ram.gte>=23500 && q.gpu_ram.lte<=95999 && q.gpu_ram.gte<=q.gpu_ram.lte);
   checkNoHostCapacityFilter(q);
   assert.equal(q.inet_down.gte,1000);
-  assert.equal(q.inet_up.gte,1000);assert.equal(q.disk_bw.gte,1000);
-  assert.equal(q.disk_space.gte,150);assert.equal(q.allocated_storage,150);
+  assert.equal(q.inet_up.gte,1000);assert.equal(q.disk_bw.gte,600);
+  assert.equal(q.disk_space.gte,140);assert.equal(q.allocated_storage,140);
   assert.equal(q.compute_cap.gte,890);assert.equal(q.cuda_max_good.gte,13);
   assert.equal(q.verified.eq,true);assert.equal(q.reliability.gte,.97);
   assert.equal(q.inet_up_cost.eq,0);assert.equal(q.inet_down_cost.eq,0);
@@ -58,7 +58,7 @@ test('all smaller VRAM classes survive but the entire nominal 96 GB class is exc
   for(const settings of [spec,{openJutsu:true}, {...spec,photoGrid:false,native1080:false,resolution:'480p'}]){
     const limits=needs(settings);
     assert.equal(limits.ramGiB,undefined);assert.equal(limits.cores,undefined);
-    assert.equal(limits.diskGB,150);assert.equal(limits.maxVramMB,95999);
+    assert.equal(limits.diskGB,140);assert.equal(limits.diskBW,600);assert.equal(limits.maxVramMB,95999);
     assert.equal(limits.down,1000);assert.equal(limits.up,1000);
     assert.ok(offerInfo({...sample,gpu_ram:95999},settings));
     for(const gpu_name of ['RTX PRO 6000','NVIDIA RTX PRO 6000 Blackwell','Test 96GB'])
@@ -66,11 +66,13 @@ test('all smaller VRAM classes survive but the entire nominal 96 GB class is exc
     assert.ok(offerInfo({...sample,gpu_name:'RTX 6000 Ada',gpu_ram:49120},settings));
     for(const gpu_ram of [96000,97887,98304,98305])assert.equal(offerInfo({...sample,gpu_ram},settings),null);
   }
-  const longest=needs({...spec,unprobed:false,sourceWidth:1080,sourceHeight:1920,nativeWidth:1088,nativeHeight:1920,
-    frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200});
-  assert.equal(longest.diskGB,150);assert.equal(longest.maxVramMB,95999);
+  const measured={...spec,unprobed:false,sourceWidth:1080,sourceHeight:1920,nativeWidth:1088,nativeHeight:1920,
+    frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200,inputBytes:512*1024**2};
+  const longest=needs(measured);
+  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,600);assert.equal(longest.maxVramMB,95999);
   assert.equal(longest.down,1000);assert.equal(longest.up,1000);
   assert.equal(longest.ramGiB,undefined);assert.equal(longest.cores,undefined);
+  assert.ok(needs({...measured,sourceWidth:2160,sourceHeight:3840}).diskGB>140);
 });
 
 test('missing or downgraded required specs fail both on ingest and on a saved offer',async()=>{
@@ -79,7 +81,7 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
   for(const patch of [
     {gpu_ram:16384},{gpu_ram:98305},{gpu_ram:131072},{gpu_ram:NaN},{num_gpus:2},{num_gpus:true},{gpu_arch:'amd'},
     {cpu_arch:'arm64'},
-    {disk_space:149},{disk_bw:999.9},{inet_down:999.99},{inet_up:999.99},{inet_down_cost:.2},{inet_up_cost:null},
+    {disk_space:139.99},{disk_bw:599.99},{inet_down:999.99},{inet_up:999.99},{inet_down_cost:.2},{inet_up_cost:null},
     {internet_down_cost_per_tb:.01},{cuda_max_good:12.9},{compute_cap:889},{reliability:.9699},
     {reliability2:.92},{reliability2:.99,reliability:.95},{reliability:true},
     {verified:false},{verification:'unverified'},{verification:null},{is_bid:true},
@@ -90,7 +92,7 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
   const bad=[{openJutsu:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
     {id:null},{machineId:0},{name:''},{vram:'24'},
     {vram:97887/1024,vramClass:96},{vram:96,vramClass:96},
-    {cpuArch:'arm64'},{diskBW:999},{disk:149},{up:999.99},{down:999.99},{cuda:12},{computeCap:880},{reliability:.96}];
+    {cpuArch:'arm64'},{diskBW:599.99},{disk:139.99},{up:999.99},{down:999.99},{cuda:12},{computeCap:880},{reliability:.96}];
   for(const patch of bad)assert.equal(fitsPhotoHardware({...eligible,...patch},spec),false,JSON.stringify(patch));
   assert.equal((await choose(bad.map(p=>({...eligible,...p})))).offer,undefined);
 });
@@ -300,11 +302,54 @@ test('Generate accepts the selected host at 1000 Mbps in both directions even wh
   calls.forEach(checkQuery);
 });
 
-test('Generate never rents a stale 96 GB or sub-1000 Mbps choice or its replacement automatically',async t=>{
+test('Vast quote and rental request allocate 140 GB even on a larger host, accepting a 600 MB/s disk',async()=>{
+  const offers=[
+    row(1,24564,.11,{disk_space:139.99}),
+    row(2,24564,.12,{disk_bw:599.99}),
+    row(3,24564,.14,{disk_space:500,search:{totalHour:.18,gpuCostPerHour:.14,diskHour:.04}}),
+    row(4,32560,.22)
+  ];
+  const {market,calls}=mockMarket(()=>offers);
+  const {offer,choices}=await findGpuOptions(market,spec,null,60);
+  assert.deepEqual(choices.map(o=>[o.id,o.disk,o.diskBW]),[[3,140,600],[4,140,600]]);
+  assert.equal(offer.comparison.scan.rejected.disk,2);
+  assert.equal(offer.hour,.18);
+  assert.equal(offer.storageHour,.04);
+  calls.forEach(checkQuery);
+  const requests=[];
+  const rental=createVastProvider(()=>'test',async(url,{method,body})=>{
+    requests.push([method,new URL(url).pathname,JSON.parse(body).disk]);
+    return Response.json({new_contract:123});
+  });
+  assert.equal(await rental.rent(offer,'test','https://example.org','test'),123);
+  assert.deepEqual(requests,[['PUT','/api/v0/asks/3',140]]);
+});
+
+test('A saved 150 GB allocation needs a new selection even if the same machine still qualifies',async t=>{
+  const {market,calls,jobs,rented}=mockJobs(t,[row(1,24564,.29,{disk_space:200,disk_bw:1000})]);
+  const plan=ojRecipe();
+  const old={...candidate(row(1,24564,.29,{disk_space:200,disk_bw:1000})),disk:150};
+  await assert.rejects(market.rent(old,'test','https://example.org','test'),/Spesifikasi/);
+  const j=jobs.createQuote({...plan,offer:old,choices:[old],maxMinutes:60});
+  await jobs.generate(j,1,false,1);
+  assert.equal(rented.length,0);
+  assert.equal(j.quoteVersion,2);
+  assert.equal(j.offer.disk,140);
+  assert.equal(j.offer.id,1);
+  await assert.rejects(jobs.generate(j,1,false,1),e=>e.status===409);
+  assert.equal(rented.length,0);
+  await jobs.generate(j,2,false,1);
+  assert.deepEqual(rented.map(o=>o.disk),[140]);
+  calls.forEach(checkQuery);
+});
+
+test('Generate never rents an ineligible VRAM, disk or network choice or its replacement automatically',async t=>{
   const plan=ojRecipe();
   for(const saved of [true,false]){
     for(const [raw,stored] of [
       [{gpu_ram:97887},{vram:97887/1024,vramClass:96}],
+      [{disk_space:139.99},{disk:139.99}],
+      [{disk_bw:599.99},{diskBW:599.99}],
       [{inet_down:999.99},{down:999.99}],
       [{inet_up:999.99},{up:999.99}],
       [{inet_down:500,inet_up:500},{down:500,up:500}]
