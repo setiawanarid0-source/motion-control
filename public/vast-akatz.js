@@ -261,7 +261,7 @@
     // Also validate quotes restored from older sessions. Vast reports usable MiB.
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
       o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
-      Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
+      Number.isFinite(o.down) && o.down>=1000 && Number.isFinite(o.up) && o.up>=1000 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
       (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
@@ -608,8 +608,10 @@
     const near=scan?.closest;
     if(near && !scan.compatible){
       const upload=near.direction==='up';
+      // Do not round a rejected 999.99 Mbps offer up to the displayed minimum.
+      const speed=(upload?near.up:near.down).toLocaleString('id-ID',{maximumFractionDigits:14});
       summary='Kecepatan '+(upload?'unggah':'unduh')+' GPU '+number(near.vramClass)+' GB dengan transfer gratis hanya '+
-        number(upload?near.up:near.down)+' Mbps. Minimum '+number(near.required)+' Mbps.';
+        speed+' Mbps. Minimum '+number(near.required)+' Mbps.';
     }else if(!received && other?.checked && other.checked===other.paid+other.missing)
       summary='Dari '+number(other.checked)+' penawaran dengan spesifikasi yang sesuai, tidak ada yang terkonfirmasi gratis untuk transfer dua arah.';
     else if(received>0 && scan.compatible===0)
