@@ -1,4 +1,4 @@
-import {ojMinimum,fitsOJ} from './oj-market.js';
+import {ojMinimum,fitsOJQuote} from './oj-market.js';
 
 // Photo sizes are post-EXIF. Only the temporary H3 border is disposable.
 export function photoLayout(width,height){
@@ -33,8 +33,9 @@ export function photoRequirements(spec){
     const cache=spec.sourceWidth*spec.sourceHeight*3*(frames+16);
     const checkpoints=pixels*frames*4+spec.h3Segments*128*1024**2;
     const diskGB=82+Math.ceil((cache+checkpoints+(spec.inputBytes||0))/1e9);
-    // The measured source can increase required disk, never introduce a host RAM or core floor.
-    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,Math.ceil(diskGB*11/100)*10)};
+    // The 140 GB allocation already includes headroom over a two-minute
+    // Full HD source. Report larger measured needs without resizing a lease.
+    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,diskGB)};
   }
   if(spec.native1080){
     // Use Relay's normal offload policy. The sampler workspace is a placement
@@ -69,7 +70,7 @@ export function photoRequirements(spec){
   return {activationGiB,vramGiB,vramMB,ramGiB,diskGB};
 }
 export function fitsPhotoHardware(offer,spec){
-  if(spec.openJutsu)return fitsOJ(offer,photoRequirements(spec));
+  if(spec.openJutsu)return fitsOJQuote(offer,photoRequirements(spec));
   if(!spec.photoGrid)return true;
   const req=photoRequirements(spec);
   return !!offer && Number.isFinite(offer.vram)&&offer.vram*1024>=req.vramMB &&

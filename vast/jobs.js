@@ -1,6 +1,6 @@
 import {trackOJ,reportOJ} from './oj-metrics.js';
 import {ojMeasurements,ojRevision,priorOJ} from './openjutsu.js';
-import {fitsPhotoHardware} from './photo-grid.js';
+import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
 import { createPerformanceHistory, deliveryElapsed } from './performance.js';
@@ -180,6 +180,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   async function replaceOffer(j, reason, excludedId, checkedRows) {
     const version=(j.quoteVersion || 1)+1;
+    if(j.spec.openJutsu)j.spec={...j.spec,requirements:photoRequirements(j.spec)};
     // Invalidate old approvals before a network call, including across a restart.
     save(j,{state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
     const {offer,choices,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId,[],checkedRows,j.maxBudget);

@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {inventoryPages} from './inventory.js';
-import {fitsOJ,ojBands,ojChoices,ojReleaseSeconds,vramClass} from './oj-market.js';
+import {fitsOJ,fitsOJQuote,ojBands,ojChoices,ojReleaseSeconds,vramClass} from './oj-market.js';
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
@@ -596,7 +596,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     return result;
   }
   async function rent(offer, label, callback, token) {
-    if(offer?.openJutsu && !fitsOJ(offer))throw Error('Spesifikasi GPU OpenJutsu berubah. Cari GPU lagi.');
+    if(offer?.openJutsu && !fitsOJQuote(offer))throw Error('Spesifikasi GPU OpenJutsu berubah. Cari GPU lagi.');
     if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');
     if(!Number.isFinite(offer.hour) || offer.hour<=0 || !(offer.disk>0) ||
        (offer.storageHour!=null && !(offer.storageHour>=0 && offer.storageHour<=offer.hour)))
