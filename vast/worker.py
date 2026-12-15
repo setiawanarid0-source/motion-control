@@ -364,8 +364,8 @@ def download(url, dest, digest=None, private=False, track=False):
             time.sleep(2 ** attempt)
 
 
-def clone(name):
-    repo, ref = REPOS[name]
+def clone(name, source=None):
+    repo, ref = source or REPOS[name]
     path = WORK / name
     path.mkdir(parents=True, exist_ok=True)
     if (path / '.git').exists():
@@ -389,7 +389,38 @@ def is_relay(manifest):
     return manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
 
 
+def is_oj(manifest):
+    return manifest.get('spec', {}).get('revision') == 'openjutsu-advanced-standard.1+vast-rife60.1'
+
+
+def oj_repos(manifest):
+    expected = {'swap': 'D3voz/comfyui-h3-oneclick-swap',
+                'loop': 'ethanfel/ComfyUI-MiniMaxH3-Context-Loop',
+                'prompt': 'Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder',
+                'kj': 'kijai/ComfyUI-KJNodes', 'vfi': 'GACLove/ComfyUI-VFI'}
+    result = {}
+    for key, name in expected.items():
+        repo, ref = manifest['openjutsu']['repos'][key]
+        if repo != name or not re.fullmatch('[0-9a-f]{40}', ref):
+            raise ValueError('Versi dependensi OpenJutsu tidak valid.')
+        result['ComfyUI/custom_nodes/' + name.split('/')[1]] = (name, ref)
+    return result
+
+
+def install_oj(manifest):
+    if manifest.get('gpuCount') != 1:
+        raise ValueError('OpenJutsu memerlukan satu GPU.')
+    payload = manifest['openjutsu']['files']
+    node_dir = COMFY / 'custom_nodes' / 'openjutsu_rife60'
+    node_dir.mkdir(parents=True, exist_ok=True)
+    for filename in ('__init__.py', 'engine.py', 'media.py', 'advanced.api.json'):
+        (node_dir / filename).write_text(payload[filename], encoding='utf8')
+    (WORK / 'oj-segments').unlink(missing_ok=True)
+
+
 def node_repos(manifest):
+    if is_oj(manifest):
+        return list(oj_repos(manifest))
     # Keep the two H3 layout implementations out of one process.
     allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
     if manifest.get('spec',{}).get('directE'):
@@ -403,6 +434,9 @@ def prepare_tools(manifest):
         run(['apt-get', 'update', '-qq'])
         run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
     clone('ComfyUI')
+    if is_oj(manifest):
+        install_oj(manifest)
+        return
     # Prompt dependency puts this after the last H3 frame and before RIFE allocates its own model.
     handoff = COMFY / 'custom_nodes' / 'vanta_handoff'
     handoff.mkdir(parents=True, exist_ok=True)
@@ -515,6 +549,19 @@ def install_packages(lock, paths):
     return 'fallback' if lock else 'standard'
 
 
+def install_oj_packages(manifest):
+    # The shared Comfy lock does not include KJNodes dependencies.
+    # Preserve the CUDA packages already installed by the base runtime.
+    constraints = WORK / 'oj-constraints.txt'
+    constraints.write_text(''.join(f'{pkg}=={importlib.metadata.version(pkg)}\n'
+                                   for pkg in ('torch', 'torchvision', 'torchaudio', 'numpy')))
+    requirements = [WORK / repo / 'requirements.txt' for repo in oj_repos(manifest)]
+    args = [flag for f in requirements if f.is_file() for flag in ('-r', str(f))]
+    if args:
+        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+             '-c', constraints, *args])
+
+
 def setup(manifest):
     event('setup')
     start_stage('packages')
@@ -532,12 +579,18 @@ def setup(manifest):
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
             packages = pool.submit(prepared_wheels, lock)
             prepare_tools(manifest)
-            list(pool.map(clone, node_repos(manifest)))
+            if is_oj(manifest):
+                repos = oj_repos(manifest)
+                list(pool.map(clone, repos.keys(), repos.values()))
+            else:
+                list(pool.map(clone, node_repos(manifest)))
             try:
                 paths = packages.result()
             except (OSError, ValueError, TypeError, KeyError):
                 paths = None
         kind = install_packages(lock, paths)
+        if is_oj(manifest):
+            install_oj_packages(manifest)
         start_stage('cuda')
         count = manifest.get('gpuCount', 1)
         try:
@@ -620,6 +673,10 @@ def memory_dirs():
 def memory_flags(manifest):
     if not manifest.get('memoryProfile'):
         return []
+    if is_oj(manifest):
+        # Leave the source and model loaders available across recursive iterations.
+        return ['--cache-ram', '12', '16', '--reserve-vram', '1', '--disable-all-custom-nodes',
+                '--whitelist-custom-nodes', 'openjutsu_rife60', *[Path(x).name for x in oj_repos(manifest)]]
     compact = manifest.get('compact16')
     flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
     if is_relay(manifest):
@@ -703,6 +760,8 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
     samplers = sorted((node for node, config in graph.items() if config['class_type'] == 'SamplerCustomAdvanced'), key=lambda k: int(k) if k.isdigit() else 0)
     segments = {node: {'segment': index, 'segments': len(samplers)} for index, node in enumerate(samplers, 1)}
     relay_nodes = {}
+    oj = graph.get('84', {}).get('class_type') == 'OJRife60Export'
+    oj_samplers = {}
     next_history = 0.0
     while proc.poll() is None:
         try:
@@ -721,17 +780,25 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         segments[node] = relay_nodes[node]
                     active_node = node
                     kind = graph.get(display, {}).get('class_type')
+                    if oj and kind == 'SamplerCustomAdvanced':
+                        # The D3voz planner can change the no-cut estimate at hard cuts.
+                        try:
+                            count = int((WORK / 'oj-segments').read_text())
+                        except (OSError, ValueError):
+                            count = relay_segments or 1
+                        idx = oj_samplers.setdefault(node, len(oj_samplers) + 1)
+                        segments[node] = {'segment': idx, 'segments': max(idx, count)}
                     global _memory_stage
-                    if kind in ('VantaRifeEncode', 'RIFEInterpolation'):
+                    if kind in ('VantaRifeEncode', 'RIFEInterpolation', 'OJRife60Export'):
                         _memory_stage = 'rife'
                     elif kind == 'VAEDecode':
                         _memory_stage = 'decode'
-                    elif kind in ('RTDETR_detect','SDPoseKeypointExtractor','VantaMotionMap'):
+                    elif kind in ('RTDETR_detect','SDPoseKeypointExtractor','VantaMotionMap','SAM3_VideoTrack'):
                         _memory_stage = 'pose'
                     elif kind in ('SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','H3RelayApplyHistory'):
                         _memory_stage = 'h3'
-                    if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
-                        phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
+                    if kind in ['RIFEInterpolation', 'OJRife60Export', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
+                        phase = {'RIFEInterpolation': 'rife', 'OJRife60Export': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
                             event(phase, progress={'reset': True, **segments.get(node, {})})
                             last_phase = phase
@@ -739,7 +806,7 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         continue
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
                     node = str(data.get('node') or active_node)
-                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get('sample' if node in relay_nodes else node, {}).get('class_type'))
+                    phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'OJRife60Export': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get('73' if node in oj_samplers else 'sample' if node in relay_nodes else node, {}).get('class_type'))
                     if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
                         event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
                         last_progress = time.monotonic()
@@ -763,14 +830,15 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
             msgs = history.get('status', {}).get('messages', [])
             failure = next((v for name, v in reversed(msgs) if name == 'execution_error'), {})
             raise RuntimeError('ComfyUI: ' + str(failure.get('node_type', 'eksekusi')) + ' · ' + str(failure.get('exception_message', 'gagal'))[:180])
-        for entry in history.get('outputs', {}).get('490', {}).get('gifs', []):
+        result_node, output_key = ('84', 'images') if oj else ('490', 'gifs')
+        for entry in history.get('outputs', {}).get(result_node, {}).get(output_key, []):
             if entry.get('type') != 'output':
                 continue
             root = (COMFY / 'output').resolve()
             path = (root / entry.get('subfolder', '') / entry['filename']).resolve()
             if path.is_relative_to(root) and path.suffix == '.mp4' and path.is_file():
                 return path
-        raise RuntimeError('MP4 final node 490 tidak ditemukan.')
+        raise RuntimeError(f'MP4 final node {result_node} tidak ditemukan.')
     raise process_error(proc.returncode, before, active_node)
 
 
@@ -778,6 +846,8 @@ def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
+    if is_oj(manifest):
+        env['VANTA_OJ_PLAN'] = str(WORK / 'oj-segments')
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
     if is_relay(manifest):
@@ -824,6 +894,8 @@ def render(manifest):
         else:
             raise RuntimeError('ComfyUI belum siap dalam enam menit.')
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
+        if is_oj(manifest):
+            missing |= {'H3AdvancedSwapPlan', 'H3SourceSlice', 'RIFEInterpolation'} - catalog.keys()
         if missing:
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
         start_stage('ready')
@@ -836,7 +908,9 @@ def render(manifest):
         except (OSError, websocket.WebSocketException):
             ws = None
         request = {'client_id': client, 'prompt': graph}
-        if is_relay(manifest):
+        if is_oj(manifest):
+            request['partial_execution_targets'] = ['84']
+        elif is_relay(manifest):
             # Preserve the official API graph. Do not also encode the stock
             # 24 FPS file or write a redundant full-resolution mask preview.
             request['partial_execution_targets'] = ['490']
@@ -846,7 +920,7 @@ def render(manifest):
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
                                str(next(iter(node.get('errors', [])), {}).get('details', '')) for i, node in issues.items())
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
-        if (is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
+        if (is_oj(manifest) or is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
             raise RuntimeError('Validasi graf H3 gagal.')
         return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
                             manifest.get('spec', {}).get('h3Segments'))

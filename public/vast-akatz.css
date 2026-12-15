@@ -10,7 +10,11 @@
 .vast-task summary { cursor: pointer; font-weight: 600; }
 .vast-controls label { display: block; font-weight: 600; min-width: 0; }
 .vast-controls label small { display: block; color: var(--studio-muted); font-weight: 400; }
-.vast-controls input {
+.vast-oj-options { display:grid; grid-template-columns:minmax(104px,1fr) minmax(0,2fr); align-items:end; gap:12px; font-size:14px; }
+.vast-oj-options small { display:inline !important; font-size:12px; }
+.vast-oj-options input, .vast-oj-options select { font-size:16px; }
+@media (max-width: 460px) { .vast-oj-options { grid-template-columns:1fr; gap:8px; } }
+.vast-controls input, .vast-controls select {
   width: 100%; min-width: 0; padding: 10px; min-height: 44px; margin-top: 4px;
   border: 1px solid var(--studio-border); border-radius: 8px; background: var(--studio-bg); color: var(--studio-text);
 }

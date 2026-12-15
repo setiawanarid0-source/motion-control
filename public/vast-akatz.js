@@ -6,18 +6,24 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
+  let openJutsu=false;
+  const ojJob=job=>job?.spec?.revision==='openjutsu-advanced-standard.1+vast-rife60.1';
+  const ojOptions=()=>openJutsu?{workflow:'openjutsu',resolution:el('OjSize').value,
+    role:el('OjRole').value.replace(/\s+/g,' ').trim()}:{};
+  const matchesOj=job=>ojJob(job)&&job.spec.resolution===ojOptions().resolution&&job.spec.role===ojOptions().role;
   const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   const pose1080=job=>job.spec?.revision==='akatz-v1.5-relay2-motion1080.1+vast-rife60.1';
   const motionJob=job=>pose1080(job) || job.spec?.revision==='akatz-v1.5-relay2-photo-motion.1+vast-rife60.1';
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const hardwareText=r=>(r.provisional?'Profil awal, mulai ':'Kelas ')+r.vramGiB+' GB VRAM per GPU · RAM ≥ '+r.ramGiB+' GiB · disk ≥ '+r.diskGB+' GB';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
-  const workflow=job=>currentMotion(job)?'Akatz V1.5 · Turbo8 Tekstur E · 1080p · 60 FPS':pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
+  const workflow=job=>ojJob(job)?'OpenJutsu · Advanced Standard · '+job.spec.resolution+' · RIFE 60 FPS':currentMotion(job)?'Akatz V1.5 · Turbo8 Tekstur E · 1080p · 60 FPS':pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':'Akatz E v3 · 60 FPS';
   const phase = {renting:'Memesan GPU',reconcile:'Memeriksa status sewa',unconfirmed:'Memeriksa pemesanan',
     boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
     releasing:'Melepas GPU',done:'MP4 diterima · GPU dilepas',failed:'Gagal'};
   function stageLabel(job){
+    if(ojJob(job) && job.state==='render')return 'OpenJutsu · Melacak pemeran dan merender H3';
     const s=job.startup;
     if(!s || !['boot','setup'].includes(job.state))return phase[job.state] || job.state;
     const p=s.preparation;
@@ -49,6 +55,10 @@
     const stored=JSON.parse(sessionStorage.getItem(sourceKey));
     if(stored?.id && stored.expires>Date.now())savedSource=stored;
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
+  if(savedSource?.oj){
+    el('OjSize').value=savedSource.oj.resolution||'1080p';
+    el('OjRole').value=savedSource.oj.role||'';
+  }
   const budgetInput=()=>{
     const value=hourlyInput(el('Budget').value);
     return value && (value.split('.')[1]?.length ?? 0)<=2 ? Number(value) : null;
@@ -66,7 +76,7 @@
     else sessionStorage.removeItem(sourceKey);
   }
   function rememberLimits(){
-    if(savedSource)rememberSource({...savedSource,duration:videoDuration,budget:el('Budget').value,
+    if(savedSource)rememberSource({...savedSource,...(openJutsu?{oj:ojOptions()}:{}),duration:videoDuration,budget:el('Budget').value,
       minutes:el('Minutes').value,edited:[...edited]});
   }
   function durationLimits(){
@@ -143,7 +153,7 @@
     const data=await response.json().catch(()=>({}));
     if(response.status===401 && data.error==='Silakan login ke VANTA terlebih dahulu.'){
       const inPool=document.getElementById('view-vast-accounts').classList.contains('active');
-      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':historyVisible?'/?view=history':'/?workflow=vastAkatzE3'));
+      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':historyVisible?'/?view=history':openJutsu?'/?workflow=openjutsu':'/?workflow=vastAkatzE3'));
       throw Error('Masuk ke Vanta untuk melanjutkan.');
     }
     if(!response.ok){const error=new Error(data.error || 'Permintaan Vast.ai gagal.');error.status=response.status;throw error;}
@@ -164,7 +174,9 @@
   function controls() {
     const {photo,video}=sources();
     if(savedSource && savedSource.expires<=Date.now())rememberSource(null);
-    const target=quote?.spec?.photoGrid?quote.spec:savedSource?.native1080?savedSource:previewSize;
+    el('OjSettings').hidden=!openJutsu;
+    const compatible=savedSource && !!savedSource.openJutsu===openJutsu && (!openJutsu || savedSource.resolution===el('OjSize').value);
+    const target=quote?.spec?.photoGrid?quote.spec:compatible && savedSource.width?savedSource:openJutsu?null:previewSize;
     const label=el('PhotoTarget');
     label.hidden=!target;
     label.textContent=target?((target.photoWidth?'Foto '+target.photoWidth+' × '+target.photoHeight+' · ':'')+
@@ -191,7 +203,7 @@
     el('Choices').disabled=el('Return').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote;
     el('Generate').disabled=!selected || !ready || busy || !quote;
-    for(const id of ['Budget','Hour','Minutes','Auto'])el(id).disabled=busy;
+    for(const id of ['Budget','Hour','Minutes','Auto','OjSize','OjRole'])el(id).disabled=busy;
   }
   function pairs(list,rows) {
     list.replaceChildren();
@@ -242,6 +254,7 @@
     if(e.samples)return 'Median '+e.samples+' render selesai dengan GPU, jumlah kartu, jumlah frame dan ukuran setara.';
     if(e.scaledSamples)return 'Proyeksi dari '+e.scaledSamples+' render '+(e.fromSingle?'1× GPU':'dengan konfigurasi serupa')+
       ', disesuaikan dengan beban video ini.'+(e.fromSingle?' Waktu 2× GPU belum terukur untuk tugas ini.':'');
+    if(ojJob(job))return 'Proyeksi awal OpenJutsu. Jumlah segmen dan waktu pelacakan bisa berubah saat ada perpindahan adegan.';
     if(e.sharedRifeSamples)return (currentMotion(job)?'H3':'H3 dan pose')+' masih perkiraan awal. RIFE dan MP4 memakai '+e.sharedRifeSamples+' hasil pada GPU sejenis, disesuaikan dengan ukuran dan jumlah frame.';
     if(e.h3Samples)return 'Waktu H3 diproyeksikan dari '+e.h3Samples+' render. RIFE masih perkiraan awal.';
     if(motionJob(job))return 'Proyeksi awal. Waktu analisis pose dan render H3 belum terukur pada mesin ini.';
@@ -334,6 +347,10 @@
   }
   function showQuote(job,notice,choiceOnly=false) {
     if(choiceOnly)generateStatus();
+    if(job && (openJutsu?!matchesOj(job):ojJob(job))){
+      job=null;
+      notice='Pengaturan workflow berubah. Cari GPU lagi dengan referensi tersimpan.';
+    }
     if(job && !hasFreeTransfer(job)){
       job=null;
       notice='Cari GPU lagi untuk mendapatkan tarif dengan transfer gratis. Referensi Anda masih tersimpan.';
@@ -399,6 +416,8 @@
         ...(o.storageHour!=null && o.storageHour>0?[['Disk termasuk dalam tarif',rate(o.storageHour)+'/jam untuk '+o.disk+' GB']]:[]),
         ...(o.estimate?[['Dasar waktu render',renderBasis(job,o.estimate)]]:[]),
         ...performanceRows(o.estimate?.performance),['Foto',job.spec.photoName],['Video',job.spec.videoName],
+        ...(ojJob(job)?[['Workflow',workflow(job)],['Pemeran di video',job.spec.role||'Otomatis'],
+          ['Kanvas H3',job.spec.width+' × '+job.spec.height+' · 24 FPS · rasio video']]:[]),
         ...((currentMotion(job)||relayJob(job))&&job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+(job.spec.photoGrid?' · 24 FPS · hanya tepi tambahan yang dibuang':' · 24 FPS · ekspor lama 1080p')],
           ['Subjek',currentMotion(job)?'Foto · gerak, mimik dan kamera langsung dari video':motionJob(job)?'Foto · gerakan dan ekspresi dari video':'SAM 3.1 · orang terbesar pada frame pertama']]:[]),
         ...(currentMotion(job)?[['Panduan foto',job.spec.guideFrames?.length?
@@ -411,7 +430,7 @@
           (o.estimate?.deliverySamples?'berdasarkan '+o.estimate.deliverySamples+' pengiriman di mesin ini':
             o.estimate?.sharedDeliverySamples?'mengacu pada '+o.estimate.sharedDeliverySamples+' pengiriman sebanding':'perkiraan awal')],
           ['Dasar biaya',rate(o.hour)+'/jam × '+number(o.estimatedSeconds+(guard?.totalCost!=null?guard.releaseSeconds:0))+' detik ÷ 3.600']]:[]),
-        ...(o.estimate?.modelFrames?[['Beban video',o.estimate.segments+' segmen H3 · '+number(o.estimate.modelFrames)+
+        ...(o.estimate?.modelFrames?[['Beban video',(ojJob(job)?'Perkiraan ':'')+o.estimate.segments+' segmen H3 · '+number(o.estimate.modelFrames)+
           ' frame diproses · '+number(o.estimate.outputFrames)+' frame akhir']]:[]),
         ...(o.estimate?[['Profil memori',job.spec.requirements?hardwareText(job.spec.requirements):o.compact16?'Kelas 16 GB':'Kelas 24 GB ke atas'],
           ['Dasar persiapan',o.estimate.setupSamples?'Median dari '+o.estimate.setupSamples+' tugas selesai di mesin ini':
@@ -419,8 +438,8 @@
               ', disesuaikan untuk sekitar '+number(o.estimate.modelGB)+' GB model, jaringan, dan disk.':
             o.estimate.diskReadMinutes?'Mesin perlu sekitar 4 menit untuk mulai. Membaca '+number(o.estimate.readGB)+' GB model dari disk diperkirakan perlu '+number(o.estimate.diskReadMinutes)+' menit. Waktu unduh yang lebih singkat sudah termasuk.':
             'Asumsi mesin baru, 4 menit + sekitar '+o.estimate.coldGB+' GB pada 65% dari '+number(o.estimate.down)+' Mbps. Cache dapat mempercepat persiapan.']]:[]),
-        ...(o.estimate?.h3!=null?[['Perkiraan H3'+(motionJob(job)?' dan pose':''),number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'+
-          (o.estimate.poseMinutes?' · termasuk sekitar '+durationLabel(Math.round(o.estimate.poseMinutes*60))+' analisis pose':'')],
+        ...(o.estimate?.h3!=null?[['Perkiraan H3'+(ojJob(job)?' dan SAM':motionJob(job)?' dan pose':''),number(o.estimate.h3)+' menit · '+o.estimate.segments+' segmen'+
+          (o.estimate.poseMinutes?' · termasuk sekitar '+durationLabel(Math.round(o.estimate.poseMinutes*60))+(ojJob(job)?' pelacakan SAM':' analisis pose'):'')],
           [o.estimate.sameDual?'Sisa RIFE dan MP4':'Perkiraan RIFE dan MP4',number(o.estimate.rife)+' menit'],
           ...(!relayJob(job) && o.gpuCount===2 && !o.estimate.sameDual?[['Bisa berjalan bersamaan',o.estimate.overlap>0?'Sekitar '+number(o.estimate.overlap)+' menit RIFE selama H3 bekerja':'Hanya satu segmen, RIFE menunggu H3 selesai']]:[])]:[]),
         ['Batas sewa',job.maxMinutes+' menit termasuk persiapan']]);
@@ -528,7 +547,7 @@
     const limit=rate(result.maxHour)+'/jam untuk '+result.maxMinutes+' menit';
     let summary='Belum ada GPU dengan transfer gratis hingga '+limit+'.';
     if(transfer?.checked===0){
-      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi Akatz Motion Control hingga '+limit+'.';
+      summary='Vast.ai belum menampilkan GPU yang memenuhi spesifikasi '+(openJutsu?'OpenJutsu':'Akatz Motion Control')+' hingga '+limit+'.';
     }else if(transfer?.checked && transfer.paid+transfer.missing===transfer.checked){
       const reasons=[];
       if(transfer.paid)reasons.push(transfer.paid+' mengenakan biaya transfer');
@@ -665,6 +684,10 @@
     }catch(error){message('KeyMsg',error.message,true);}
     finally{button.disabled=false;}
   };
+  for(const id of ['OjSize','OjRole'])el(id).addEventListener('input',()=>{
+    rememberLimits();
+    clearQuote();
+  });
   el('Auto').onclick=()=>{
     edited.clear();
     el('Hour').value='';
@@ -736,7 +759,8 @@
   el('Search').onclick=async()=>{
     const {photo,video}=sources();
     if(!selected || busy || !ready || (!savedSource && (!photo || !video)))return;
-    if(photo?.size>20*1024**2 || video?.size>100*1024**2)return message('Feedback','Foto maksimum 20 MB dan video maksimum 100 MB.',true);
+    const limit=openJutsu?512:100;
+    if(photo?.size>20*1024**2 || video?.size>limit*1024**2)return message('Feedback','Foto maksimum 20 MB dan video maksimum '+limit+' MB.',true);
     const maxHour=hourlyInput(el('Hour').value) || null;
     if(!maxHour && el('Hour').value.trim()){
       el('Hour').focus();
@@ -756,9 +780,10 @@
       if(!savedSource){
         message('Feedback','Mengunggah dan menyiapkan referensi…');
         const form=new FormData();form.set('photo',photo);form.set('video',video);
-        const receipt=await api('sources','POST',form);
+        if(openJutsu)for(const [key,val] of Object.entries(ojOptions()))form.set(key,val);
+        const receipt=await api(openJutsu?'sources?workflow=openjutsu':'sources','POST',form);
         const current=sources();
-        if(current.photo!==photo || current.video!==video)return;
+        if(current.photo!==photo || current.video!==video || version!==inputVersion)return;
         rememberSource(receipt);
         useMeasuredDuration(receipt.duration);
         fillDefaults();
@@ -768,12 +793,12 @@
       const maxBudget=budgetInput(), minutes=el('Minutes').value;
       if(!maxBudget || !validMinutes(minutes))throw Error('Durasi belum terbaca. Isi anggaran dan batas sewa atau pilih kembali video.');
       message('Feedback','Mencari GPU dengan referensi tersimpan…');
-      const terms={includeAlternatives:true,sourceId:savedSource.id,maxHour,maxBudget,maxMinutes:Number(minutes)};
+      const terms={...ojOptions(),includeAlternatives:true,sourceId:savedSource.id,maxHour,maxBudget,maxMinutes:Number(minutes)};
       const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
       const target=job.photoTarget || job.spec;
       if(savedSource && target?.width && target?.height)
-        rememberSource({...savedSource,width:target.width,height:target.height,native1080:target.native1080,
+        rememberSource({...savedSource,openJutsu,resolution:openJutsu?el('OjSize').value:undefined,width:target.width,height:target.height,native1080:target.native1080,
           photoWidth:target.photoWidth,photoHeight:target.photoHeight});
       if(job.state==='no_match'){showNoMatch(job);followMarket(job,terms,version);return;}
       showQuote(job,'Sewa baru dimulai setelah Anda menekan Generate.');
@@ -805,12 +830,13 @@
   }
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy)return;
+    if(openJutsu?!matchesOj(quote):ojJob(quote))return clearQuote();
     const refreshOnly=el('Generate').dataset.action==='refresh';
     const id=quote.id,version=inputVersion;
     busy=checkingGpu=true;controls();message('Feedback','');
     generateStatus(refreshOnly?'Mencari penawaran terbaru…':'Memeriksa referensi, penyimpanan, '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
-      const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{quoteVersion:quote.quoteVersion || 1,refreshOnly,offerId:quote.offer.id});
+      const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{...ojOptions(),quoteVersion:quote.quoteVersion || 1,refreshOnly,offerId:quote.offer.id});
       if(job.existingRental && job.started && job.id && job.offer){
         showQuote(null);
         acceptJob(job);
@@ -1069,7 +1095,7 @@
   }
   function displayLatest() {
     const focus=new URLSearchParams(location.search).get('decision');
-    const job=(focus && jobs.find(j=>j.id===focus)) || jobs[0];el('Task').hidden=!selected || !job;
+    const job=(focus && jobs.find(j=>j.id===focus)) || jobs.find(j=>ojJob(j)===openJutsu);el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
     const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.resources?.at,job.forecast?.basis,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
@@ -1139,8 +1165,8 @@
           rememberSource({id:found.sourceId,...(found.spec.native1080?{native1080:true,width:found.spec.width,height:found.spec.height,photoWidth:found.spec.photoWidth,photoHeight:found.spec.photoHeight}:{}),expires:found.mediaExpires,photoName:found.spec.photoName,videoName:found.spec.videoName});
         if(!savedSource || savedSource.id===found.sourceId)useMeasuredDuration(found.spec.duration);
         fillDefaults();
-        if(!currentMotion(found)){
-          showQuote(null,'Motion Control sudah aktif. Cari GPU lagi dengan referensi tersimpan.');
+        if(openJutsu?!matchesOj(found):!currentMotion(found)){
+          showQuote(null,'Workflow berubah. Cari GPU lagi dengan referensi tersimpan.');
           return;
         }
         // A quote from an older policy must not restore larger automatic
@@ -1165,10 +1191,13 @@
     }).finally(()=>{pendingHistory=null;});
     return pendingHistory;
   }
-  function select(value) {
-    if(selected===value)return;
+  function select(value,oj=false) {
+    const switched=value && openJutsu!==oj;
+    if(selected===value && !switched)return;
     stopScan();
+    if(value)openJutsu=oj;
     selected=value;inputVersion++;
+    if(switched && (quote||noMatch))clearQuote();
     if(selected && savedSource && !quote)fillDefaults();
     controls();displayLatest();
     if(selected){
@@ -1206,7 +1235,7 @@
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{
         stage:j.alert?.title || stageLabel(j),progress:j.progress,reportedAt:j.reportedAt || j.progress?.at || j.started
       }:null,error:j.error,video:j.spec.videoName,resultUrl:j.output?.url,canCancel:canCancel(j),
-      details:[['Tahap',stageLabel(j)],['Foto',j.spec.photoName],['Video',j.spec.videoName],
+      details:[['Tahap',stageLabel(j)],...(ojJob(j)?[['Pemeran',j.spec.role||'Otomatis']]:[]),['Foto',j.spec.photoName],['Video',j.spec.videoName],
         ['Keluaran',j.spec.width+' × '+j.spec.height+' · '+number(j.spec.duration)+' detik · 60 FPS'],...jobRows(j)]}));
   }
   const report=error=>message('Feedback',error.message,true);

@@ -181,6 +181,43 @@ class RenderProcessTest(unittest.TestCase):
             self.assertNotIn('VANTA_RELAY_EXPORT',env)
             self.assertNotIn('VANTA_PHOTO_CROP',env)
 
+    def test_openjutsu_uses_advanced_loop_and_only_reads_the_verified_export(self):
+        bundle = Path(__file__).resolve().parents[1] / 'vast/openjutsu'
+        files = {k:(bundle/k).read_text() for k in ['__init__.py', 'engine.py', 'media.py', 'advanced.api.json']}
+        manifest = {'spec':{'revision':'openjutsu-advanced-standard.1+vast-rife60.1'},
+                    'openjutsu':{'repos':worker.json.loads((bundle/'sources.json').read_text()), 'files':files},
+                    'gpuCount':1,'memoryProfile':'disk','graph':worker.json.loads(files['advanced.api.json'])}
+        manifest['openjutsu']['repos'] = {key:manifest['openjutsu']['repos'][key] for key in ['swap','loop','prompt','kj','vfi']}
+        with patch.object(worker,'COMFY',self.work/'ComfyUI'):
+            worker.install_oj(manifest)
+            self.assertEqual((worker.COMFY/'custom_nodes/openjutsu_rife60/media.py').read_text(), files['media.py'])
+            flags=worker.memory_flags(manifest)
+            for dep in ['ComfyUI-VFI','openjutsu_rife60','comfyui-h3-oneclick-swap','ComfyUI-MiniMaxH3-Context-Loop']:
+                self.assertIn(dep,flags)
+            self.assertNotIn('h3-relay',flags)
+            self.assertNotIn('vanta_compact',flags)
+            Path(worker.render_env(manifest)['VANTA_OJ_PLAN']).write_text('3')
+            final=worker.COMFY/'output/OpenJutsu60/final.mp4'
+            final.parent.mkdir(parents=True)
+            final.write_bytes(b'fixture')
+            proc,ws=Mock(),Mock()
+            proc.poll.return_value=None
+            def packet(kind,node,**kw):
+                return worker.json.dumps({'type':kind,'data':dict(prompt_id='oj',node=node,**kw)})
+            ws.recv.side_effect=[packet('executing','73'),packet('executing','81.0.0.73',display_node='73'),
+                                 packet('progress','81.0.0.73',value=6,max=6),packet('executing','84'),
+                                 packet('progress','84',value=7200,max=7200),packet('executing',None)]
+            output={'type':'output','subfolder':'OpenJutsu60','filename':'final.mp4'}
+            success={'oj':{'status':{'status_str':'success'},'outputs':{'84':{'images':[output]}}}}
+            with patch.dict(sys.modules,{'websocket':Mock(WebSocketTimeoutException=TimeoutError,WebSocketException=ConnectionError)}), \
+                    patch.object(worker.time,'monotonic',side_effect=range(10,500,10)), \
+                    patch.object(worker,'local',side_effect=[{},success]),patch.object(worker,'event') as emit:
+                self.assertEqual(worker.await_output('oj',manifest['graph'],'client',proc,ws,relay_segments=2),final)
+            self.assertEqual([c.args[0] for c in emit.call_args_list],['render','render','render','rife','rife'])
+            second=emit.call_args_list[2].kwargs['progress']
+            self.assertEqual((second['segment'],second['segments'],second['value']),(2,3,6))
+            self.assertEqual(emit.call_args_list[-1].kwargs['progress']['value'],7200)
+
     def test_relay_loops_use_scoped_nodes_and_distinct_progress(self):
         graph = {'sample': {'class_type':'SamplerCustomAdvanced'},'plan':{'class_type':'H3RelayWindowPlan'}}
         manifest={'spec':{'width':1080,'height':1972},'memoryProfile':'disk','graph':graph}
