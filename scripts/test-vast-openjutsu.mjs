@@ -17,13 +17,16 @@ const hash=data=>createHash('sha256').update(data).digest('hex');
 const options={workflow:'openjutsu',role:'the singer',resolution:'480p'};
 const fixture={id:42,machine_id:64,cpu_arch:'amd64',gpu_arch:'nvidia',num_gpus:1,gpu_name:'RTX 4090',
   gpu_ram:24564,cpu_ram:128*1024,disk_space:320,disk_bw:2000,cpu_cores_effective:12,
-  inet_down:4000,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
+  inet_down:500,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
   verification:'verified',verified:true,rentable:true,rented:false,compute_cap:890,cuda_max_good:13};
 const listings=[
   {...fixture,id:41,machine_id:63,dph_total:.22,inet_down:8000},
   {...fixture,id:45,machine_id:89,gpu_name:'Oversized',gpu_ram:128*1024,dph_total:.01},
-  {...fixture,id:44,machine_id:88,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.82},
-  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.63},
+  {...fixture,id:44,machine_id:88,gpu_name:'H100',gpu_ram:80*1024,dph_total:.82},
+  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.63,inet_down:2000},
+  {...fixture,id:48,machine_id:93,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.01},
+  {...fixture,id:49,machine_id:94,inet_up:499.9,inet_down:4000,dph_total:.01},
+  {...fixture,id:50,machine_id:95,inet_down:499.9,inet_up:4000,dph_total:.01},
   {...fixture,id:46,machine_id:91,disk_bw:100,dph_total:.02},
   {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
   fixture
@@ -185,7 +188,7 @@ test('OpenJutsu needs no price or time input and never silently drops an old pri
     }
   }
   // Keep only unsuitable, oversized or multi-GPU hosts.
-  h.inventory.splice(0,h.inventory.length,...h.inventory.filter(row=>[45,46,47].includes(row.id)));
+  h.inventory.splice(0,h.inventory.length,...h.inventory.filter(row=>row.id>=45));
   const rejected=await post('quotes',{...terms,sourceId:source.id});
   assert.equal(rejected.status,200);
   const job=await rejected.json();
@@ -219,7 +222,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     unprobed(q.spec);
     assert.equal(q.spec.revision,ojRevision);
     hourlyOnly(q);
-    assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[96,44]]);
+    assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[80,44]]);
+    assert.deepEqual(q.choices.map(x=>[x.down,x.up]),[[500,500],[2000,500],[500,500]]);
     assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[32,4]);
     assert.equal(q.choices[0].comparison.eligible,2);
     const switched=await quote(source.id,{role:'new role',resolution:'1080p'});
@@ -232,7 +236,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   }finally{process.env.PATH=oldPath}
   const order='jobs/'+q.id+'/generate';
   for(const invalid of [{offerId:42},{...options,offerId:42,role:'wrong'},
-    {...options,offerId:42,resolution:'736p'},options,{...options,offerId:41},{...options,offerId:45}]){
+    {...options,offerId:42,resolution:'736p'},options,{...options,offerId:41},{...options,offerId:45},
+    {...options,offerId:48},{...options,offerId:49},{...options,offerId:50}]){
     const response=await post(order,invalid);
     assert.equal(response.status,409,await response.text());
   }
@@ -407,9 +412,11 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     assert.equal(await page.locator('#vastOjSize').inputValue(),'1080p');
     assert.ok(await page.locator('#vastOjMinutes').isHidden());
     assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
-    assert.match(await page.locator('#vastOjRequirements').textContent(),/24–96 GB/);
-    assert.doesNotMatch(await page.locator('#vastOjRequirements').textContent(),/\bRAM\b|\bCPU\b/i);
-    assert.match(await page.locator('#vastOjRequirements').textContent(),/2\.000 Mbps.*semua kelas.*500 Mbps/);
+    const requirements=await page.locator('#vastOjRequirements').textContent();
+    assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
+    assert.doesNotMatch(requirements,/\bRAM\b|\bCPU\b|2\.000 Mbps|cadangan|200 Mbps/i);
+    assert.match(requirements,/Unduh dan unggah masing-masing minimal 500 Mbps/);
+    assert.equal(await page.locator('#vastSearch').innerText(),'Cari GPU');
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
     async function searchAndChoose(vram,minutes=60){
@@ -421,7 +428,7 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
       assert.equal((await result.json()).maxMinutes,minutes);
       await offers.first().waitFor();
       assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
-        [['24','42'],['32','43'],['96','44']]);
+        [['24','42'],['32','43'],['80','44']]);
       assert.equal(await page.locator('#vastOjList input:checked').count(),0);
       assert.ok(await generate.isHidden());
       assert.doesNotMatch(await page.locator('#vastOjList').textContent(),/tercepat|paling hemat|paling seimbang|estimasi waktu/i);
@@ -430,10 +437,10 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
       await noPriceInputs();
       assert.match(await page.locator('#vastSpecs').innerText(),new RegExp(minutes+' menit'));
     }
-    h.inventory.audit={received:7,compatible:4,incomplete:true,failed:1};
+    h.inventory.audit={received:listings.length,compatible:4,incomplete:true,failed:1};
     Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
-    assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 7 penawaran/);
+    assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 10 penawaran/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
@@ -446,8 +453,10 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     h.inventory.length=0;
     for(const [scan,summary,detail] of [
       [{received:0,compatible:0},/belum mengirim penawaran/],
-      [{received:1,compatible:0,closest:{vramClass:96,down:401.8,required:500},
-        otherRates:{checked:64,paid:64,missing:0}},/96 GB.*401.*Mbps.*500 Mbps/,/64 penawaran.*64 mengenakan biaya/],
+      [{received:1,compatible:0,closest:{vramClass:80,down:401.8,required:500},
+        otherRates:{checked:64,paid:64,missing:0}},/unduh.*80 GB.*401.*Mbps.*500 Mbps/,/64 penawaran.*64 mengenakan biaya/],
+      [{received:1,compatible:0,closest:{vramClass:32,down:2000,up:499.9,required:500,direction:'up'}},
+        /unggah.*32 GB.*499,9 Mbps.*500 Mbps/],
       [{received:0,compatible:0,failed:2,incomplete:true},/Hasil sebagian/,/2 permintaan.*gagal/],
       [{received:0,compatible:0,failed:1,throttled:true},/Hasil sebagian/,/membatasi pencarian/],
       [{received:19,compatible:0,rejected:{network:14,transfer:5}},/19 penawaran/,/14 .*jaringan.*5 .*transfer/]
@@ -466,25 +475,29 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     const missingDetails=h.inventory.find(row=>row.id===43);
     delete missingDetails.cpu_ram;
     delete missingDetails.cpu_cores_effective;
-    // Show a secondary-tier quote from the local fixture, without submitting it.
+    // Restored quotes can include a former 96 GB first choice and obsolete network rules.
     await page.route('**/api/vast/quotes',async route=>{
       const response=await route.fetch(),json=await response.json();
-      for(const offer of [json.offer,...json.choices]){
-        Object.assign(offer,{down:601.8,downloadFallback:true});
-        offer.comparison.scan={downloadFallback:true,received:7,compatible:4};
-      }
+      const valid=json.choices[0];
+      valid.downloadFallback=true;
+      json.offer={...valid,id:48,vramClass:96,vram:96};
+      json.choices.unshift(json.offer,{...valid,id:49,up:499.9},{...valid,id:50,down:499.9},
+        {...valid,id:51,vramClass:48,vram:96000/1024},
+        {...valid,id:52,name:'RTX PRO 6000',vramClass:90,vram:90});
       await route.fulfill({response,json});
     },{times:1});
     await page.locator('#vastSearch').click();
     await offers.first().waitFor();
     const coverage=page.locator('#vastOjCoverage');
-    assert.match(await coverage.innerText(),/2\.000 Mbps.*cadangan.*500 Mbps.*gratis dua arah/);
-    assert.ok(await coverage.evaluate(node=>node.hasAttribute('data-error')));
-    assert.match(await page.locator('#vastOjList').innerText(),/Unduh 601,8/);
+    assert.match(await coverage.innerText(),/gratis dua arah/);
+    assert.doesNotMatch(await coverage.innerText(),/cadangan|2\.000 Mbps/i);
+    assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>n.value)),['42','43','44']);
+    assert.match(await page.locator('#vastOjList').innerText(),/Unduh 500 · unggah 500 Mbps/);
     assert.ok(await generate.isHidden());
     await offers.first().check();
-    assert.match(await page.locator('#vastSelection').innerText(),/Pilihan cadangan/);
-    assert.match(await page.locator('#vastSpecs').innerText(),/601,8 Mbps/);
+    assert.ok(await generate.isVisible());
+    assert.match(await page.locator('#vastSelection').innerText(),/Pilihan Anda · 24 GB VRAM/);
+    assert.match(await page.locator('#vastSpecs').innerText(),/Unduh\s+500 Mbps\s+Unggah\s+500 Mbps/);
     assert.equal(h.events.length,0);
     await page.locator('[data-workflow="vastAkatzE3"]').click();
     assert.ok(await page.locator('#vastOjSettings').isHidden());
@@ -493,9 +506,9 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     await page.locator('#vastBudget').fill('0.10');
     await page.locator('#vastHour').fill('0.25');
     await page.locator('[data-workflow="vastOpenJutsu"]').click();
-    await searchAndChoose(96);
+    await searchAndChoose(80);
     assert.doesNotMatch(await page.locator('#vastSelection').innerText(),/cadangan/);
-    assert.match(await page.locator('#vastGpuName').textContent(),/RTX PRO 6000/);
+    assert.match(await page.locator('#vastGpuName').textContent(),/H100/);
     await page.locator('#vastOjLease summary').click();
     await page.locator('#vastOjMinutes').fill('90');
     assert.ok(await generate.isHidden());

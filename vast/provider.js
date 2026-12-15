@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {inventoryPages} from './inventory.js';
-import {fitsOJ,ojBands,ojChoices,ojFallbackMbps,ojReleaseSeconds,vramClass} from './oj-market.js';
+import {fitsOJ,ojBands,ojChoices,ojReleaseSeconds,vramClass} from './oj-market.js';
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
@@ -247,9 +247,7 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(spec.openJutsu){
     const available=selected.filter(o=>fitsBudget(o,maxMinutes,maxBudget));
-    const preferred=available.filter(o=>!o.downloadFallback);
-    if(preferred.length)return ojChoices(preferred,scan);
-    if(available.length)return ojChoices(available,{...scan,downloadFallback:true});
+    if(available.length)return ojChoices(available,scan);
     if(scan && !scan.incomplete && provider.transferSummary){
       // One count-only comparison on empty searches, never eligible for rent.
       try{
@@ -342,7 +340,7 @@ function availableUntil(row, now) {
   return Math.min(relative,absolute);
 }
 
-export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now(),fallback=false) {
+export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   if (!o || typeof o!=='object')return null;
   const until=availableUntil(o,now);
   if (!hasZeroRates(o) || !(until>=now+minutes*60000)) return null;
@@ -367,8 +365,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now(),fallb
   // For OpenJutsu, optional host stats are recorded solely for display and run history.
   const memory=Number(o.cpu_ram), cores=Number(coreCount);
   const offer = {
-    ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram)),verified:true,
-      ...(fallback && Number(o.inet_down)<n.down?{downloadFallback:true}:{}),
+    ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram),o.gpu_name),verified:true,
       gpuArch:String(o.gpu_arch).toLowerCase(),cuda:Number(o.cuda_max_good),computeCap:Number(o.compute_cap),
       releaseSeconds:ojReleaseSeconds}:{}),
     ...(Number.isFinite(until)?{availableUntil:until}:{}),
@@ -433,7 +430,6 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
   // Only counts leave this comparison. Paid or unpriced listings cannot enter the rental path.
   async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
     const query=listingFilters(spec,maxHour,minutes);
-    if(spec.openJutsu)query.inet_down={gte:ojFallbackMbps};
     const rows=spec.openJutsu?await ojListings({...query,limit:64}):await listings(query);
     const now=Date.now();
     let checked=0, paid=0, missing=0;
@@ -466,24 +462,11 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
   }
   async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES, maxBudget) {
     maxHour ??= spec.openJutsu?Infinity:DEFAULT_MAX_HOUR;
-    // A fallback choice must be reconfirmed against the whole market.
-    // A missing host, a failed page or a rate limit never proves that the
-    // preferred tier is empty.
-    const host=spec.openJutsu && target?.downloadFallback?undefined:target;
-    const first=await searchPass(spec,maxHour,host,minutes,maxBudget,false);
-    if(!spec.openJutsu || host || first.length || first.audit?.incomplete || first.audit?.malformed)return first;
-    const second=await searchPass(spec,maxHour,undefined,minutes,maxBudget,true);
-    second.audit.primaryRequests=first.audit.requests;
-    second.audit.primaryReceived=first.audit.received;
-    return second;
-  }
-  async function searchPass(spec,maxHour,target,minutes,maxBudget,fallback) {
     const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
-    if(fallback)body.inet_down={gte:ojFallbackMbps};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
     if(target){
       body.machine_id={eq:target.machineId};
-      if(spec.openJutsu && (target.gpuCount!==1 || !vramClass(target.vram*1024)))return [];
+      if(spec.openJutsu && (target.gpuCount!==1 || !vramClass(target.vram*1024,target.name)))return [];
       body.num_gpus={eq:target.gpuCount ?? 1};
     }
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
@@ -548,7 +531,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         }
         if(blocked.has(row.id))continue;
         const short=queries[index].duration.lt!=null;
-        const offer = offerInfo(row,spec,short || audit?0:minutes,now,fallback);
+        const offer = offerInfo(row,spec,short || audit?0:minutes,now);
         if(spec.openJutsu){
           // The same ask may appear in a parent and a partition. A changed
           // GPU or a failed minimum invalidates the ask on every page.
@@ -571,11 +554,6 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         'Tarif mesin, disk, atau transfer gratis tidak bisa dikonfirmasi.'),{providerIssue:'quoteChanged',status:409});
     const failed=batches.find((batch,i)=>batch.status==='rejected' && queries[i].duration.lt==null);
     if(!offers.size && failed && !audit)throw failed.reason;
-    // A preferred offer may have appeared between reads. Never mix the
-    // two speeds or let a cheaper fallback displace a preferred machine.
-    if(fallback && [...offers.values()].some(o=>!o.downloadFallback)){
-      for(const [id,o] of offers)if(o.downloadFallback)offers.delete(id);
-    }
     const result=[...offers.values()].sort(compareOffers);
     if(audit){
       const free=[...seen.keys()].filter(id=>!rates.has(id));
@@ -585,23 +563,26 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         // In particular a rejected page is not an empty marketplace.
         const rejected={invalid:malformed,transfer:0,hardware:0,network:0,disk:0,availability:0};
         let closest;
-        const required=fallback?ojFallbackMbps:n.down;
         for(const [id,row] of seen){
           if(offers.has(id))continue;
           if(rates.has(id))rejected.transfer++;
           else if(invalid.has(id))rejected.invalid++;
           else if(!(row.disk_space>=n.diskGB && row.disk_bw>=n.diskBW))rejected.disk++;
-          else if(!(row.inet_down>=required && row.inet_up>=n.up)){
+          else if(!vramClass(Number(row.gpu_ram),row.gpu_name))rejected.hardware++;
+          else if(!(row.inet_down>=n.down && row.inet_up>=n.up)){
             rejected.network++;
-            const down=rateValue(row.inet_down),gb=vramClass(Number(row.gpu_ram));
-            if(gb && row.inet_up>=n.up && down>0 && down<required && (!closest || down>closest.down))
-              closest={vramClass:gb,down,required};
+            const down=rateValue(row.inet_down),up=rateValue(row.inet_up);
+            // Only diagnose a single shortfall if the other direction qualifies.
+            const direction=up>=n.up && down>0 && down<n.down?'down':
+              down>=n.down && up>0 && up<n.up?'up':null;
+            if(direction && (!closest || Math.min(down,up)>closest[closest.direction]))
+              closest={vramClass:vramClass(Number(row.gpu_ram),row.gpu_name),down,up,direction,required:n[direction]};
           }
           else if(!(availableUntil(row,now)>=now+rentalWindowMs({openJutsu:true,hour:rentalRate(row)},minutes,maxBudget,now)))rejected.availability++;
           else rejected.hardware++;
         }
         result.audit={...audit,received:seen.size+malformed,free:free.length,low,compatible:result.length,
-          rejected,malformed,downloadFallback:result[0]?.downloadFallback===true,
+          rejected,malformed,
           ...(closest && !result.length?{closest}:{})};
         return result;
       }
