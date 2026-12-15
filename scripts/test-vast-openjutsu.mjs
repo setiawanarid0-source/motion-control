@@ -16,8 +16,8 @@ const input={photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,ha
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const options={workflow:'openjutsu',role:'the singer',resolution:'480p'};
 const fixture={id:42,machine_id:64,cpu_arch:'amd64',gpu_arch:'nvidia',num_gpus:1,gpu_name:'RTX 3090',
-  gpu_ram:24564,cpu_ram:128*1024,disk_space:140,disk_bw:600,cpu_cores_effective:12,
-  inet_down:500,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
+  gpu_ram:24564,cpu_ram:128*1024,disk_space:140,disk_bw:400,cpu_cores_effective:12,
+  inet_down:500,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.95,
   verification:'verified',verified:true,rentable:true,rented:false,compute_cap:860,cuda_max_good:13};
 const listings=[
   {...fixture,id:41,machine_id:63,gpu_name:'RTX 4090',compute_cap:890,dph_total:.22,inet_down:8000,inet_up:1000},
@@ -27,7 +27,8 @@ const listings=[
   {...fixture,id:48,machine_id:93,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.01},
   {...fixture,id:49,machine_id:94,inet_up:499.9,inet_down:4000,dph_total:.01},
   {...fixture,id:50,machine_id:95,inet_down:499.9,inet_up:4000,dph_total:.01},
-  {...fixture,id:46,machine_id:91,disk_bw:599.99,dph_total:.02},
+  {...fixture,id:46,machine_id:91,disk_bw:399.99,dph_total:.02},
+  {...fixture,id:57,machine_id:97,reliability:.94999,dph_total:.01},
   {...fixture,id:51,machine_id:96,disk_space:139.99,dph_total:.01},
   {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
   fixture
@@ -49,7 +50,7 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
     assert.equal(graph[84].class_type,'OJRife60Export');
     assert.equal(Object.keys(graph).length,56);
     const requirements=photoRequirements(spec);
-    assert.deepEqual([requirements.diskGB,requirements.diskBW],[140,600]);
+    assert.deepEqual([requirements.diskGB,requirements.diskBW,requirements.reliability],[140,400,.95]);
     assert.equal(offerInfo({...fixture,num_gpus:2},spec),null);
     assert.equal(offerInfo({...fixture,gpu_ram:128*1024},spec),null);
     assert.throws(()=>ojManifest(graph,spec,{gpuCount:2}));
@@ -292,7 +293,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[80,44]]);
     assert.deepEqual(q.choices.map(x=>[x.name,x.computeCap,x.down,x.up]),
       [['RTX 3090',860,500,500],['RTX 5090',1200,689,875],['A100',800,1000,1000]]);
-    assert.deepEqual(q.choices.map(x=>[x.disk,x.diskBW]),[[140,600],[140,600],[140,600]]);
+    assert.deepEqual(q.choices.map(x=>[x.disk,x.diskBW,x.reliability]),[[140,400,.95],[140,400,.95],[140,400,.95]]);
     assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[32,4]);
     assert.equal(q.choices[0].comparison.eligible,2);
     const switched=await quote(source.id,{role:'new role',resolution:'1080p'});
@@ -300,7 +301,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.equal(switched.spec.role,'new role');
     assert.equal(switched.spec.resolution,'1080p');
     assert.equal(switched.spec.requirements.diskGB,140);
-    assert.equal(switched.spec.requirements.diskBW,600);
+    assert.equal(switched.spec.requirements.diskBW,400);
+    assert.equal(switched.spec.requirements.reliability,.95);
     assert.equal(h.files.size,2);
     assert.deepEqual(h.downloads,[]);
   }finally{process.env.PATH=oldPath}
@@ -308,7 +310,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   for(const invalid of [{offerId:42,autoExtend:true},{...orderOptions,offerId:42,role:'wrong'},
     {...orderOptions,offerId:42,resolution:'736p'},orderOptions,{...orderOptions,offerId:41},{...orderOptions,offerId:45},
     {...orderOptions,offerId:48},{...orderOptions,offerId:49},{...orderOptions,offerId:50},
-    {...orderOptions,offerId:46},{...orderOptions,offerId:51}]){
+    {...orderOptions,offerId:46},{...orderOptions,offerId:51},{...orderOptions,offerId:57}]){
     const response=await post(order,invalid);
     assert.equal(response.status,409,await response.text());
   }
@@ -325,7 +327,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.equal(lease.deadline-lease.started,60*60000);
   hourlyOnly(lease);
   // The 320 GB host must get only the 140 GB allocation quoted to the owner.
-  assert.deepEqual(h.rented.map(x=>[x.id,x.disk,x.diskBW]),[[43,140,600]]);
+  assert.deepEqual(h.rented.map(x=>[x.id,x.disk,x.diskBW,x.reliability]),[[43,140,400,.95]]);
   assert.deepEqual(h.events,['rent']);
   const remote=root+'/api/vast-worker/'+q.id+'/';
   assert.equal((await fetch(remote+'manifest')).status,403);
@@ -401,7 +403,7 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.equal(record.verified,true);
   assert.ok(record.releasedAt>=record.started);
   assert.equal(record.offer.vramClass,32);
-  assert.deepEqual([record.offer.disk,record.offer.diskBW],[140,600]);
+  assert.deepEqual([record.offer.disk,record.offer.diskBW,record.offer.reliability],[140,400,.95]);
   assert.equal(record.offer.hour,.63);
   assert.equal(record.maxBudget,undefined);
   assert.equal(record.spec.revision,ojRevision);
@@ -505,7 +507,8 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     const requirements=await page.locator('#vastOjRequirements').textContent();
     assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
     assert.match(requirements,/CUDA ≥ 13 · Compute Capability ≥ 8\.0/);
-    assert.match(requirements,/Disk 140 GB dengan kecepatan baca minimal 600 MB\/detik\./);
+    assert.match(requirements,/keandalan (?:≥|minimal) 95%/i);
+    assert.match(requirements,/Disk 140 GB dengan kecepatan baca minimal 400 MB\/detik\./);
     assert.doesNotMatch(requirements,/\bRAM\b|\bCPU\b|2\.000 Mbps|cadangan|[25]00 Mbps/i);
     assert.equal(await page.locator('#vastOjRequirements').evaluate(d=>d.open),false);
     const network=page.locator('#vastOjSettings #vastOjNetwork');
@@ -539,13 +542,14 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
     assert.match(await page.locator('#vastLeaseNote').innerText(),/0,035 per 10 menit/);
-    assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 11 penawaran/);
+    assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 12 penawaran yang dikirim Vast\.ai/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 3090/);
     assert.match(await page.locator('#vastHardware').textContent(),/Compute Capability 8\.6 · CUDA 13/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
     assert.match(await page.locator('#vastHardware').textContent(),/48 GiB RAM · 4 vCPU/);
-    assert.match(await page.locator('#vastHardware').textContent(),/140 GB · baca 600 MB\/detik/);
+    assert.match(await page.locator('#vastHardware').textContent(),/140 GB · baca 400 MB\/detik/);
+    assert.match(await page.locator('#vastHardware').textContent(),/Keandalan95% · terverifikasi/);
     assert.equal(h.files.size,2);assert.equal(h.events.length,0);
     // An old quote must not authorize a new automatic lease, even at the same rate.
     await page.route('**/api/vast/quotes',async route=>{
@@ -589,7 +593,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     const missingDetails=h.inventory.find(row=>row.id===43);
     delete missingDetails.cpu_ram;
     delete missingDetails.cpu_cores_effective;
-    // Restored quotes may use prior VRAM, disk allocation or network rules.
+    // Restored quotes must still meet all current thresholds, including reliability.
     await page.route('**/api/vast/quotes',async route=>{
       const response=await route.fetch(),json=await response.json();
       const valid=json.choices[0];
@@ -600,7 +604,11 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
         {...valid,id:53,vramClass:64,vram:64,down:499,up:499},
         {...valid,id:54,vramClass:40,vram:40,disk:150,diskBW:1000},
         {...valid,id:55,vramClass:48,vram:48,disk:139.99},
-        {...valid,id:56,vramClass:64,vram:64,diskBW:599.99},
+        {...valid,id:56,vramClass:64,vram:64,diskBW:399.99},
+        {...valid,id:57,vramClass:48,vram:48,reliability:.94999},
+        {...valid,id:58,vramClass:48,vram:48,reliability:1.001},
+        {...valid,id:59,vramClass:40,vram:40,reliability:'0.95'},
+        {...valid,id:60,vramClass:40,vram:40,reliability:undefined},
         {...valid,id:51,vramClass:48,vram:96000/1024},
         {...valid,id:52,name:'RTX PRO 6000',vramClass:90,vram:90});
       await route.fulfill({response,json});

@@ -4,10 +4,10 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:24, vramMB:23500, maxVramMB:96000-1,
-  diskGB:140, down:500, up:500, diskBW:600,
+  diskGB:140, down:500, up:500, diskBW:400,
   // Admit Ampere and newer. Driver support for the CUDA 13 worker image
   // is independent of the card's compute capability (Vast uses SM x 100).
-  reliability:.97, computeCap:800, cuda:13, activationGiB:17, provisional:true
+  reliability:.95, computeCap:800, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
 

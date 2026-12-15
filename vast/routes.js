@@ -276,7 +276,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       const scan=offer.comparison?.scan;
       console.info('OpenJutsu offers',JSON.stringify({requests:scan?.requests,received:scan?.received,
         compatible:scan?.compatible,partial:scan?.incomplete,
-        choices:choices.map(({vramClass,machineId,hour})=>({vramClass,machineId,hour}))}));
+        choices:choices.map(({vramClass,machineId,hour,name,diskBW,reliability,comparison})=>
+          ({vramClass,machineId,hour,gpu:name,diskBW,reliability,eligible:comparison?.eligible}))}));
     }
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
@@ -404,16 +405,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   if(watch && !override && configured() && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
      env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
     setTimeout(async()=>{
-      const {down,up,diskGB,diskBW,computeCap,cuda}=ojMinimum;
-      const marker=path.join(dir,`.oj-availability-${down}-${up}-${diskGB}-${diskBW}-${computeCap}-${cuda}-v1`);
+      const {down,up,diskGB,diskBW,computeCap,cuda,reliability}=ojMinimum;
+      const marker=path.join(dir,`.oj-availability-${down}-${up}-${diskGB}-${diskBW}-${computeCap}-${cuda}-${reliability}-v1`);
       try{fs.writeFileSync(marker,'',{flag:'wx',mode:0o600});}catch{return;}
       try{
         const {spec}=ojRecipe();
         const {choices=[],availability}=await findGpuOptions(provider,spec,null,DEFAULT_MINUTES);
         console.info('OpenJutsu inventory check',JSON.stringify({
-          minimumMbps:{down,up},diskGB,diskBW,computeCap,cuda,
+          minimumMbps:{down,up},diskGB,diskBW,computeCap,cuda,reliability,
           options:choices.map(o=>({gpu:o.name,vram:o.vramClass,down:o.down,up:o.up,hour:o.hour,
-            disk:o.disk,diskBW:o.diskBW,computeCap:o.computeCap,cuda:o.cuda,storageHour:o.storageHour,eligible:o.comparison?.eligible,
+            disk:o.disk,diskBW:o.diskBW,reliability:o.reliability,computeCap:o.computeCap,cuda:o.cuda,storageHour:o.storageHour,eligible:o.comparison?.eligible,
             free:o.ingress===0 && o.egress===0})),
           scan:choices[0]?.comparison?.scan ?? availability?.scan}));
       }catch(e){console.warn('OpenJutsu inventory check failed',Number(e.providerStatus)||0);}

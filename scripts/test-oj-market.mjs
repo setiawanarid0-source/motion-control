@@ -11,8 +11,8 @@ import {ojBands,vramClass} from '../vast/oj-market.js';
 
 const spec={openJutsu:true,unprobed:true,native1080:true,photoGrid:true,motionBytes:9e9};
 const sample={id:1,machine_id:31,cpu_arch:'amd64',gpu_arch:'nvidia',gpu_name:'Test GPU',gpu_ram:24564,num_gpus:1,
-  cpu_ram:65536,cpu_cores_effective:8,cpu_cores:64,inet_down:1000,inet_up:1000,disk_space:140,disk_bw:600,
-  verification:'verified',reliability:.97,cuda_max_good:13,compute_cap:890,inet_down_cost:0,inet_up_cost:0,dph_total:.4};
+  cpu_ram:65536,cpu_cores_effective:8,cpu_cores:64,inet_down:1000,inet_up:1000,disk_space:140,disk_bw:400,
+  verification:'verified',reliability:.95,cuda_max_good:13,compute_cap:890,inet_down_cost:0,inet_up_cost:0,dph_total:.4};
 const row=(id,gpu_ram=24564,hour=.4,extra={})=>({...sample,id,machine_id:id+100,gpu_ram,dph_total:hour,...extra});
 const candidate=raw=>offerInfo(raw,spec);
 const noHistory=()=>{throw Error('Legacy history must never affect OpenJutsu')};
@@ -40,11 +40,11 @@ function checkQuery(q){
   assert.ok(q.gpu_ram.gte>=23500 && q.gpu_ram.lte<=95999 && q.gpu_ram.gte<=q.gpu_ram.lte);
   checkNoHostCapacityFilter(q);
   assert.equal(q.inet_down.gte,500);
-  assert.equal(q.inet_up.gte,500);assert.equal(q.disk_bw.gte,600);
+  assert.equal(q.inet_up.gte,500);assert.equal(q.disk_bw.gte,400);
   assert.equal(q.disk_space.gte,140);assert.equal(q.allocated_storage,140);
   assert.equal(q.compute_cap.gte,800);assert.equal(q.cuda_max_good.gte,13);
   assert.equal(q.gpu_name,undefined);
-  assert.equal(q.verified.eq,true);assert.equal(q.reliability.gte,.97);
+  assert.equal(q.verified.eq,true);assert.equal(q.reliability.gte,.95);
   assert.equal(q.inet_up_cost.eq,0);assert.equal(q.inet_down_cost.eq,0);
   assert.equal(q.gpu_arch.eq,'nvidia');assert.equal(q.cpu_arch.eq,'amd64');
   assert.equal(q.type,'on-demand');assert.equal(q.rentable.eq,true);assert.equal(q.rented.eq,false);
@@ -62,7 +62,8 @@ test('all smaller VRAM classes survive but the entire nominal 96 GB class is exc
   for(const settings of [spec,{openJutsu:true}, {...spec,photoGrid:false,native1080:false,resolution:'480p'}]){
     const limits=needs(settings);
     assert.equal(limits.ramGiB,undefined);assert.equal(limits.cores,undefined);
-    assert.equal(limits.diskGB,140);assert.equal(limits.diskBW,600);assert.equal(limits.maxVramMB,95999);
+    assert.equal(limits.diskGB,140);assert.equal(limits.diskBW,400);assert.equal(limits.maxVramMB,95999);
+    assert.equal(limits.reliability,.95);
     assert.equal(limits.down,500);assert.equal(limits.up,500);
     assert.equal(limits.computeCap,800);assert.equal(limits.cuda,13);
     assert.ok(offerInfo({...sample,gpu_ram:95999},settings));
@@ -74,7 +75,8 @@ test('all smaller VRAM classes survive but the entire nominal 96 GB class is exc
   const measured={...spec,unprobed:false,sourceWidth:1080,sourceHeight:1920,nativeWidth:1088,nativeHeight:1920,
     frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200,inputBytes:512*1024**2};
   const longest=needs(measured);
-  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,600);assert.equal(longest.maxVramMB,95999);
+  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,400);assert.equal(longest.maxVramMB,95999);
+  assert.equal(longest.reliability,.95);
   assert.equal(longest.down,500);assert.equal(longest.up,500);
   assert.equal(longest.computeCap,800);assert.equal(longest.cuda,13);
   assert.equal(longest.ramGiB,undefined);assert.equal(longest.cores,undefined);
@@ -87,9 +89,9 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
   for(const patch of [
     {gpu_ram:16384},{gpu_ram:98305},{gpu_ram:131072},{gpu_ram:NaN},{num_gpus:2},{num_gpus:true},{gpu_arch:'amd'},
     {cpu_arch:'arm64'},
-    {disk_space:139.99},{disk_bw:599.99},{inet_down:499.99},{inet_up:499.99},{inet_down_cost:.2},{inet_up_cost:null},
-    {internet_down_cost_per_tb:.01},{cuda_max_good:12.9},{compute_cap:799},{reliability:.9699},
-    {reliability2:.92},{reliability2:.99,reliability:.95},{reliability:true},
+    {disk_space:139.99},{disk_bw:399.99},{inet_down:499.99},{inet_up:499.99},{inet_down_cost:.2},{inet_up_cost:null},
+    {internet_down_cost_per_tb:.01},{cuda_max_good:12.9},{compute_cap:799},{reliability:.9499},
+    {reliability2:.9499},{reliability2:.99,reliability:.9499},{reliability:true},
     {verified:false},{verification:'unverified'},{verification:null},{is_bid:true},
     {rented:true},{rentable:false},{search:{totalHour:.5,gpuCostPerHour:.49,diskHour:.02}}
   ])assert.equal(candidate({...sample,...patch}),null,JSON.stringify(patch));
@@ -98,7 +100,7 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
   const bad=[{openJutsu:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
     {id:null},{machineId:0},{name:''},{vram:'24'},
     {vram:97887/1024,vramClass:96},{vram:96,vramClass:96},
-    {cpuArch:'arm64'},{diskBW:599.99},{disk:139.99},{up:499.99},{down:499.99},{cuda:12},{computeCap:799},{reliability:.96}];
+    {cpuArch:'arm64'},{diskBW:399.99},{disk:139.99},{up:499.99},{down:499.99},{cuda:12},{computeCap:799},{reliability:.9499}];
   for(const patch of bad)assert.equal(fitsPhotoHardware({...eligible,...patch},spec),false,JSON.stringify(patch));
   assert.equal((await choose(bad.map(p=>({...eligible,...p})))).offer,undefined);
 });
@@ -136,6 +138,41 @@ test('additional host RAM or cores do not win an otherwise identical hourly tie'
       assert.equal(offer.id,1);
     }
   }
+});
+
+test('400 MB/s and 95% admit more GeForce hosts while retaining one cheapest free-transfer offer per class',async()=>{
+  // Replay observed 24 GB prices, disk speeds and reliability, plus synthetic 32 GB offers.
+  const fleet=[
+    row(1,24564,.240,{gpu_name:'RTX 3090',compute_cap:860,disk_bw:586,reliability:.9926}),
+    row(2,24564,.426,{gpu_name:'RTX 4090',compute_cap:890,disk_bw:409,reliability:.972}),
+    row(3,24564,.360,{gpu_name:'RTX 3090',compute_cap:860,disk_bw:3454,reliability:.959,reliability2:.959}),
+    row(4,32560,.860,{gpu_name:'RTX 5090',compute_cap:1200,disk_bw:1600,reliability:.99}),
+    row(5,32560,.810,{gpu_name:'RTX 5090',compute_cap:1200,disk_bw:400,reliability:.95,reliability2:.95}),
+    row(6,24564,.110,{inet_down_cost:.01}),
+    row(7,32560,.100,{inet_up_cost:.01}),
+    row(8,24564,.090,{disk_bw:399.99}),
+    row(9,24564,.080,{reliability:.9499,reliability2:.99}),
+    row(10,32560,.070,{reliability:.99,reliability2:.9499})
+  ];
+  const {market,calls}=mockMarket(q=>fleet.filter(r=>!q.machine_id || q.machine_id.eq===r.machine_id));
+  const {choices}=await findGpuOptions(market,spec,null,60);
+  assert.deepEqual(choices.map(o=>[o.vramClass,o.id,o.hour,o.comparison.eligible]),[
+    [24,1,.240,3],[32,5,.810,2]
+  ]);
+  for(const raw of fleet.slice(0,5)){
+    const saved=candidate(raw);
+    assert.ok(fitsPhotoHardware(saved,spec));
+    const [verified]=await market.search(spec,null,saved,60);
+    assert.deepEqual([verified.id,verified.diskBW,verified.reliability],[raw.id,raw.disk_bw,raw.reliability]);
+  }
+  const original=fleet[0];
+  for(const patch of [{reliability:.9499,reliability2:.99},{reliability2:.9499},
+    {inet_down_cost:.01},{inet_up_cost:.01},{internet_down_cost_per_tb:.01},{internet_up_cost_per_tb:.01}]){
+    fleet[0]={...original,...patch};
+    await assert.rejects(market.search(spec,null,choices[0],60),
+      error=>error.status===409 && error.providerIssue==='quoteChanged');
+  }
+  calls.forEach(checkQuery);
 });
 
 test('GeForce and data center cards compete by full hourly price within each VRAM class',async()=>{
@@ -402,16 +439,16 @@ test('a changed disk price or transfer charge on the chosen RTX 3090 requires a 
   }
 });
 
-test('Vast quote and rental request allocate 140 GB even on a larger host, accepting a 600 MB/s disk',async()=>{
+test('Vast quote and rental request allocate 140 GB even on a larger host, accepting a 400 MB/s disk',async()=>{
   const offers=[
     row(1,24564,.11,{disk_space:139.99}),
-    row(2,24564,.12,{disk_bw:599.99}),
+    row(2,24564,.12,{disk_bw:399.99}),
     row(3,24564,.14,{disk_space:500,search:{totalHour:.18,gpuCostPerHour:.14,diskHour:.04}}),
     row(4,32560,.22)
   ];
   const {market,calls}=mockMarket(()=>offers);
   const {offer,choices}=await findGpuOptions(market,spec,null,60);
-  assert.deepEqual(choices.map(o=>[o.id,o.disk,o.diskBW]),[[3,140,600],[4,140,600]]);
+  assert.deepEqual(choices.map(o=>[o.id,o.disk,o.diskBW]),[[3,140,400],[4,140,400]]);
   assert.equal(offer.comparison.scan.rejected.disk,2);
   assert.equal(offer.hour,.18);
   assert.equal(offer.storageHour,.04);
@@ -449,7 +486,9 @@ test('Generate never rents an ineligible GPU, CUDA, VRAM, disk or network choice
     for(const [raw,stored] of [
       [{gpu_ram:97887},{vram:97887/1024,vramClass:96}],
       [{disk_space:139.99},{disk:139.99}],
-      [{disk_bw:599.99},{diskBW:599.99}],
+      [{disk_bw:399.99},{diskBW:399.99}],
+      [{reliability:.9499,reliability2:.99},{reliability:.9499}],
+      [{reliability:.99,reliability2:.9499},{reliability:.9499}],
       [{inet_down:499.99},{down:499.99}],
       [{inet_up:499.99},{up:499.99}],
       [{cuda_max_good:12.9},{cuda:12.9}],

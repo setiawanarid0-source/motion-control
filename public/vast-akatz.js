@@ -265,7 +265,8 @@
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
       o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
       Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
-      o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=600 &&
+      o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=400 &&
+      Number.isFinite(o.reliability) && o.reliability>=.95 && o.reliability<=1 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
       (!job.spec?.motionBytes || job.maxBudget==null || !!guard) &&
@@ -433,7 +434,7 @@
       const coverage=job.offer.comparison?.scan;
       const partial=!!(coverage?.incomplete || coverage?.failed || coverage?.throttled);
       const checked=!filtered && coverage?.received>0 && coverage.compatible!=null?
-        number(coverage.compatible)+' dari '+number(coverage.received)+' penawaran memenuhi syarat. ':'';
+        number(coverage.compatible)+' dari '+number(coverage.received)+' penawaran yang dikirim Vast.ai memenuhi syarat. ':'';
       message('OjCoverage',(partial?'Hasil sebagian. ':'')+checked+
         'Tarif termasuk disk. Transfer gratis dua arah.',partial);
       message('OjExpires',expired?'Penawaran kedaluwarsa. Tekan Perbarui penawaran.':
