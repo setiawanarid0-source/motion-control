@@ -6,7 +6,8 @@ import {createHash} from 'node:crypto';
 import {bootFailures} from './startup.js';
 
 export const ojJob=j=>j?.spec?.openJutsu===true || /^openjutsu-/.test(j?.spec?.revision??'');
-const timeKeys=['inputMs','probeMs','installMs','modelMs','decodeMs','samMs','h3Ms','rifeMs','encodeMs','exportMs'];
+const timeKeys=['inputMs','probeMs','toolsMs','earlyProbeMs','modelDelayMs','firstByteMs','installMs','modelMs',
+  'decodeMs','samMs','h3Ms','rifeMs','encodeMs','exportMs'];
 const phases=['boot','setup','render','rife','encode','transfer'];
 const activeStages=new Set(['renting','reconcile',...phases,'returning','unconfirmed']);
 const startupFailures=new Set([...bootFailures,'driver','disk','image','offline','stopped','exited','network','throttled','error']);
@@ -112,7 +113,7 @@ function snapshot(j){
   const {spec:s,offer:o}=j;
   const verified=!!j.verified;
   const phaseMs=numeric(j.phaseMs,phases);
-  const preparation=numeric(j.preparation,['bytes','total','cached','done','installMs','modelMs']);
+  const preparation=numeric(j.preparation,['bytes','total','cached','done','parallel','installMs','modelMs']);
   const metrics=mergeMetrics(null,j.ojMetrics);
   const spec={...j.ojRecipe,
     revision:/^openjutsu-[a-z0-9.+_-]{1,100}$/i.test(s.revision)?s.revision:undefined,

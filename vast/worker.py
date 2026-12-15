@@ -205,10 +205,18 @@ def hash_file(path):
     return digest
 
 
-def cached_weight(url):
-    # Only immutable public HF revisions are eligible. Private references stay job-local.
+def cached_weight(url, digest=None):
+    # OpenJutsu's public weights use /main/ but their contents are pinned by
+    # the server's SHA-256 manifest. Never trust a branch name for integrity.
     parsed = urlsplit(url)
     match = re.fullmatch(r'/([^/]+)/([^/]+)/resolve/([0-9a-f]{40})/(.+)', parsed.path)
+    if _oj is not None:
+        if (parsed.scheme != 'https' or parsed.netloc != 'huggingface.co' or parsed.query or
+                parsed.fragment or not re.fullmatch('[0-9a-f]{64}', digest or '')):
+            return None
+        match = re.fullmatch(r'/([\w-]+)/([\w.-]+)/resolve/(main|[0-9a-f]{40})/([\w./-]+)', parsed.path)
+        if not match or any(p in ('', '.', '..') for p in parsed.path[1:].split('/')):
+            return None
     if parsed.hostname != 'huggingface.co' or not match:
         return None
     owner, repo, revision, name = match.groups()
@@ -217,8 +225,8 @@ def cached_weight(url):
     return hub / ('models--' + owner + '--' + repo) / 'snapshots' / revision / name
 
 
-def cached_files(url, digest):
-    snapshot = cached_weight(url)
+def cached_files(url, digest, dest=None):
+    snapshot = cached_weight(url, digest)
     if not snapshot or not re.fullmatch('[0-9a-f]{64}', digest):
         return
     repo = next((p for p in snapshot.parents if p.name.startswith('models--')), None)
@@ -227,22 +235,48 @@ def cached_files(url, digest):
     # A mounted cache may be outside HF_HOME. Never scan user directories.
     for hub in dict.fromkeys((repo.parent, Path('/workspace/.cache/huggingface/hub'),
                               Path.home() / '.cache/huggingface/hub')):
-        yield hub / snapshot.relative_to(repo.parent)
+        # For /main/, look up the content-addressed blob directly, never a
+        # mutable HF ref. Pinned revisions can also reuse an exact snapshot.
+        if _oj is None or snapshot.relative_to(repo).parts[1] != 'main':
+            yield hub / snapshot.relative_to(repo.parent)
         yield hub / repo.name / 'blobs' / digest
     relative = snapshot.relative_to(repo).parts[2:]
-    if len(relative) == 2 and relative[0] in {'diffusion_models', 'text_encoders', 'vae', 'loras'}:
+    if _oj is not None and dest is not None and dest.is_relative_to(COMFY / 'models'):
+        # Several HF files live at repo root but belong in a model subfolder.
+        relative = dest.relative_to(COMFY / 'models').parts
+    if len(relative) == 2 and (relative[0] in {'diffusion_models', 'text_encoders', 'vae', 'loras'}
+                               or (_oj is not None and relative[0] == 'checkpoints')):
         yield Path('/workspace/ComfyUI/models').joinpath(*relative)
 
 
 def record_transfer(size):
     with _stats_lock:
+        if not _stats.get('bytes') and size and _oj is not None and _oj.model_start is not None:
+            _stats['firstByteMs'] = ms_since(_oj.model_start)
         _stats['bytes'] = _stats.get('bytes', 0) + size
 
 
-# Limit ranges to two large public weights, with at most three streams per weight.
+# Limit concurrent OpenJutsu range transfers. Other files start immediately
+# on one stream instead of waiting behind multi-GB downloads.
+_oj_range_slots = threading.BoundedSemaphore(2)
 # No signed Vanta request, API key or source media enters this path.
 PROBE = 4 * 1024**2
 MIN_PARALLEL = 512 * 1024**2
+RANGE_TARGET = 1024**3
+
+
+def _range_streams(seconds):
+    if _oj is None:
+        return 3
+    down = getattr(_oj, 'down_mbps', None)
+    if not isinstance(down, (int, float)) or not 0 < down <= 1_000_000 or seconds <= 0:
+        return 2
+    # Budget half the advertised link per large model. Only add connections
+    # when a single stream of actual payload is well below that share.
+    rate = PROBE * 8 / 1_000_000 / seconds
+    if rate >= down / 4 or (_resources and _resources[1] < 2):
+        return 2
+    return 4 if rate < down / 8 and _resources and _resources[1] >= 4 else 3
 
 
 def ranged_weight(url, partial, digest):
@@ -257,9 +291,10 @@ def ranged_weight(url, partial, digest):
             if r.status_code != 206 or not match:
                 return False
             size = int(match.group(1))
-            if not MIN_PARALLEL <= size <= 64 * 1024**3:
+            if not max(MIN_PARALLEL, PROBE+4) <= size <= 64 * 1024**3:
                 return False
             with partial.open('wb') as output:
+                started = time.monotonic()
                 for data in r.iter_content(2**20):
                     if output.tell() + len(data) > PROBE:
                         raise ValueError('Invalid prefix')
@@ -267,12 +302,21 @@ def ranged_weight(url, partial, digest):
                     record_transfer(len(data))
                 if output.tell() != PROBE:
                     raise ValueError('Incomplete prefix')
+                streams = _range_streams(time.monotonic()-started)
     except (OSError, ValueError, requests.RequestException):
-        partial.unlink(missing_ok=True)
+        # Only validated zero-based prefix bytes could have been written.
+        # OpenJutsu can resume here through the normal SHA-checked downloader.
+        if _oj is None:
+            partial.unlink(missing_ok=True)
         return False
 
     cancel = threading.Event()
-    bounds = [PROBE + (size - PROBE) * i // 3 for i in range(4)]
+    # Several bounded ranges per stream let the next free worker take the
+    # next piece and allow SHA verification to overlap the remaining network I/O.
+    pieces = streams
+    if _oj is not None:
+        pieces = max(streams, min(4 * streams, (size - PROBE) // RANGE_TARGET))
+    bounds = [PROBE + (size - PROBE) * i // pieces for i in range(pieces+1)]
     progress = bounds[:-1]
 
     def part(i):
@@ -304,14 +348,34 @@ def ranged_weight(url, partial, digest):
             if attempt:
                 cancel.set()
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(part, range(3)))
+    checksum = None
+    with concurrent.futures.ThreadPoolExecutor(max_workers=streams) as pool:
+        finished = pool.map(part, range(pieces))
+        if _oj is None:
+            list(finished)
+        else:
+            checksum = hashlib.sha256()
+            # map yields in file order, after each writer has closed. Avoid
+            # read-ahead into holes occupied by later, still-pending ranges.
+            with partial.open('rb', buffering=0) as src:
+                for i, _ in enumerate(finished):
+                    if progress[i] != bounds[i+1]:
+                        cancel.set()
+                        break
+                    while src.tell() < bounds[i+1]:
+                        chunk = src.read(min(2**20, bounds[i+1] - src.tell()))
+                        if not chunk:
+                            cancel.set()
+                            break
+                        checksum.update(chunk)
+                    if cancel.is_set():
+                        break
     for i, offset in enumerate(progress):
         if offset < bounds[i+1]:
             with partial.open('r+b') as out:
                 out.truncate(offset)
             return False
-    if hash_file(partial).hexdigest() != digest:
+    if partial.stat().st_size != size or (checksum or hash_file(partial)).hexdigest() != digest:
         partial.unlink(missing_ok=True)
         return False
     with _stats_lock:
@@ -326,7 +390,7 @@ def download(url, dest, digest=None, private=False, track=False):
     if dest.is_symlink():
         dest.unlink()
     if digest and not private:
-        for cached in cached_files(url, digest):
+        for cached in cached_files(url, digest, dest):
             try:
                 if cached.is_file() and cached.resolve() != dest and hash_file(cached).hexdigest() == digest:
                     dest.unlink(missing_ok=True)
@@ -341,9 +405,16 @@ def download(url, dest, digest=None, private=False, track=False):
     if partial.is_symlink():
         partial.unlink()
     if (track and not private and digest and dest.parent.name in {'diffusion_models', 'text_encoders'}
-            and cached_weight(url) and not partial.exists() and ranged_weight(url, partial, digest)):
-        partial.replace(dest)
-        return False
+            and cached_weight(url, digest) and not partial.exists()):
+        slots = _oj_range_slots if _oj is not None else None
+        if slots is None or slots.acquire(blocking=False):
+            try:
+                if ranged_weight(url, partial, digest):
+                    partial.replace(dest)
+                    return False
+            finally:
+                if slots is not None:
+                    slots.release()
     for attempt in range(3):
         try:
             headers = dict(HEADERS) if private else {}
@@ -499,7 +570,10 @@ class OjMeasurements:
             values = {k:(list(v) if isinstance(v, list) else v) for k,v in self.values.items()}
             if self.model_start is not None:
                 values.setdefault('modelMs', ms_since(self.model_start))
-                values['modelBytes'] = stats().get('bytes', 0)
+                current = stats()
+                values['modelBytes'] = current.get('bytes', 0)
+                if current.get('firstByteMs'):
+                    values['firstByteMs'] = current['firstByteMs']
                 if values['modelBytes']:
                     values['downloadMbps'] = round(values['modelBytes'] * .008 / values['modelMs'], 3)
         report = {'ojMetrics': values}
@@ -558,7 +632,7 @@ def photo_dimensions(file):
         raise ValueError('Gunakan satu foto JPG, PNG, atau WebP 64–8192 piksel, maksimal 32 MP.') from exc
 
 
-def inspect_oj(manifest):
+def inspect_oj(manifest, initial_free=None):
     """Validate both references before model downloads. Do not count/decode video frames here."""
     folder = COMFY / 'input'
     photo_w, photo_h = photo_dimensions(folder/'photo.png')
@@ -621,6 +695,12 @@ def inspect_oj(manifest):
         if not Fraction(1,4) <= known <= 120:
             raise ValueError('Durasi video OpenJutsu harus 0,25 sampai 120 detik. Video tidak dipotong otomatis.')
         _oj.update(duration=float(known))
+    check_oj_capacity(manifest, w, h, known, initial_free)
+    # Reuse the full probe, including rotation and audio offsets, in OJRead120.
+    (WORK/'oj-probe.json').write_text(json.dumps(metadata))
+
+
+def check_oj_capacity(manifest, w, h, known, initial_free=None):
     if not (64 <= w <= 8192 and 64 <= h <= 8192):
         raise ValueError('Dimensi sumber harus 64–8192 piksel per sisi.')
     scale = int(manifest['spec']['resolution'][:-1])/min(w,h)
@@ -631,11 +711,54 @@ def inspect_oj(manifest):
     frames = min(2880, int((known or 120)*24)+1)
     segments = 1 + max(0,(frames-141+101)//102)
     needed = 82*10**9 + w*h*3*(frames+16) + ow*oh*4*frames + segments*128*1024**2
-    if shutil.disk_usage(WORK).free < needed:
+    # A second check may run after some of the reserved model space is in use.
+    free = shutil.disk_usage(WORK).free if initial_free is None else initial_free
+    if free < needed:
         _oj.stage = 'disk'
         raise ValueError('Ruang disk tidak cukup untuk model dan video. Perlu sekitar %d GB.' % ((needed+10**9-1)//10**9))
-    # Reuse this read of the video header inside OJRead120. No source paths or arbitrary tags.
-    (WORK/'oj-probe.json').write_text(json.dumps(metadata))
+    return free
+
+
+# If installing FFmpeg takes minutes, use the PyAV wheel already verified by
+# prepared_wheels to inspect an unambiguous MP4/MOV header first. No decoding,
+# extra package download or environment change. Never replace the final ffprobe.
+_OJ_EARLY_PROBE = """
+import json, sys, tempfile, zipfile
+with tempfile.TemporaryDirectory(dir=sys.argv[3]) as tmp:
+    with zipfile.ZipFile(sys.argv[1]) as wheel:
+        wheel.extractall(tmp, members=[n for n in wheel.namelist() if n.startswith(('av/', 'av.libs/'))])
+    sys.path.insert(0, tmp)
+    import av
+    with open(sys.argv[2], 'rb') as f, av.open(f, format='mov', options={
+            'protocol_whitelist':'file', 'enable_drefs':'0', 'use_absolute_path':'0'}) as media:
+        video, = media.streams.video
+        if int(getattr(video.disposition, 'value', video.disposition)) & 1024 or not video.duration or not video.time_base:
+            raise ValueError('Need full probe')
+        print(json.dumps([video.width, video.height, str(video.duration * video.time_base)]))
+"""
+
+
+def early_oj_capacity(manifest, paths):
+    """Return the checked disk budget, or None to wait for the usual probe."""
+    wheel = next((p for p in paths or () if p.name.startswith('av-')), None)
+    if wheel is None or importlib.util.find_spec('PIL') is None:
+        return None
+    guide = COMFY / 'input/guide.mp4'
+    with guide.open('rb') as f:
+        if f.read(8)[4:] != b'ftyp':
+            return None
+    try:
+        result = subprocess.run([sys.executable, '-I', '-B', '-c', _OJ_EARLY_PROBE, wheel, guide, WORK],
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True,
+                                env={'PATH':os.defpath}, timeout=15)
+        w, h, duration = json.loads(result.stdout)
+        duration = Fraction(duration)
+        if not Fraction(1, 4) <= duration <= 120:
+            return None
+    except (OSError, ValueError, ArithmeticError, TypeError, subprocess.SubprocessError):
+        return None
+    photo_dimensions(COMFY / 'input/photo.png')
+    return check_oj_capacity(manifest, w, h, duration)
 
 
 def oj_repos(manifest):
@@ -673,14 +796,59 @@ def node_repos(manifest):
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
 
-def ensure_tools():
-    if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
+def _oj_apt(packages):
+    """Reuse a populated package index, refreshing it at most once."""
+    if not packages:
+        return
+    apt = ['apt-get', '-qq', '-o', 'Acquire::Languages=none', '-o', 'Acquire::Retries=1',
+           '-o', 'Acquire::http::Timeout=20', '-o', 'Acquire::https::Timeout=20']
+    env = dict(os.environ, DEBIAN_FRONTEND='noninteractive')
+    install = [*apt, 'install', '-y', '--no-install-recommends', *packages]
+    if any(Path('/var/lib/apt/lists').glob('*_Packages*')):
+        try:
+            run(install, env=env, timeout=300)
+            return
+        except subprocess.CalledProcessError:
+            pass  # Cached index can refer to packages removed by the mirror.
+    run([*apt, 'update'], env=env, timeout=150)
+    run(install, env=env, timeout=300)
+
+
+def _oj_runtime_tools():
+    # OpenCV loads libGL. CUDA kernels can require a native compiler at runtime.
+    import ctypes
+    missing = [p for p in ('gcc', 'g++') if not shutil.which(p)]
+    try:
+        ctypes.CDLL('libGL.so.1')
+    except OSError:
+        missing.append('libgl1')
+    return missing
+
+
+def ensure_tools(oj=False):
+    if oj:
+        missing = []
+        if not shutil.which('git'):
+            missing.append('git')
+        if not (shutil.which('ffmpeg') and shutil.which('ffprobe')):
+            missing.append('ffmpeg')
+        if not Path('/etc/ssl/certs/ca-certificates.crt').is_file():
+            missing.append('ca-certificates')
+        # Avoid blocking input checks for compiler-only installs. When apt is
+        # already necessary, get everything in a single transaction.
+        if importlib.util.find_spec('PIL') is None:
+            _install_pip('Pillow', oj=True, timeout=90)
+            importlib.invalidate_caches()
+        if missing:
+            _oj_apt(missing + _oj_runtime_tools())
+    elif not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
         run(['apt-get', 'update', '-qq'])
         run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
 
 
-def prepare_tools(manifest):
-    ensure_tools()
+def prepare_tools(manifest, tools_ready=False):
+    if not tools_ready:
+        ensure_tools()
     clone('ComfyUI')
     if is_oj(manifest):
         install_oj(manifest)
@@ -711,7 +879,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
-def prepared_wheels(lock):
+def prepared_wheels(lock, av_ready=None):
     """Fetch pre-resolved wheels concurrently with OS tools and pinned source code."""
     if not isinstance(lock, dict) or lock.get('python') != list(sys.version_info[:2]):
         return None
@@ -745,16 +913,26 @@ def prepared_wheels(lock):
                 path.unlink()
             if path.is_file() and hash_file(path).hexdigest() == digest:
                 return path
-            with requests.get(url, stream=True, allow_redirects=False, timeout=(6, 18)) as r:
-                if r.status_code != 200:
-                    raise ValueError('Package unavailable')
-                sha = hashlib.sha256()
-                with path.open('wb') as f:
-                    for chunk in r.iter_content(2**20):
-                        if stopped.is_set():
-                            return None
-                        sha.update(chunk)
-                        f.write(chunk)
+            # One temporary network failure should not send the entire locked
+            # package set through pip's online dependency resolver.
+            for attempt in range(2):
+                try:
+                    with requests.get(url, stream=True, allow_redirects=False, timeout=(6, 18)) as r:
+                        if r.status_code != 200:
+                            if 500 <= r.status_code < 600:
+                                raise ConnectionError('Package server unavailable')
+                            raise ValueError('Package unavailable')
+                        sha = hashlib.sha256()
+                        with path.open('wb') as f:
+                            for chunk in r.iter_content(2**20):
+                                if stopped.is_set():
+                                    return None
+                                sha.update(chunk)
+                                f.write(chunk)
+                    break
+                except (ConnectionError, requests.RequestException):
+                    if _oj is None or attempt or stopped.wait(0.5):
+                        raise
             if sha.hexdigest() != digest:
                 path.unlink(missing_ok=True)
                 raise ValueError('Package checksum mismatch')
@@ -764,16 +942,35 @@ def prepared_wheels(lock):
             return None
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
-        paths = list(pool.map(fetch, wheels))
+        # Publish the verified reader as soon as it is usable. Do not block
+        # early input checks on the slowest of the other wheels.
+        if av_ready is not None:
+            wheels = sorted(wheels, key=lambda item: '/av-' not in item[0])
+        paths = []
+        for path in pool.map(fetch, wheels):
+            if av_ready is not None and path and path.name.startswith('av-') and not av_ready.done():
+                av_ready.set_result(path)
+            paths.append(path)
     return paths if all(paths) else None
 
 
+def _install_pip(*args, oj=False, timeout=300):
+    cmd = [sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check']
+    if oj:
+        run([*cmd, '--no-input', '--retries', '2', '--timeout', '20', *args], timeout=timeout)
+    else:
+        run([*cmd, *args])
+
+
 def install_packages(lock, paths):
+    oj = _oj is not None
+    if oj:
+        _oj_apt(_oj_runtime_tools())
     if paths:
         try:
-            run([sys.executable, '-m', 'pip', 'install', '--no-compile', '--no-index', '--no-deps',
-                 '--disable-pip-version-check', *paths])
-            run([sys.executable, '-c', 'import torch, torchvision, torchaudio, cv2, websocket, safetensors, aiohttp'])
+            _install_pip('--no-compile', '--no-index', '--no-deps', *paths, oj=oj)
+            run([sys.executable, '-c', 'import torch, torchvision, torchaudio, cv2, websocket, safetensors, aiohttp'],
+                timeout=90 if oj else None)
             return 'prepared'
         except (OSError, subprocess.CalledProcessError):
             pass
@@ -786,14 +983,14 @@ def install_packages(lock, paths):
     except importlib.metadata.PackageNotFoundError:
         installed = False
     if not installed:
-        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--index-url',
-             'https://download.pytorch.org/whl/cu130', *[f'{pkg}=={v}' for pkg, v in expected.items()]])
+        _install_pip('--index-url', 'https://download.pytorch.org/whl/cu130',
+                     *[f'{pkg}=={v}' for pkg, v in expected.items()], oj=oj, timeout=600)
     requirements = []
     for directory in REPOS:
         f = WORK / directory / 'requirements.txt'
         if f.exists():
             requirements += ['-r', str(f)]
-    run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '-c', pin, *requirements, 'websocket-client'])
+    _install_pip('-c', pin, *requirements, 'websocket-client', oj=oj)
     return 'fallback' if lock else 'standard'
 
 
@@ -806,8 +1003,7 @@ def install_oj_packages(manifest):
     requirements = [WORK / repo / 'requirements.txt' for repo in oj_repos(manifest)]
     args = [flag for f in requirements if f.is_file() for flag in ('-r', str(f))]
     if args:
-        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
-             '-c', constraints, *args])
+        _install_pip('-c', constraints, *args, oj=True)
 
 
 def check_oj_cuda():
@@ -850,44 +1046,110 @@ def setup(manifest):
             _oj.stage = 'hardware'
         start_stage('cuda')
         check_oj_cuda()
-    start_stage('packages')
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5 if _oj is not None else 4) as pool:
+        try:
+            setup_files(manifest, pool, elapsed)
+        except Exception as exc:
+            # Don't wait for another (possibly very slow) download before
+            # informing Vanta. A failed event enters the existing release path.
+            if _oj is not None:
+                _oj.failed(str(exc))
+                event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
+            pool.shutdown(wait=False, cancel_futures=True)
+            raise
+
+
+def setup_files(manifest, pool, elapsed):
     references = [('photo', 'photo.png'), ('video', 'guide.mp4')]
-    if _oj is not None:
-        # Avoid starting large transfers for malformed media or insufficient local scratch.
-        _oj.stage = 'packages'
-        ensure_tools()
-        if importlib.util.find_spec('PIL') is None:
-            run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', 'Pillow'])
-        _oj.stage = 'input'
+    lock = manifest.get('packages')
+    initial_free = None
+    av_ready = None
+
+    def tools():
+        begin = time.monotonic()
+        try:
+            ensure_tools(oj=True)
+        finally:
+            _oj.update(toolsMs=ms_since(begin))
+
+    def inputs():
         begin = time.monotonic()
         try:
             for key, filename in references:
+                if tools_ready.done() and tools_ready.exception():
+                    return
                 download(REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True)
         finally:
             _oj.update(inputMs=ms_since(begin))
+
+    def probe():
         _oj.stage = 'validation'
         begin = time.monotonic()
         try:
-            inspect_oj(manifest)
+            inspect_oj(manifest, initial_free)
         finally:
             _oj.update(probeMs=ms_since(begin))
         _oj.stage = 'packages'
+
+    def wheels():
+        try:
+            return prepared_wheels(lock, av_ready) if av_ready is not None else prepared_wheels(lock)
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+
+    if _oj is not None:
+        # CUDA has passed. Overlap OS tools, the pinned wheel cache and the
+        # reference transfer. Inputs never compete with the large models.
+        _oj.stage = 'input'
+        if not shutil.which('ffprobe') or importlib.util.find_spec('PIL') is None:
+            av_ready = concurrent.futures.Future()
+        tools_ready = pool.submit(tools)
+        media_ready = pool.submit(inputs)
+        packages = pool.submit(wheels)
+        start_stage('ojinputs')
+        concurrent.futures.wait([tools_ready, media_ready], return_when=concurrent.futures.FIRST_COMPLETED)
+        if tools_ready.done() and tools_ready.exception():
+            _oj.stage = 'packages'
+            tools_ready.result()
+        media_ready.result()
+        _oj.stage = 'validation'
+        if av_ready is not None:
+            if not tools_ready.done():
+                start_stage('ojtools')
+            concurrent.futures.wait([tools_ready, packages, av_ready], return_when=concurrent.futures.FIRST_COMPLETED)
+            if not tools_ready.done():
+                begin = time.monotonic()
+                paths = [av_ready.result()] if av_ready.done() else packages.result()
+                initial_free = early_oj_capacity(manifest, paths)
+                _oj.update(earlyProbeMs=ms_since(begin))
+            if initial_free is None:
+                _oj.stage = 'packages'
+                tools_ready.result()
+        if initial_free is None:
+            probe()
+        _oj.stage = 'packages'
+        _oj.update(modelDelayMs=elapsed())
         _oj.model_start = time.monotonic()
+    else:
+        start_stage('packages')
 
     def install():
-        lock = manifest.get('packages')
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            packages = pool.submit(prepared_wheels, lock)
-            prepare_tools(manifest)
+        if _oj is not None:
+            tools_ready.result()
+            if initial_free is not None:
+                probe()
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as installers:
+            pending = packages if _oj is not None else installers.submit(wheels)
+            if _oj is not None:
+                prepare_tools(manifest, tools_ready=True)
+            else:
+                prepare_tools(manifest)
             if is_oj(manifest):
                 repos = oj_repos(manifest)
-                list(pool.map(clone, repos.keys(), repos.values()))
+                list(installers.map(clone, repos.keys(), repos.values()))
             else:
-                list(pool.map(clone, node_repos(manifest)))
-            try:
-                paths = packages.result()
-            except (OSError, ValueError, TypeError, KeyError):
-                paths = None
+                list(installers.map(clone, node_repos(manifest)))
+            paths = pending.result()
         kind = install_packages(lock, paths)
         if is_oj(manifest):
             install_oj_packages(manifest)
@@ -903,9 +1165,10 @@ def setup(manifest):
         with _stats_lock:
             _stats.update(runtimeKind=kind, installMs=elapsed())
         if _oj is not None:
-            _oj.update(installMs=ms_since(_oj.model_start))
+            _oj.update(installMs=elapsed())
             _oj.stage = 'models'
-        start_stage('models')
+        else:
+            start_stage('models')
 
     def weight(url, path, checksum):
         reused = download(url, path, checksum, track=True)
@@ -923,40 +1186,68 @@ def setup(manifest):
             with z.open(entry) as f, target.open('wb') as out:
                 shutil.copyfileobj(f, out)
 
-    # Small authenticated inputs need not queue behind multi-GB weight files.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
-        jobs = [pool.submit(install), pool.submit(rife_weights)]
-        for m in manifest['models']:
-            jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
+    # Start the longest transfers first. Keep two slots for other files
+    # while installation and the two main transfers are in flight.
+    models = manifest['models']
+    if _oj is not None:
+        def priority(model):
+            name = model['path']
+            if name.startswith('diffusion_models/'):
+                return 0
+            if name.startswith('text_encoders/qwen3vl_32b'):
+                return 1
+            return 2 if name.startswith('checkpoints/') else 3
+        models = sorted(models, key=priority)
+
+    def submit(model):
+        return pool.submit(weight, model['url'], COMFY / 'models' / model['path'], model['sha256'])
+
+    installation = pool.submit(install)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as private:
+        jobs = [installation]
+        if _oj is not None:
+            jobs.extend(map(submit, models))
+            jobs.append(pool.submit(rife_weights))
+            start_stage('ojparallel')
+        else:
+            jobs.append(pool.submit(rife_weights))
+            jobs.extend(map(submit, models))
         models_pending = set(jobs[1:])
         if _oj is None:
             for key, filename in references:
-                jobs.append(inputs.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
-        for j in concurrent.futures.as_completed(jobs):
+                jobs.append(private.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
+        for job in concurrent.futures.as_completed(jobs):
             try:
-                j.result()
-                if j in models_pending:
-                    models_pending.remove(j)
-                    if not models_pending:
-                        if _oj is not None:
-                            _oj.update(modelMs=ms_since(_oj.model_start))
-                        with _stats_lock:
-                            _stats['modelMs'] = elapsed()
+                job.result()
             except Exception as exc:
-                # Inform the owner before other downloads finish draining.
                 for pending in jobs:
                     pending.cancel()
                 if _oj is not None:
-                    if j in models_pending:
+                    if job in models_pending:
                         _oj.stage = 'models'
                     else:
-                        _oj.update(installMs=ms_since(_oj.model_start))
-                    _oj.failed(str(exc))
-                stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
-                         'persiapan RIFE' if j is jobs[1] else
-                         'unduhan referensi' if j not in models_pending else 'unduhan model')
+                        _oj.update(installMs=elapsed())
+                        if _oj.stage in ('validation', 'disk'):
+                            raise
+                    stage = 'unduhan atau verifikasi model' if job in models_pending else 'instalasi program'
+                    raise RuntimeError(f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.') from exc
+                stage = ('instalasi dan pemeriksaan GPU' if job is installation else
+                         'persiapan RIFE' if job is jobs[1] else
+                         'unduhan model' if job in models_pending else 'unduhan referensi')
                 event('failed', f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.')
                 raise
+            if job is installation and _oj is not None and models_pending:
+                start_stage('models')
+            if job in models_pending:
+                models_pending.remove(job)
+                if not models_pending:
+                    duration = ms_since(_oj.model_start) if _oj is not None else elapsed()
+                    if _oj is not None:
+                        _oj.update(modelMs=duration)
+                        if not installation.done():
+                            start_stage('ojinstall')
+                    with _stats_lock:
+                        _stats['modelMs'] = duration
 
 
 def local(path):
@@ -1375,6 +1666,7 @@ def run_job():
         _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
         if manifest.get('spec', {}).get('revision') == OJ_CURRENT:
             _oj = OjMeasurements()
+            _oj.down_mbps = manifest.get('downMbps')
             _oj.observe_resources(device_report())
         setup(manifest)
         requests_stats = stats()

@@ -11,6 +11,10 @@ const messages = {
   fetch:'Mesin terhubung, mengambil program render',
   setup:'Program terhubung, menyiapkan lingkungan',
   packages:'Memasang dependensi dan menyiapkan model',
+  ojinputs:'Mengambil referensi dan menyiapkan program',
+  ojtools:'Menyiapkan alat pemeriksaan video',
+  ojparallel:'Menyiapkan program dan model bersamaan',
+  ojinstall:'Model siap, menyelesaikan pemasangan program',
   cuda:'Memeriksa GPU dan CUDA',
   models:'Menyiapkan model dan referensi',
   comfy:'Menjalankan ComfyUI',
@@ -33,7 +37,7 @@ const messages = {
   weights:'Unduhan atau verifikasi model gagal',
   hardware:'Pemeriksaan jumlah GPU atau CUDA gagal'
 };
-export const workerStages = new Set(['packages','cuda','models','comfy','ready']);
+export const workerStages = new Set(['packages','cuda','models','comfy','ready','ojinputs','ojtools','ojparallel','ojinstall']);
 export const bootFailures = new Set(['bootstrap','runtime','dependency','weights','hardware']);
 export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
 export function machineState(instance) {
