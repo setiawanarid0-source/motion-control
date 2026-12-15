@@ -5,6 +5,16 @@ const by=(key,dir='desc')=>[[key,dir],['inet_down','desc']];
 const splitKeys=['dph_total','inet_down','gpu_mem_bw','disk_bw','cpu_cores_effective','gpu_ram'];
 
 function split(query,rows,oj){
+  if(oj){
+    // A full, price-sorted 32 GB (or 40 GB, etc.) page can otherwise
+    // hide every higher class. Visit the unseen VRAM range first, even
+    // when every price and every bandwidth on the current page ties.
+    const range=query.gpu_ram;
+    const largest=Math.max(...rows.map(r=>Number(r?.gpu_ram)||0));
+    const next=oj.bands.find(b=>b.gte>Math.max(largest,range.gte) && b.gte<=range.lte);
+    if(next)return [{...query,gpu_ram:{...range,gte:next.gte}},
+      {...query,gpu_ram:{...range,lte:next.gte-1}}];
+  }
   for(const key of splitKeys){
     // A CPU range would silently exclude offers with unreported host stats.
     if(oj && key==='cpu_cores_effective')continue;
@@ -86,7 +96,10 @@ export async function inventoryPages(body,listings,minutes,oj=null){
     ]);
   }
   const width=oj?1:2;
-  for(let n=0;queue.length&&n<extraPages;n+=width){
+  // Keep the usual first request cheap. On saturated ranges allow enough
+  // partitions to reach the largest class even if lower ones are full.
+  const maxPages=oj?Math.max(extraPages,2*oj.bands.length):extraPages;
+  for(let n=0;queue.length&&n<maxPages;n+=width){
     if(throttled())break;
     await collect(queue.splice(0,width),true);
   }

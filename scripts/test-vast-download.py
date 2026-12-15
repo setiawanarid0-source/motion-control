@@ -288,6 +288,22 @@ class OpenJutsuWorkerTest(unittest.TestCase):
             self.addCleanup(p.stop)
         worker._oj = worker.OjMeasurements()
 
+    def test_cuda_failure_stops_before_reference_or_model_downloads(self):
+        for failure, message in (
+                (worker.subprocess.CalledProcessError(10, 'probe'), 'tidak tersedia'),
+                (worker.subprocess.CalledProcessError(11, 'probe'), 'Compute Capability 8.0'),
+                (worker.subprocess.CalledProcessError(12, 'probe'), 'komputasi CUDA'),
+                (worker.subprocess.TimeoutExpired('probe', 60), '60 detik')):
+            with self.subTest(message=message), patch.object(worker, 'download') as download, \
+                    patch.object(worker, 'ensure_tools') as install, patch.object(worker, 'event'), \
+                    patch.object(worker, 'start_stage') as start, patch.object(worker, 'run', side_effect=failure):
+                with self.assertRaisesRegex(RuntimeError, message):
+                    worker.setup(self.manifest)
+                start.assert_called_once_with('cuda')
+                self.assertEqual(worker._oj.stage, 'hardware')
+                install.assert_not_called()
+                download.assert_not_called()
+
     def test_bad_input_prevents_public_downloads(self):
         with patch.object(worker, 'download') as download, patch.object(worker, 'ensure_tools'), \
                 patch.object(worker, 'run'), patch.object(worker, 'inspect_oj', side_effect=ValueError('bad video')), \
@@ -381,6 +397,24 @@ class OpenJutsuWorkerTest(unittest.TestCase):
             inspect(size=(4096,64))
         with self.assertRaisesRegex(ValueError,'disk'):
             inspect(size=(3840,2160))
+
+    def test_webm_uses_video_duration_instead_of_audio_padding(self):
+        (self.folder / 'guide.mp4').write_bytes(bytes.fromhex('1a45dfa3'))
+        track = dict(codec_type='video', width=96, height=64, start_time='0.007',
+                     tags={'DURATION':'00:02:00.007000000', 'private':'not copied'})
+        header = {'streams':[{'codec_type':'audio'}, track], 'format':{'duration':'120.015'}}
+        with patch.object(worker, 'photo_dimensions', return_value=(96,64)), \
+                patch.object(worker.shutil, 'disk_usage', return_value=Mock(free=140*10**9)), \
+                patch.object(worker.subprocess, 'run', side_effect=lambda *a, **kw: Mock(stdout=worker.json.dumps(header))):
+            worker.inspect_oj(self.manifest)
+            probe = worker.json.loads((self.work / 'oj-probe.json').read_text())
+            self.assertEqual(probe['streams'][1]['duration'], '120')
+            self.assertNotIn('private', str(probe))
+            self.assertEqual(worker._oj.snapshot()['ojMetrics']['duration'], 120)
+            for tag in ('00:02:00.008000000', 'not a duration'):
+                track['tags']['DURATION'] = tag
+                with self.assertRaisesRegex(ValueError, 'Durasi'):
+                    worker.inspect_oj(self.manifest)
 
     @unittest.skipUnless(all(worker.shutil.which(n) for n in ('ffmpeg', 'ffprobe')) and
                          all(worker.importlib.util.find_spec(n) for n in ('numpy','PIL')),

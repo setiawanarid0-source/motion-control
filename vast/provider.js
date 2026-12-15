@@ -248,8 +248,9 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   if(spec.openJutsu){
     const available=selected.filter(o=>fitsBudget(o,maxMinutes,maxBudget));
     if(available.length)return ojChoices(available,scan);
-    if(scan && !scan.incomplete && provider.transferSummary){
-      // One count-only comparison on empty searches, never eligible for rent.
+    if(scan && !scan.incomplete && !scan.otherRates && provider.transferSummary){
+      // If Vast returned asks but all failed local checks, only compare counts.
+      // Never resurrect a rejected listing from another response.
       try{
         const other=await provider.transferSummary(spec,maxHour,excludedId,maxMinutes);
         if(other.checked)scan.otherRates=other;
@@ -427,10 +428,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     if (!Array.isArray(data.offers)) throw Error('Vast.ai tidak mengembalikan daftar penawaran.');
     return data.offers;
   }
-  // Only counts leave this comparison. Paid or unpriced listings cannot enter the rental path.
-  async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
-    const query=listingFilters(spec,maxHour,minutes);
-    const rows=spec.openJutsu?await ojListings({...query,limit:64}):await listings(query);
+  function transferCounts(rows,maxHour,excludedId,minutes) {
     const now=Date.now();
     let checked=0, paid=0, missing=0;
     for(const row of rows){
@@ -442,6 +440,11 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
       else if(!hasZeroRates(row))missing++;
     }
     return {checked,paid,missing};
+  }
+  async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
+    const query=listingFilters(spec,maxHour,minutes);
+    const rows=spec.openJutsu?await ojListings({...query,limit:64}):await listings(query);
+    return transferCounts(rows,maxHour,excludedId,minutes);
   }
   // Space out all OpenJutsu reads for this account, including a second
   // tab, stale-offer recovery and the final price recheck. Never replay rent.
@@ -494,6 +497,30 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
       const bands=target?[body.gpu_ram]:ojBands();
       const short=maxBudget>0 && maxHour*minutes/60>maxBudget;
       ({queries,batches,audit}=await inventoryPages(body,ojListings,minutes,{bands,short}));
+      if(!target && !audit.incomplete && batches.every(page=>page.value.length===0)){
+        // Reuse the existing comparison request when Vast returns no asks at all.
+        // If it contains a zero-rate ask, process the whole page through the same
+        // validation and duplicate checks. A conflicting price or rate still blocks it.
+        const comparison={...listingFilters(spec,maxHour,minutes),limit:64};
+        audit.requests++;
+        try{
+          const rows=await ojListings(comparison);
+          audit.otherRates=transferCounts(rows,maxHour,null,minutes);
+          if(rows.some(hasZeroRates)){
+            queries.push(comparison);
+            batches.push({status:'fulfilled',value:rows});
+            if(rows.length>=comparison.limit){
+              audit.incomplete=true;
+              audit.full++;
+              audit.capped++;
+            }
+          }
+        }catch(error){
+          audit.incomplete=true;
+          audit.failed++;
+          audit.throttled=error.providerStatus===429;
+        }
+      }
     }else if(spec.native1080 && !target && maxBudget>0){
       ({queries,batches,audit}=await inventoryPages(body,listings,minutes));
     }else{

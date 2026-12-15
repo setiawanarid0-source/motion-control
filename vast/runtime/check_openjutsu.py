@@ -63,7 +63,7 @@ assert hasattr(registered['RIFEInterpolation'], '_get_or_load_model')
 ok, error, outputs, problems = loop.run_until_complete(execution.validate_prompt('cpu-test', graph, ['84']))
 assert ok and set(outputs) == {'84'} and not problems, (error, problems)
 
-from custom_nodes.openjutsu_rife60.media import Source
+from custom_nodes.openjutsu_rife60.media import Source, export
 src = Source(folder / 'guide.mp4', folder, metadata=json.loads(Path(os.environ['VANTA_OJ_PROBE']).read_text()))
 try:
     plan = registered['OJPlan120']().build(
@@ -74,6 +74,21 @@ try:
     assert (measured['frames'], measured['outputFrames'], measured['h3Segments']) == (2880, 7200, 28)
     assert (measured['peakFrames'], measured['h3ModelFrames'], measured['h3Padding']) == (141, 3948, 15)
     assert (measured['photoWidth'], measured['photoHeight'], measured['hasAudio']) == (96, 64, False)
+
+    # Exercise both FFmpeg processes in the exact worker image. Only the H3
+    # generation and neural interpolation are simulated for this CPU check.
+    assembled = folder / 'synthetic-h3.mp4'
+    worker.run([*ff, 'testsrc2=size=96x64:rate=24', '-frames:v',
+                str(src.count + measured['h3Padding']), '-threads', '1', assembled])
+    phases = set()
+
+    def interpolate(a, b, t):
+        phases.add(t)
+        return a if t < .5 else b
+
+    final = export(src, assembled, folder / 'synthetic-60fps.mp4', interpolate)
+    assert phases == {.2, .4, .6, .8}
+    assert (final.count, final.rate, final.duration, final.audio) == (7200, 60, 120, False)
 finally:
     src.close()
-print('OpenJutsu Advanced Standard: validated 56 nodes, output 84, 28 segments for 120 seconds at 60 fps')
+print('OpenJutsu Advanced Standard: validated 56 nodes, output 84, 28 segments and synthetic 7200-frame MP4 at 60 fps')

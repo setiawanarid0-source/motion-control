@@ -14,6 +14,7 @@ const files=Object.fromEntries(['__init__.py','engine.py','media.py','advanced.a
 const pins=JSON.parse(read('sources.json'));
 const repos=Object.fromEntries(['swap','loop','prompt','kj','vfi'].map(id=>[id,pins[id]]));
 const digest=createHash('sha256').update(JSON.stringify({weights,files,repos})).digest('hex');
+const preFfmpegFix='bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732';
 
 export const isOJ=spec=>spec?.revision===ojRevision || spec?.revision===priorOJ;
 
@@ -103,7 +104,7 @@ export function ojDelivery(graph,spec){
     bound.spec.ojDigest='cb56d9ef685db8cd63f8dd297698709f02e09636de20c3b816bdbebf8262f85f';
   }
   if(!equal(bound.graph,graph)||Object.entries(bound.spec).some(([key,val])=>key!=='unprobed' && !equal(spec[key],val)))
-    throw Error('Konfigurasi OpenJutsu berubah. Cari GPU lagi agar referensi dan workflow sesuai.');
+    throw Object.assign(Error('Konfigurasi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.'),{status:409});
   if(!spec.unprobed){
     if(spec.revision===ojRevision)ojMeasurements(spec,spec);
     else ojPlan(spec,spec);
@@ -113,5 +114,8 @@ export function ojDelivery(graph,spec){
 
 export function ojManifest(graph,spec,offer){
   if((offer.gpuCount??1)!==1)throw Error('OpenJutsu memerlukan satu GPU.');
-  return {graph:ojDelivery(graph,spec),models:weights,openjutsu:{files,repos}};
+  // A worker already rented before the FFmpeg fix can still request its
+  // manifest. The graph is identical and must pass every other binding.
+  const bound=spec.revision===ojRevision && spec.ojDigest===preFfmpegFix?{...spec,ojDigest:digest}:spec;
+  return {graph:ojDelivery(graph,bound),models:weights,openjutsu:{files,repos}};
 }

@@ -4,8 +4,10 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:24, vramMB:23500, maxVramMB:96000-1,
-  diskGB:140, down:1000, up:1000, diskBW:600,
-  reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
+  diskGB:140, down:500, up:500, diskBW:600,
+  // Admit Ampere and newer. Driver support for the CUDA 13 worker image
+  // is independent of the card's compute capability (Vast uses SM x 100).
+  reliability:.97, computeCap:800, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;
 
@@ -13,11 +15,16 @@ export const ojReleaseSeconds=5;
 // decimal listings (e.g. 32560 and 32000 are the same 32 GB class). Keep
 // unusual smaller sizes in their own classes and exclude the entire 96 GB bin.
 const common=[24,32,40,48,64,80];
+const ecc48Min=44*1024;
 const lowMb=gb=>gb===24?ojMinimum.vramMB:Math.min(gb*1000,(gb-1)*1024);
 export function vramClass(mib,name){
   if(!Number.isFinite(mib) || mib<ojMinimum.vramMB || mib>ojMinimum.maxVramMB)return null;
   // Device reservations may leave less than 96,000 MiB usable on a nominal 96 GB card.
   if(typeof name==='string' && /\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(name))return null;
+  // ECC can leave only 46,068 MiB usable on a nominal 48 GB A40 or L40.
+  // Group these cards by capacity, retaining the reported MiB for the recheck.
+  if(mib>=ecc48Min && mib<=48*1024 && typeof name==='string' &&
+     /(?:^|[\s_-])(?:A40|L40S?)(?:$|[\s_-])/i.test(name))return 48;
   return common.find(gb=>mib>=lowMb(gb) && mib<=gb*1024) ??
     Math.max(24,Math.round(mib/1024));
 }
@@ -25,7 +32,8 @@ export function vramClass(mib,name){
 // A saturated scan can split on nominal VRAM class boundaries.
 // Final grouping always uses the actual per-card VRAM from the returned row.
 export function ojBands(){
-  const first=common.map(lowMb);
+  // Include ECC-reduced A40/L40 cards in the partition above a full 40 GB page.
+  const first=common.map(gb=>gb===48?ecc48Min:lowMb(gb));
   return first.map((gte,i)=>({gte,lte:first[i+1]?first[i+1]-1:ojMinimum.maxVramMB}));
 }
 

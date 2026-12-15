@@ -15,18 +15,18 @@ import {photoRequirements} from '../vast/photo-grid.js';
 const input={photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,hasAudio:true};
 const hash=data=>createHash('sha256').update(data).digest('hex');
 const options={workflow:'openjutsu',role:'the singer',resolution:'480p'};
-const fixture={id:42,machine_id:64,cpu_arch:'amd64',gpu_arch:'nvidia',num_gpus:1,gpu_name:'RTX 4090',
+const fixture={id:42,machine_id:64,cpu_arch:'amd64',gpu_arch:'nvidia',num_gpus:1,gpu_name:'RTX 3090',
   gpu_ram:24564,cpu_ram:128*1024,disk_space:140,disk_bw:600,cpu_cores_effective:12,
-  inet_down:1000,inet_up:1000,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
-  verification:'verified',verified:true,rentable:true,rented:false,compute_cap:890,cuda_max_good:13};
+  inet_down:500,inet_up:500,inet_down_cost:0,inet_up_cost:0,dph_total:.21,reliability:.99,
+  verification:'verified',verified:true,rentable:true,rented:false,compute_cap:860,cuda_max_good:13};
 const listings=[
-  {...fixture,id:41,machine_id:63,dph_total:.22,inet_down:8000},
+  {...fixture,id:41,machine_id:63,gpu_name:'RTX 4090',compute_cap:890,dph_total:.22,inet_down:8000,inet_up:1000},
   {...fixture,id:45,machine_id:89,gpu_name:'Oversized',gpu_ram:128*1024,dph_total:.01},
-  {...fixture,id:44,machine_id:88,gpu_name:'H100',gpu_ram:80*1024,dph_total:.82},
-  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.63,inet_down:2000,disk_space:320},
+  {...fixture,id:44,machine_id:88,gpu_name:'A100',compute_cap:800,gpu_ram:80*1024,dph_total:.82,inet_down:1000,inet_up:1000},
+  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',compute_cap:1200,gpu_ram:32560,dph_total:.63,inet_down:689,inet_up:875,disk_space:320},
   {...fixture,id:48,machine_id:93,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.01},
-  {...fixture,id:49,machine_id:94,inet_up:999.9,inet_down:4000,dph_total:.01},
-  {...fixture,id:50,machine_id:95,inet_down:999.9,inet_up:4000,dph_total:.01},
+  {...fixture,id:49,machine_id:94,inet_up:499.9,inet_down:4000,dph_total:.01},
+  {...fixture,id:50,machine_id:95,inet_down:499.9,inet_up:4000,dph_total:.01},
   {...fixture,id:46,machine_id:91,disk_bw:599.99,dph_total:.02},
   {...fixture,id:51,machine_id:96,disk_space:139.99,dph_total:.01},
   {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
@@ -60,6 +60,17 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
   assert.throws(()=>ojPlan({...input,duration:121,frames:2904,outputFrames:7260}));
   assert.throws(()=>ojPlan(input,{role:'x\nanother'}));
   assert.throws(()=>ojPlan(input,{resolution:'4k'}));
+});
+
+test('a rented pre-fix worker may fetch the updated exporter, stale quotes still require a fresh search',()=>{
+  const {graph,spec}=ojPlan({...input,duration:15,frames:360,outputFrames:900});
+  spec.ojDigest='bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732';
+  assert.throws(()=>ojDelivery(graph,spec),e=>e.status===409);
+  const manifest=ojManifest(graph,spec,{gpuCount:1});
+  assert.match(manifest.openjutsu.files['media.py'],/"-vsync", "passthrough"/);
+  assert.throws(()=>ojManifest(graph,{...spec,ojDigest:'f'.repeat(64)},{gpuCount:1}));
+  graph[20].inputs.steps=8;
+  assert.throws(()=>ojManifest(graph,spec,{gpuCount:1}));
 });
 
 function rentalClock(t){
@@ -279,7 +290,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
     assert.equal(q.spec.revision,ojRevision);
     hourlyOnly(q);
     assert.deepEqual(q.choices.map(x=>[x.vramClass,x.id]),[[24,42],[32,43],[80,44]]);
-    assert.deepEqual(q.choices.map(x=>[x.down,x.up]),[[1000,1000],[2000,1000],[1000,1000]]);
+    assert.deepEqual(q.choices.map(x=>[x.name,x.computeCap,x.down,x.up]),
+      [['RTX 3090',860,500,500],['RTX 5090',1200,689,875],['A100',800,1000,1000]]);
     assert.deepEqual(q.choices.map(x=>[x.disk,x.diskBW]),[[140,600],[140,600],[140,600]]);
     assert.deepEqual([q.choices[1].ram,q.choices[1].cores],[32,4]);
     assert.equal(q.choices[0].comparison.eligible,2);
@@ -492,12 +504,13 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.match(await page.locator('#vastOjLeaseHint').textContent(),/otomatis.*10 menit/i);
     const requirements=await page.locator('#vastOjRequirements').textContent();
     assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
+    assert.match(requirements,/CUDA ≥ 13 · Compute Capability ≥ 8\.0/);
     assert.match(requirements,/Disk 140 GB dengan kecepatan baca minimal 600 MB\/detik\./);
     assert.doesNotMatch(requirements,/\bRAM\b|\bCPU\b|2\.000 Mbps|cadangan|[25]00 Mbps/i);
     assert.equal(await page.locator('#vastOjRequirements').evaluate(d=>d.open),false);
     const network=page.locator('#vastOjSettings #vastOjNetwork');
     assert.ok(await network.isVisible());
-    assert.equal(await network.innerText(),'Unduh dan unggah masing-masing minimal 1.000 Mbps. Transfer gratis dua arah.');
+    assert.equal(await network.innerText(),'Unduh dan unggah masing-masing minimal 500 Mbps. Transfer gratis dua arah.');
     assert.equal(await page.locator('#vastSearch').innerText(),'Cari GPU');
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
@@ -528,7 +541,8 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.match(await page.locator('#vastLeaseNote').innerText(),/0,035 per 10 menit/);
     assert.match(await page.locator('#vastOjCoverage').innerText(),/Hasil sebagian.*4 dari 11 penawaran/);
     assert.doesNotMatch(await page.locator('#vastOjCoverage').innerText(),/cadangan/);
-    assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
+    assert.match(await page.locator('#vastGpuName').textContent(),/RTX 3090/);
+    assert.match(await page.locator('#vastHardware').textContent(),/Compute Capability 8\.6 · CUDA 13/);
     assert.match(await page.locator('#vastHardware').textContent(),/OpenJutsu/);
     assert.match(await page.locator('#vastHardware').textContent(),/48 GiB RAM · 4 vCPU/);
     assert.match(await page.locator('#vastHardware').textContent(),/140 GB · baca 600 MB\/detik/);
@@ -551,10 +565,12 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     h.inventory.length=0;
     for(const [scan,summary,detail] of [
       [{received:0,compatible:0},/belum mengirim penawaran/],
-      [{received:1,compatible:0,closest:{vramClass:80,down:500,up:2000,required:1000},
-        otherRates:{checked:64,paid:64,missing:0}},/unduh.*80 GB.*500 Mbps.*1\.000 Mbps/,/64 penawaran.*64 mengenakan biaya/],
-      [{received:1,compatible:0,closest:{vramClass:32,down:2000,up:999.99,required:1000,direction:'up'}},
-        /unggah.*32 GB.*999,99 Mbps.*1\.000 Mbps/],
+      [{received:0,compatible:0,otherRates:{checked:64,paid:60,missing:4}},
+        /64 penawaran.*gratis untuk transfer dua arah/,/60 mengenakan biaya transfer dan 4 belum mencantumkan/],
+      [{received:1,compatible:0,closest:{vramClass:80,down:450,up:2000,required:500},
+        otherRates:{checked:64,paid:64,missing:0}},/unduh.*80 GB.*450 Mbps.*500 Mbps/,/64 penawaran.*64 mengenakan biaya/],
+      [{received:1,compatible:0,closest:{vramClass:32,down:2000,up:499.99,required:500,direction:'up'}},
+        /unggah.*32 GB.*499,99 Mbps.*500 Mbps/],
       [{received:0,compatible:0,failed:2,incomplete:true},/Hasil sebagian/,/2 permintaan.*gagal/],
       [{received:0,compatible:0,failed:1,throttled:true},/Hasil sebagian/,/membatasi pencarian/],
       [{received:19,compatible:0,rejected:{network:14,transfer:5}},/19 penawaran/,/14 .*jaringan.*5 .*transfer/]
@@ -579,9 +595,9 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
       const valid=json.choices[0];
       valid.downloadFallback=true;
       json.offer={...valid,id:48,vramClass:96,vram:96};
-      json.choices.unshift(json.offer,{...valid,id:49,vramClass:48,vram:48,up:999.9},
-        {...valid,id:50,vramClass:40,vram:40,down:999.9},
-        {...valid,id:53,vramClass:64,vram:64,down:500,up:500},
+      json.choices.unshift(json.offer,{...valid,id:49,vramClass:48,vram:48,up:499.9},
+        {...valid,id:50,vramClass:40,vram:40,down:499.9},
+        {...valid,id:53,vramClass:64,vram:64,down:499,up:499},
         {...valid,id:54,vramClass:40,vram:40,disk:150,diskBW:1000},
         {...valid,id:55,vramClass:48,vram:48,disk:139.99},
         {...valid,id:56,vramClass:64,vram:64,diskBW:599.99},
@@ -595,12 +611,13 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.match(await coverage.innerText(),/gratis dua arah/);
     assert.doesNotMatch(await coverage.innerText(),/cadangan|2\.000 Mbps/i);
     assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>n.value)),['42','43','44']);
-    assert.match(await page.locator('#vastOjList').innerText(),/Unduh 1\.000 · unggah 1\.000 Mbps/);
+    assert.match(await page.locator('#vastOjList').innerText(),/Unduh 500 · unggah 500 Mbps/);
+    assert.match(await page.locator('#vastOjList').innerText(),/Unduh 689 · unggah 875 Mbps/);
     assert.ok(await generate.isHidden());
     await offers.first().check();
     assert.ok(await generate.isVisible());
     assert.match(await page.locator('#vastSelection').innerText(),/Pilihan Anda · 24 GB VRAM/);
-    assert.match(await page.locator('#vastSpecs').innerText(),/Unduh\s+1\.000 Mbps\s+Unggah\s+1\.000 Mbps/);
+    assert.match(await page.locator('#vastSpecs').innerText(),/Unduh\s+500 Mbps\s+Unggah\s+500 Mbps/);
     assert.equal(h.events.length,0);
     await page.locator('[data-workflow="vastAkatzE3"]').click();
     assert.ok(await page.locator('#vastOjSettings').isHidden());
@@ -611,7 +628,8 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     await page.locator('[data-workflow="vastOpenJutsu"]').click();
     await searchAndChoose(80);
     assert.doesNotMatch(await page.locator('#vastSelection').innerText(),/cadangan/);
-    assert.match(await page.locator('#vastGpuName').textContent(),/H100/);
+    assert.match(await page.locator('#vastGpuName').textContent(),/A100/);
+    assert.match(await page.locator('#vastHardware').textContent(),/Compute Capability 8\.0 · CUDA 13/);
     await page.locator('#vastOjLease summary').click();
     await page.locator('#vastOjMinutes').fill('90');
     assert.ok(await generate.isHidden());
