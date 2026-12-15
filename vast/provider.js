@@ -14,10 +14,11 @@ export function validLeaseMinutes(minutes, now=Date.now()) {
   return Number.isSafeInteger(minutes) && minutes>0 && Number.isFinite(new Date(now+minutes*60000).getTime());
 }
 export const PRICING_POLICY = 'hourly-free-transfer';
-// Only a budget-backed request may opt out of the per-machine price ceiling.
-// Infinity stays internal to the search. Persist null for an empty hourly field.
-export function hourlyLimit(maxHour,maxBudget) {
-  return maxHour ?? (maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
+// OpenJutsu uses the owner's selected offer as the price authorization.
+// The legacy hourly default applies only to other workflows. Infinity never
+// enters a saved quote or a Vast request body.
+export function hourlyLimit(maxHour,maxBudget,spec) {
+  return maxHour ?? (spec?.openJutsu || maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
 }
 export function rentalWindowMs(offer,maxMinutes,maxBudget,now=Date.now()) {
   const requested=maxMinutes*60000;
@@ -235,7 +236,7 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
 
 // Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
-  maxHour=hourlyLimit(maxHour,maxBudget);
+  maxHour=hourlyLimit(maxHour,maxBudget,spec);
   let scan;
   const eligible = (rows,cap) => {
     scan=rows.audit;
@@ -429,7 +430,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     return {checked,paid,missing};
   }
   async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES, maxBudget) {
-    maxHour ??= spec.openJutsu?hourlyLimit(maxHour,maxBudget):DEFAULT_MAX_HOUR;
+    maxHour ??= spec.openJutsu?Infinity:DEFAULT_MAX_HOUR;
     const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
     if(target){

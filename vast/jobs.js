@@ -157,7 +157,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires}) {
     const created=clock();
     const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
-      pricing:PRICING_POLICY,spec,offer,choices,maxHour:maxHour ?? (maxBudget==null?DEFAULT_MAX_HOUR:null),maxBudget,maxMinutes,sourceId,mediaExpires,
+      pricing:PRICING_POLICY,spec,offer,choices,maxHour:maxHour ?? (spec.openJutsu || maxBudget!=null?null:DEFAULT_MAX_HOUR),maxBudget,maxMinutes,sourceId,mediaExpires,
       photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
       label:'vanta-e3-'+id};
     return saveGraph(j,graph);
@@ -210,6 +210,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     const oj=j.spec.revision===ojRevision;
     if(j.spec.revision===priorOJ || (j.spec.openJutsu && !oj))
       throw bad('Versi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.',410);
+    if(oj && (j.maxBudget!=null || j.maxHour!=null))
+      throw bad('Penawaran OpenJutsu lama sudah tidak berlaku. Cari GPU lagi dengan referensi tersimpan.',409);
     if(oj && !refreshOnly && (version!==(j.quoteVersion || 1) || !Number.isSafeInteger(offerId) ||
        !j.choices?.some(o=>o.id===offerId)))throw bad('Pilih GPU dari penawaran terbaru.',409);
     if (version!==(j.quoteVersion || 1)) return j;
@@ -218,12 +220,12 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       throw bad('Periksa batas sewa lalu cari GPU lagi dengan referensi tersimpan.',410);
     if(j.pricing!==PRICING_POLICY){
       // Existing rentals keep their agreed deadline. Unused legacy quotes require a fresh approval.
-      save(j,{pricing:PRICING_POLICY,maxHour:j.maxHour ?? DEFAULT_MAX_HOUR,state:'expired',expires:0});
+      save(j,{pricing:PRICING_POLICY,maxHour:oj?null:(j.maxHour ?? DEFAULT_MAX_HOUR),state:'expired',expires:0});
       return await replaceOffer(j,'Pilih penawaran baru dengan transfer gratis.');
     }
     const selected=offerId===undefined ? j.offer : (j.choices || [j.offer]).find(o=>o.id===offerId);
     if(!selected)throw bad('Pilih GPU dari penawaran terbaru.',409);
-    const cap=hourlyLimit(j.maxHour,j.maxBudget);
+    const cap=hourlyLimit(j.maxHour,j.maxBudget,j.spec);
     if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,cap) || !fitsPhotoHardware(selected,j.spec) ||
         !fitsBudget(selected,j.maxMinutes,j.maxBudget,clock()))
       return await replaceOffer(j,'Penawaran sebelumnya perlu diperbarui.');
@@ -262,8 +264,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if(!fitsBudget(offer,j.maxMinutes,j.maxBudget,clock()))
       return await replaceOffer(j,oj?'Batas sewa tidak lagi sesuai. Periksa penawaran baru.':'Estimasi terbaru melebihi anggaran atau waktu yang tersedia.');
     const guard=!oj && j.maxBudget!=null?offer.estimate?.safety:null;
-    if(oj && Number.isFinite(credit) && credit<Math.min(j.maxBudget,offer.hour*(j.maxMinutes*60+offer.releaseSeconds)/3600))
-      throw bad('GPU belum disewa. Saldo Vast.ai kurang untuk batas sewa yang dipilih.',409);
+    // The initial lease timer is a safety stop, not a predicted bill.
+    if(oj && Number.isFinite(credit) && credit<=0)
+      throw bad('GPU belum disewa. Saldo Vast.ai habis.',409);
     if(!oj && Number.isFinite(credit) && credit<(guard?Math.min(j.maxBudget,guard.guardedCost):offer.estimatedCost))
       throw bad('GPU belum disewa. Saldo Vast.ai kurang dari perkiraan biaya penyelesaian video ini.',409);
     if(guard && limitedMargin(offer,j.maxMinutes,j.maxBudget,clock()) &&
@@ -416,7 +419,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function canStart(j) {
     return j.state==='boot' && j.startup==='inactive' && j.started && j.instance && !j.releasedAt &&
       !j.fetchAt && !j.lastWorker && !j.runningSince && !j.startRequestedAt && !j.verified &&
-      j.deadline-clock()>30000 && clock()-j.startupAt>=20000 && fitsLimits(j.offer,hourlyLimit(j.maxHour,j.maxBudget));
+      j.deadline-clock()>30000 && clock()-j.startupAt>=20000 && fitsLimits(j.offer,hourlyLimit(j.maxHour,j.maxBudget,j.spec));
   }
   function firstStartPending(j,row) {
     // Only complete an outstanding request to run. A legacy lease, an unknown
@@ -529,7 +532,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
       resources:j.resources,sampledMiB:j.sampledMiB,ojMetrics:j.ojMetrics,forecast:j.spec?.openJutsu?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
-      sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.maxBudget==null?DEFAULT_MAX_HOUR:null),availability:j.availability,
+      sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.spec.openJutsu || j.maxBudget!=null?null:DEFAULT_MAX_HOUR),availability:j.availability,
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,

@@ -23,12 +23,12 @@ const listings=[
   {...fixture,id:41,machine_id:63,dph_total:.22,inet_down:8000},
   {...fixture,id:45,machine_id:89,gpu_name:'Oversized',gpu_ram:128*1024,dph_total:.01},
   {...fixture,id:44,machine_id:88,gpu_name:'RTX PRO 6000',gpu_ram:96*1024,dph_total:.82},
-  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.33},
+  {...fixture,id:43,machine_id:65,gpu_name:'RTX 5090',gpu_ram:32560,dph_total:.63},
   {...fixture,id:46,machine_id:91,disk_bw:100,dph_total:.02},
   {...fixture,id:47,machine_id:92,num_gpus:2,dph_total:.01},
   fixture
 ];
-const terms={...options,maxBudget:.35,maxMinutes:30,includeAlternatives:true};
+const terms={...options,includeAlternatives:true};
 
 test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps export',()=>{
   assert.equal(ojRevision,'openjutsu-advanced-standard.1+vast-rife60.2');
@@ -75,7 +75,7 @@ function harness(t){
   },download:async(file,dest)=>{downloads.push(file.key);fs.writeFileSync(dest,files.get(file.key));},
     open:async key=>({body:Readable.from([files.get(key)]),contentLength:files.get(key).length}),
     verify:async(file)=>assert.equal(hash(files.get(file.key)),file.sha256)};
-  const provider={search:async(spec,_cap,target)=>inventory.filter(row=>!target||row.machine_id===target.machineId)
+  const provider={search:async(spec,cap,target)=>inventory.filter(row=>row.dph_total<=cap && (!target||row.machine_id===target.machineId))
       .map(row=>offerInfo(row,spec)).filter(Boolean),
     rent:async(o,_label,_url,bearer)=>{assert.equal(o.gpuCount,1);events.push('rent');rented.push(o);token=bearer;return 123;},
     listLabel:async()=>[],charges:async()=>null,destroy:async()=>events.push('release')};
@@ -138,6 +138,8 @@ function unprobed(x){
 }
 function hourlyOnly(job){
   assert.equal(job.forecast??null,null);
+  assert.equal(job.maxHour,null);
+  assert.equal(Object.hasOwn(job,'maxBudget'),false);
   for(const offer of [job.offer,...(job.choices||[])]){
     assert.equal(typeof offer.hour,'number');
     for(const key of ['estimatedSeconds','estimatedCost','estimate','setupMinutes','renderMinutes','recommendation'])
@@ -145,22 +147,50 @@ function hourlyOnly(job){
   }
 }
 
-test('OpenJutsu requires explicit limits and never substitutes another policy for an empty class list',async t=>{
+test('OpenJutsu needs no price or time input and never silently drops an old price limit',async t=>{
   const {h,upload,api,post,history}=await ownerApi(t);
   const source=await upload(fs.readFileSync(h.video(.5)));
   const restored=await (await fetch(api+'sources/'+source.id)).json();
   unprobed(restored);
-  for(const missing of ['maxMinutes','maxBudget']){
-    const response=await post('quotes',{...terms,sourceId:source.id,[missing]:undefined});
+  const minimal={workflow:'openjutsu',sourceId:source.id};
+  const response=await post('quotes',minimal);
+  const quote=await response.json();
+  assert.equal(response.status,201,JSON.stringify(quote));
+  hourlyOnly(quote);
+  assert.equal(quote.maxMinutes,60);
+  assert.equal(quote.spec.resolution,'1080p');
+  assert.deepEqual(quote.choices.map(x=>x.hour),[.21,.63,.82]);
+  for(const legacy of [{maxBudget:.35},{maxHour:.20},{maxBudget:1,maxHour:.7,maxMinutes:30}]){
+    const response=await post('quotes',{...minimal,...legacy});
+    assert.equal(response.status,409,await response.text());
+    const order=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',offerId:42,...legacy});
+    assert.equal(order.status,409,await order.text());
+  }
+  for(const maxMinutes of [0,-1,1.5,'invalid']){
+    const response=await post('quotes',{...minimal,maxMinutes});
     assert.equal(response.status,400,await response.text());
   }
-  // Only unsuitable, oversized or multi-GPU rows cost less than $0.20/h.
-  const rejected=await post('quotes',{...terms,sourceId:source.id,maxHour:.20});
+  // A tab with an old capped quote must explicitly re-search. Even a refresh
+  // must not turn it into a new quote with silently discarded limits.
+  const saved=h.studio.jobs.get(quote.id);
+  for(const legacy of [{maxBudget:.25,maxHour:null},{maxBudget:undefined,maxHour:.3}]){
+    h.studio.jobs.save(saved,legacy);
+    for(const refreshOnly of [true,false]){
+      const response=await post('jobs/'+quote.id+'/generate',{workflow:'openjutsu',offerId:42,refreshOnly});
+      assert.equal(response.status,409,await response.text());
+    }
+  }
+  // Keep only unsuitable, oversized or multi-GPU hosts.
+  h.inventory.splice(0,h.inventory.length,...h.inventory.filter(row=>[45,46,47].includes(row.id)));
+  const rejected=await post('quotes',{...terms,sourceId:source.id});
   assert.equal(rejected.status,200);
   const job=await rejected.json();
   assert.equal(job.state,'no_match');
   assert.equal(job.offer,undefined);
   assert.deepEqual(job.alternatives,[]);
+  const noMatch=await post('quotes',minimal);
+  assert.equal(noMatch.status,409);
+  assert.doesNotMatch((await noMatch.json()).error,/anggaran|batas tarif/i);
   assert.deepEqual(h.events,[]);
   assert.equal((await history()).total,0);
 });
@@ -205,7 +235,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   const lease=await started.json();
   assert.equal(started.status,202,JSON.stringify(lease));
   assert.equal(lease.offer.vramClass,32);
-  assert.equal(lease.deadline-lease.started,terms.maxMinutes*60000);
+  assert.equal(lease.offer.hour,.63);
+  assert.equal(lease.deadline-lease.started,60*60000);
   hourlyOnly(lease);
   assert.deepEqual(h.rented.map(x=>x.id),[43]);
   assert.deepEqual(h.events,['rent']);
@@ -270,6 +301,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.equal(record.verified,true);
   assert.ok(record.releasedAt>=record.started);
   assert.equal(record.offer.vramClass,32);
+  assert.equal(record.offer.hour,.63);
+  assert.equal(record.maxBudget,undefined);
   assert.equal(record.spec.revision,ojRevision);
   assert.equal(record.spec.outputFrames,30);
   assert.deepEqual([record.spec.sourceWidth,record.spec.sourceHeight,record.spec.sourceFps],[96,64,30]);
@@ -281,10 +314,26 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.equal(h.restart().jobs.ojHistory().records[0].state,'done');
 });
 
-test('stale class refresh, mandatory single-class selection, budget limit and failed worker telemetry',async t=>{
+test('a higher hourly rate requires another explicit choice, including above the old $0.40 ceiling',async t=>{
+  const {h,upload,quote,post}=await ownerApi(t);
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const q=await quote(source.id);
+  const order='jobs/'+q.id+'/generate';
+  h.inventory.find(row=>row.id===44).dph_total=.88;
+  const response=await post(order,{...options,offerId:44,quoteVersion:q.quoteVersion});
+  const fresh=await response.json();
+  assert.equal(response.status,200,JSON.stringify(fresh));
+  hourlyOnly(fresh);
+  assert.equal(fresh.quoteVersion,q.quoteVersion+1);
+  assert.equal(fresh.choices.find(o=>o.id===44).hour,.88);
+  assert.equal((await post(order,{...options,offerId:44,quoteVersion:q.quoteVersion})).status,409);
+  assert.deepEqual(h.events,[]);
+});
+
+test('stale class refresh, mandatory single-class selection, optional lease duration and failed worker telemetry',async t=>{
   const {h,upload,quote,post,worker,history}=await ownerApi(t);
   const source=await upload(fs.readFileSync(h.video(.5)));
-  const q=await quote(source.id,{maxBudget:.10,maxMinutes:90});
+  const q=await quote(source.id,{maxMinutes:90});
   const order='jobs/'+q.id+'/generate';
   // Simulate a disappearance between search and confirmation.
   h.inventory.splice(0,h.inventory.length,{...fixture});
@@ -303,7 +352,8 @@ test('stale class refresh, mandatory single-class selection, budget limit and fa
   const start=await post(order,{...options,offerId:42,quoteVersion:fresh.quoteVersion});
   const lease=await start.json();
   assert.equal(start.status,202,JSON.stringify(lease));
-  assert.equal(lease.deadline-lease.started,Math.floor(.10*3600000/fixture.dph_total)-5000);
+  hourlyOnly(lease);
+  assert.equal(lease.deadline-lease.started,90*60000);
   assert.ok((await worker(q.id,'event',{stage:'setup'})).ok);
   const failure=await worker(q.id,'event',{stage:'failed',detail:'Input rejected',
     ojMetrics:{inputMs:819,probeMs:17,failureCode:'input'}});
@@ -332,22 +382,31 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     assert.ok(await page.locator('#runningHubControls').isHidden());
     await page.locator('#referenceImage').setInputFiles(h.image);
     await page.locator('#videoReference').setInputFiles(h.video(7));
-    await page.locator('#vastOjRole').fill('the singer');
-    await page.locator('#vastOjSize').selectOption('480p');
-    assert.equal(await page.locator('#vastBudget').inputValue(),'');
-    assert.equal(await page.locator('#vastMinutes').inputValue(),'');
-    assert.ok(await page.locator('#vastAkatzGuide').isHidden());
+    const noPriceInputs=async()=>{
+      for(const id of ['vastBudget','vastMinutes','vastHour']){
+        assert.ok(await page.locator('#'+id).isHidden(),id);
+        assert.ok(await page.locator('#'+id).isDisabled(),id);
+      }
+      assert.ok(await page.locator('#vastAkatzGuide').isHidden());
+      assert.doesNotMatch(await page.locator('#vastControls').innerText(),/isi batas biaya|batas biaya total|tarif maksimum|USD per video/i);
+    };
+    const noCaps=data=>{
+      for(const key of ['maxBudget','maxHour'])assert.equal(Object.hasOwn(data,key),false,key);
+    };
+    await noPriceInputs();
+    assert.equal(await page.locator('#vastOjSize').inputValue(),'1080p');
+    assert.ok(await page.locator('#vastOjMinutes').isHidden());
+    assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
     assert.match(await page.locator('#vastOjRequirements').textContent(),/24–96 GB/);
-    assert.match(await page.locator('#vastTarget').textContent(),/Vast\.ai/);
-    await page.locator('#vastMinutes').fill('180');
-    await page.locator('#vastBudget').fill('5');
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
-    async function searchAndChoose(vram){
+    async function searchAndChoose(vram,minutes=60){
       const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
       await page.locator('#vastSearch').click();
       const result=await response;
+      noCaps(result.request().postDataJSON());
       assert.equal(result.status(),201,await result.text());
+      assert.equal((await result.json()).maxMinutes,minutes);
       await offers.first().waitFor();
       assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
         [['24','42'],['32','43'],['96','44']]);
@@ -356,6 +415,8 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
       assert.doesNotMatch(await page.locator('#vastOjList').textContent(),/tercepat|paling hemat|paling seimbang|estimasi waktu/i);
       await page.locator('#vastOjList input[data-vram="'+vram+'"]').check();
       await generate.waitFor();
+      await noPriceInputs();
+      assert.match(await page.locator('#vastSpecs').innerText(),new RegExp(minutes+' menit'));
     }
     await searchAndChoose(24);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX 4090/);
@@ -364,15 +425,26 @@ test('mobile browser keeps inputs, drops stale offers, and routes Generate to Op
     await page.locator('[data-workflow="vastAkatzE3"]').click();
     assert.ok(await page.locator('#vastOjSettings').isHidden());
     assert.ok(await page.locator('#vastGenerate').isHidden());
+    assert.ok(await page.locator('#vastOjLease').isHidden());
+    await page.locator('#vastBudget').fill('0.10');
+    await page.locator('#vastHour').fill('0.25');
     await page.locator('[data-workflow="vastOpenJutsu"]').click();
     await searchAndChoose(96);
     assert.match(await page.locator('#vastGpuName').textContent(),/RTX PRO 6000/);
+    await page.locator('#vastOjLease summary').click();
+    await page.locator('#vastOjMinutes').fill('90');
+    assert.ok(await generate.isHidden());
+    await searchAndChoose(32,90);
     await page.locator('#vastOjRole').fill('front dancer');
     assert.ok(await page.locator('#vastGenerate').isHidden());
-    await searchAndChoose(32);
+    await searchAndChoose(32,90);
     const response=page.waitForResponse(res=>res.url().endsWith('/generate'));
     await page.locator('#vastGenerate').click();
-    const job=await (await response).json();
+    const result=await response;
+    noCaps(result.request().postDataJSON());
+    const job=await result.json();
+    assert.equal(job.deadline-job.started,90*60000);
+    assert.equal(job.offer.hour,.63);
     assert.equal(job.spec.role,'front dancer');assert.equal(job.spec.revision,ojRevision);
     assert.deepEqual(h.rented.map(x=>x.id),[43]);
     assert.deepEqual(h.events,['rent']);assert.equal(h.files.size,2);
