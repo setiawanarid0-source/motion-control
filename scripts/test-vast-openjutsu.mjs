@@ -708,3 +708,105 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.deepEqual(h.events,['rent','release']);
     assert.deepEqual(errors,[]);
   });
+
+test('tablet OpenJutsu refresh searches again and survives an older history response',
+  {skip:!process.env.VANTA_TEST_CHROMIUM,timeout:60000},async t=>{
+    const {chromium}=await import('playwright-core');
+    const h=harness(t),url=await h.start();
+    const browser=await chromium.launch({executablePath:process.env.VANTA_TEST_CHROMIUM,headless:true,args:['--no-sandbox','--disable-dev-shm-usage']});
+    t.after(()=>browser.close());
+    const page=await browser.newPage({viewport:{width:1280,height:800},hasTouch:true});
+    await page.clock.install();
+    page.setDefaultTimeout(8000);
+    const errors=[],calls=[];
+    page.on('pageerror',error=>errors.push(error.message));
+    page.on('request',req=>{
+      if(req.method()==='POST' && req.url().startsWith(url+'/api/vast/'))
+        calls.push(new URL(req.url()).pathname.split('/').pop());
+    });
+    await page.route('**/*',route=>route.request().url().startsWith(url)?route.continue():route.abort());
+    await page.goto(url+'/?workflow=openjutsu');
+    await page.locator('#referenceImage').setInputFiles(h.image);
+    await page.locator('#videoReference').setInputFiles(h.video(7));
+    const search=page.locator('#vastSearch'),offers=page.locator('#vastOjList input');
+    const feedback=page.locator('#vastFeedback'),generate=page.locator('#vastGenerate');
+    const current=()=>page.evaluate(()=>sessionStorage.getItem('vanta.vast.selectedQuote'));
+    await search.tap();
+    await offers.first().waitFor();
+    await offers.first().check();
+    assert.ok(await generate.isVisible());
+    const firstId=await current();
+    assert.ok(firstId);
+    assert.match(await feedback.innerText(),/Pencarian selesai pukul .* WIB/);
+    assert.match(await page.locator('#vastOjList').innerText(),/RTX 3090 · Mesin #64/);
+    assert.equal(await search.innerText(),'Perbarui penawaran');
+
+    // A status poll starts during the search and returns its earlier snapshot last.
+    const post=Promise.withResolvers(),snapshot=Promise.withResolvers(),history=Promise.withResolvers();
+    await page.route('**/api/vast/quotes',async r=>{await post.promise;await r.continue();},{times:1});
+    await page.route('**/api/vast/jobs',async r=>{
+      const response=await r.fetch();
+      snapshot.resolve();
+      await history.promise;
+      await r.fulfill({response});
+    },{times:1});
+    await search.tap();
+    assert.ok(await search.isDisabled());
+    assert.equal(await search.getAttribute('aria-busy'),'true');
+    assert.equal(await search.innerText(),'Mencari ulang GPU…');
+    assert.ok(await generate.isHidden());
+    const poll=page.evaluate(()=>window.vantaVast.refresh());
+    await snapshot.promise;
+    post.resolve();
+    await offers.first().waitFor();
+    const freshId=await current();
+    assert.ok(freshId && freshId!==firstId);
+    history.resolve();
+    await poll;
+    assert.equal(await current(),freshId,'a stale job list must not discard the new quote');
+    assert.equal(await search.getAttribute('aria-busy'),'false');
+    assert.match(await feedback.innerText(),/Diperbarui pukul .* WIB.*masih sama/);
+    assert.equal(await offers.count(),3);
+    assert.equal(await page.locator('#vastOjList input:checked').count(),0);
+    assert.ok(await generate.isHidden());
+    assert.deepEqual(calls.filter(x=>x!=='device'),['sources','quotes','quotes']);
+
+    async function refreshOffers(expected){
+      const id=await current();
+      const response=page.waitForResponse(r=>r.url()===url+'/api/vast/quotes');
+      await search.tap();
+      const result=await response;
+      assert.equal(result.status(),201);
+      const next=await result.json();
+      await feedback.filter({hasText:expected}).waitFor();
+      assert.notEqual(next.id,id);
+      assert.equal(await current(),next.id);
+      assert.ok(next.choices.every(o=>o.ingress===0 && o.egress===0));
+      assert.ok(await generate.isHidden());
+    }
+    const row=h.inventory.find(r=>r.id===42);
+    Object.assign(row,{id:72,machine_id:79});
+    await refreshOffers(/Pilihan mesin berubah/);
+    assert.match(await page.locator('#vastOjList').innerText(),/RTX 3090 · Mesin #79/);
+    row.dph_total=.20;
+    await refreshOffers(/Tarif berubah/);
+    await page.reload();
+    await offers.first().waitFor();
+    await page.clock.fastForward('11:00');
+    assert.ok(await offers.first().isDisabled());
+    assert.equal(await search.innerText(),'Perbarui penawaran');
+    // Any positive transfer charge disqualifies the previous winner on refresh.
+    row.inet_up_cost=.001;
+    await refreshOffers(/Pilihan mesin berubah/);
+    assert.match(await page.locator('#vastOjList').innerText(),/RTX 4090 · Mesin #63/);
+    for(const r of h.inventory)r.inet_down_cost=.001;
+    await search.tap();
+    await feedback.filter({hasText:'Belum ada penawaran'}).waitFor();
+    assert.equal(await current(),null);
+    assert.equal(await offers.count(),0);
+    assert.equal(await search.innerText(),'Cari GPU lagi');
+    assert.deepEqual(calls.filter(x=>x!=='device'),['sources',...Array(6).fill('quotes')]);
+    assert.equal(h.files.size,2);
+    assert.equal(h.rented.length,0);
+    assert.deepEqual(errors,[]);
+  });

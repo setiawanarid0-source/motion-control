@@ -271,6 +271,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxBudget,maxMinutes,
       autoExtend:!!options && req.body.autoExtend===true});
+    if(watch && options){
+      // Record the completed market read without logging the source, job or account.
+      const scan=offer.comparison?.scan;
+      console.info('OpenJutsu offers',JSON.stringify({requests:scan?.requests,received:scan?.received,
+        compatible:scan?.compatible,partial:scan?.incomplete,
+        choices:choices.map(({vramClass,machineId,hour})=>({vramClass,machineId,hour}))}));
+    }
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
