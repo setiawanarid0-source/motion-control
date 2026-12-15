@@ -204,7 +204,7 @@
                   <label for="vastOjMinutes">Durasi sewa (menit)
                     <input id="vastOjMinutes" type="number" inputmode="numeric" value="60" placeholder="60" min="1" step="1" aria-describedby="vastOjLeaseHint">
                   </label>
-                  <p id="vastOjLeaseHint">Waktu sewa mencakup persiapan dan pengiriman MP4. Perpanjangan perlu persetujuan Anda.</p>
+                  <p id="vastOjLeaseHint">Waktu sewa mencakup persiapan hingga pengiriman MP4. Jika tugas masih berjalan dan mesin tersedia, Vanta memperpanjang sewa otomatis setiap 10 menit. Anda bisa menghentikannya kapan saja.</p>
                 </details>
               </section>
               <p id="vastPhotoTarget" role="status" hidden></p>
@@ -532,11 +532,11 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261215-oj-network500" defer></script>
+  <script src="/vast-akatz.js?v=20261215-oj-auto-lease" defer></script>
   <script src="/app.js?v=20261215-oj-hourly" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
-  <aside id="vastDecisions" aria-label="Keputusan biaya render" hidden></aside>
+  <aside id="vastDecisions" aria-label="Pemberitahuan dan keputusan sewa GPU" hidden></aside>
 </body>
 </html>
 
