@@ -4,7 +4,7 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:24, vramMB:23500, maxVramMB:96000-1,
-  diskGB:150, down:500, up:500, diskBW:1000,
+  diskGB:150, down:1000, up:1000, diskBW:1000,
   reliability:.97, computeCap:890, cuda:13, activationGiB:17, provisional:true
 });
 export const ojReleaseSeconds=5;

@@ -12,6 +12,7 @@ import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, D
 import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { photoRequirements } from './photo-grid.js';
+import { ojMinimum } from './oj-market.js';
 import {textureDelivery} from './texture-e.js';
 import {ojRevision,priorOJ,isOJ,ojRecipe,ojSettings,ojDelivery,ojManifest,prepareOJ} from './openjutsu.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
@@ -396,12 +397,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   if(watch && !override && configured() && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
      env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
     setTimeout(async()=>{
-      const marker=path.join(dir,'.oj-availability-bidirectional-500-v1');
+      const marker=path.join(dir,`.oj-availability-${ojMinimum.down}-${ojMinimum.up}-v1`);
       try{fs.writeFileSync(marker,'',{flag:'wx',mode:0o600});}catch{return;}
       try{
         const {spec}=ojRecipe();
         const {choices=[],availability}=await findGpuOptions(provider,spec,null,DEFAULT_MINUTES);
         console.info('OpenJutsu inventory check',JSON.stringify({
+          minimumMbps:{down:ojMinimum.down,up:ojMinimum.up},
           options:choices.map(o=>({gpu:o.name,vram:o.vramClass,down:o.down,up:o.up,hour:o.hour,
             storageHour:o.storageHour,ram:o.ram,cores:o.cores,eligible:o.comparison?.eligible,
             free:o.ingress===0 && o.egress===0})),
