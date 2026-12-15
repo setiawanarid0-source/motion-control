@@ -1,5 +1,6 @@
+import {setTimeout as delay} from 'node:timers/promises';
 import {inventoryPages} from './inventory.js';
-import {fitsOJ,ojBands,ojChoices,ojReleaseSeconds,vramClass} from './oj-market.js';
+import {fitsOJ,ojBands,ojChoices,ojFallbackMbps,ojReleaseSeconds,vramClass} from './oj-market.js';
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
@@ -246,7 +247,16 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
   if(spec.openJutsu){
     const available=selected.filter(o=>fitsBudget(o,maxMinutes,maxBudget));
-    if(available.length)return ojChoices(available,scan);
+    const preferred=available.filter(o=>!o.downloadFallback);
+    if(preferred.length)return ojChoices(preferred,scan);
+    if(available.length)return ojChoices(available,{...scan,downloadFallback:true});
+    if(scan && !scan.incomplete && provider.transferSummary){
+      // One count-only comparison on empty searches, never eligible for rent.
+      try{
+        const other=await provider.transferSummary(spec,maxHour,excludedId,maxMinutes);
+        if(other.checked)scan.otherRates=other;
+      }catch{ /* The primary search result stands on its own. */ }
+    }
     return {availability:{checked:selected.length,scan,incomplete:!!scan?.incomplete,
       market:marketSnapshot(selected,true)},alternatives:[]};
   }
@@ -332,7 +342,7 @@ function availableUntil(row, now) {
   return Math.min(relative,absolute);
 }
 
-export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
+export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now(),fallback=false) {
   if (!o || typeof o!=='object')return null;
   const until=availableUntil(o,now);
   if (!hasZeroRates(o) || !(until>=now+minutes*60000)) return null;
@@ -355,6 +365,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   const memory = Number(o.cpu_ram);
   const offer = {
     ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram)),verified:true,
+      ...(fallback && Number(o.inet_down)<n.down?{downloadFallback:true}:{}),
       gpuArch:String(o.gpu_arch).toLowerCase(),cuda:Number(o.cuda_max_good),computeCap:Number(o.compute_cap),
       releaseSeconds:ojReleaseSeconds}:{}),
     ...(Number.isFinite(until)?{availableUntil:until}:{}),
@@ -369,7 +380,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   return spec.openJutsu && !fitsOJ(offer,n)?null:offer;
 }
 
-export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
+export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], waitForSlot=delay) {
   async function api(method, path, body) {
     const key = getKey();
     if (!key) throw Object.assign(Error('Hubungkan akun Vast.ai untuk mencari GPU.'), {status:503});
@@ -417,10 +428,13 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   // Only counts leave this comparison. Paid or unpriced listings cannot enter the rental path.
   async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
-    const rows=await listings(listingFilters(spec,maxHour,minutes));
+    const query=listingFilters(spec,maxHour,minutes);
+    if(spec.openJutsu)query.inet_down={gte:ojFallbackMbps};
+    const rows=spec.openJutsu?await ojListings({...query,limit:64}):await listings(query);
     const now=Date.now();
     let checked=0, paid=0, missing=0;
     for(const row of rows){
+      if(!row || typeof row!=='object')continue;
       const hour=rentalRate(row);
       if(row.id===excludedId || !(hour>0 && hour<=maxHour) || !(availableUntil(row,now)>=now+minutes*60000))continue;
       checked++;
@@ -429,9 +443,39 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     return {checked,paid,missing};
   }
+  // Space out all OpenJutsu reads for this account, including a second
+  // tab, stale-offer recovery and the final price recheck. Never replay rent.
+  let pendingLookup=Promise.resolve(),nextLookup=0;
+  function ojListings(query){
+    const task=pendingLookup.then(async()=>{
+      const wait=nextLookup-Date.now();
+      if(wait>0)await waitForSlot(wait);
+      nextLookup=Date.now()+1100;
+      try{return await listings(query);}
+      catch(error){
+        if(error.providerStatus===429)nextLookup=Date.now()+3000;
+        throw error;
+      }
+    });
+    pendingLookup=task.then(()=>{},()=>{});
+    return task;
+  }
   async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES, maxBudget) {
     maxHour ??= spec.openJutsu?Infinity:DEFAULT_MAX_HOUR;
+    // A fallback choice must be reconfirmed against the whole market.
+    // A missing host, a failed page or a rate limit never proves that the
+    // preferred tier is empty.
+    const host=spec.openJutsu && target?.downloadFallback?undefined:target;
+    const first=await searchPass(spec,maxHour,host,minutes,maxBudget,false);
+    if(!spec.openJutsu || host || first.length || first.audit?.incomplete || first.audit?.malformed)return first;
+    const second=await searchPass(spec,maxHour,undefined,minutes,maxBudget,true);
+    second.audit.primaryRequests=first.audit.requests;
+    second.audit.primaryReceived=first.audit.received;
+    return second;
+  }
+  async function searchPass(spec,maxHour,target,minutes,maxBudget,fallback) {
     const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
+    if(fallback)body.inet_down={gte:ojFallbackMbps};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
     if(target){
       body.machine_id={eq:target.machineId};
@@ -462,7 +506,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
       // Short listings count only when their stated uptime covers the budget-limited lease.
       const bands=target?[body.gpu_ram]:ojBands();
       const short=maxBudget>0 && maxHour*minutes/60>maxBudget;
-      ({queries,batches,audit}=await inventoryPages(body,listings,minutes,{bands,short}));
+      ({queries,batches,audit}=await inventoryPages(body,ojListings,minutes,{bands,short}));
     }else if(spec.native1080 && !target && maxBudget>0){
       ({queries,batches,audit}=await inventoryPages(body,listings,minutes));
     }else{
@@ -470,10 +514,19 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     const offers = new Map(), blocked=new Set(), now=Date.now();
     const seen=new Map(), rates=new Set(), below=new Set(), n=needs(spec);
+    const invalid=new Set();
+    let malformed=0;
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     for (const [index,batch] of batches.entries()) {
       if (batch.status!=='fulfilled') continue;
-      for (const row of batch.value) {
+      for (let row of batch.value) {
+        if(spec.openJutsu){
+          // Canonical decimal IDs from a JSON gateway must deduplicate with
+          // numeric IDs. A malformed row counts as received, never as rentable.
+          const id=row?.id;
+          if(typeof id==='string' && /^[1-9][0-9]{0,15}$/.test(id))row={...row,id:Number(id)};
+          if(!Number.isSafeInteger(row?.id) || row.id<=0){malformed++;continue;}
+        }
         if(!row || typeof row!=='object')continue;
         // Contradictory pages must not turn a paid or unpriced ask into a free one.
         const price=rentalRate(row);
@@ -484,19 +537,21 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
         }
         if(!hasZeroRates(row) || !Number.isFinite(price) ||
             (offers.has(row.id) && offers.get(row.id).hour!==price)){
+          if(spec.openJutsu && hasZeroRates(row))invalid.add(row.id);
           blocked.add(row.id);
           offers.delete(row.id);
           continue;
         }
         if(blocked.has(row.id))continue;
         const short=queries[index].duration.lt!=null;
-        const offer = offerInfo(row,spec,short || audit?0:minutes,now);
+        const offer = offerInfo(row,spec,short || audit?0:minutes,now,fallback);
         if(spec.openJutsu){
           // The same ask may appear in a parent and a partition. A changed
           // GPU or a failed minimum invalidates the ask on every page.
           const prior=offers.get(row.id);
           if(!offer || !fitsBudget(offer,minutes,maxBudget,now) || (prior &&
               (prior.machineId!==offer.machineId || prior.name!==offer.name || prior.vram!==offer.vram))){
+            if(prior && offer)invalid.add(row.id);
             blocked.add(row.id);
             offers.delete(row.id);
             continue;
@@ -512,12 +567,38 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
         'Tarif mesin, disk, atau transfer gratis tidak bisa dikonfirmasi.'),{providerIssue:'quoteChanged',status:409});
     const failed=batches.find((batch,i)=>batch.status==='rejected' && queries[i].duration.lt==null);
     if(!offers.size && failed && !audit)throw failed.reason;
+    // A preferred offer may have appeared between reads. Never mix the
+    // two speeds or let a cheaper fallback displace a preferred machine.
+    if(fallback && [...offers.values()].some(o=>!o.downloadFallback)){
+      for(const [id,o] of offers)if(o.downloadFallback)offers.delete(id);
+    }
     const result=[...offers.values()].sort(compareOffers);
     if(audit){
       const free=[...seen.keys()].filter(id=>!rates.has(id));
       const low=free.filter(id=>below.has(id)&&!offers.has(id)).length;
       if(spec.openJutsu){
-        result.audit={...audit,received:seen.size,free:free.length,low,compatible:result.length};
+        // Count each distinct listing once, using only a primary reason.
+        // In particular a rejected page is not an empty marketplace.
+        const rejected={invalid:malformed,transfer:0,hardware:0,network:0,disk:0,availability:0};
+        let closest;
+        const required=fallback?ojFallbackMbps:n.down;
+        for(const [id,row] of seen){
+          if(offers.has(id))continue;
+          if(rates.has(id))rejected.transfer++;
+          else if(invalid.has(id))rejected.invalid++;
+          else if(!(row.disk_space>=n.diskGB && row.disk_bw>=n.diskBW))rejected.disk++;
+          else if(!(row.inet_down>=n.down && row.inet_up>=n.up)){
+            rejected.network++;
+            const down=rateValue(row.inet_down),gb=vramClass(Number(row.gpu_ram));
+            if(gb && row.inet_up>=n.up && down>0 && down<required && (!closest || down>closest.down))
+              closest={vramClass:gb,down,required};
+          }
+          else if(!(availableUntil(row,now)>=now+rentalWindowMs({openJutsu:true,hour:rentalRate(row)},minutes,maxBudget,now)))rejected.availability++;
+          else rejected.hardware++;
+        }
+        result.audit={...audit,received:seen.size+malformed,free:free.length,low,compatible:result.length,
+          rejected,malformed,downloadFallback:result[0]?.downloadFallback===true,
+          ...(closest && !result.length?{closest}:{})};
         return result;
       }
       // Compare the former formula on the *same* 1080 grid. Do not infer

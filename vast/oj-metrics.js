@@ -124,7 +124,7 @@ function snapshot(j){
     spec[key]=valid(s[key]) || (key==='hasAudio' && typeof s[key]==='boolean')?s[key]:metrics[key];
     delete metrics[key];
   }
-  const offer={name:hardware(o.name),cpu:hardware(o.cpu),cpuArch:o.cpuArch==='amd64'?o.cpuArch:undefined,
+  const offer={downloadFallback:o.downloadFallback===true,name:hardware(o.name),cpu:hardware(o.cpu),cpuArch:o.cpuArch==='amd64'?o.cpuArch:undefined,
     gpuArch:o.gpuArch==='nvidia'?o.gpuArch:undefined,
     machineId:/^\d{1,18}$/.test(String(o.machineId))?o.machineId:undefined,
     ...numeric(o,['vramClass','vram','gpuCount','ram','cores','disk','diskBW','down','up','memoryBandwidth','dlperf',

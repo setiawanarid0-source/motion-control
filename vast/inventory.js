@@ -26,7 +26,9 @@ function split(query,rows){
 // Prove coverage on the primary partition only. The extra orderings also
 // find candidates when Vast limits a page or throttles an individual query.
 export async function inventoryPages(body,listings,minutes,oj=null){
-  const base={...body,limit:pageSize};
+  // The deployed /bundles endpoint may truncate at 64 even for limit=100.
+  const limit=oj?64:pageSize;
+  const base={...body,limit};
   const batch=[], queue=[];
   let failed=0, full=0, unresolved=0;
   async function collect(queries,partition=false){
@@ -38,7 +40,7 @@ export async function inventoryPages(body,listings,minutes,oj=null){
         failed++;
         continue;
       }
-      if(result.value.length<pageSize)continue;
+      if(result.value.length<limit)continue;
       full++;
       if(!partition)continue;
       const pair=split(query,result.value);
@@ -46,12 +48,21 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       else unresolved++;
     }
   }
+  const throttled=()=>batch.some(b=>b.result.reason?.providerStatus===429);
   if(oj){
-    // Keep all OpenJutsu hardware gates on every request. Search disjoint
-    // VRAM bands, then split saturated pages without relaxing either bound.
-    const queries=oj.bands.map(gpu_ram=>({...base,gpu_ram}));
-    if(oj.short)queries.push({...base,duration:{gte:1,lt:minutes*60}});
-    await collect(queries,true);
+    // A single request covers all VRAM classes even when Vast only accepts
+    // the first lookup. Only partition a full page, never burst per class.
+    await collect([base],true);
+    if(full && oj.bands.length>1){
+      queue.length=0;
+      unresolved=0;
+      // Split at the 32 GB boundary first so a full 24 GB page cannot
+      // obscure every larger card. Subsequent splits retain both bounds.
+      const pivot=oj.bands[1].gte;
+      queue.push({...base,gpu_ram:{gte:pivot,lte:base.gpu_ram.lte}},
+        {...base,gpu_ram:{gte:base.gpu_ram.gte,lte:pivot-1}});
+    }
+    if(oj.short && !failed)await collect([{...base,duration:{gte:1,lt:minutes*60}}],true);
   }else{
     const wide={...base};
     delete wide.gpu_ram;
@@ -64,7 +75,6 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       {...base,duration:{gte:1,lt:minutes*60},order:by('gpu_mem_bw')}
     ],true);
   }
-  const throttled=()=>batch.some(b=>b.result.reason?.providerStatus===429);
   if(!oj && (failed || full) && !throttled()){
     await collect([
       {...base,num_gpus:{eq:1},order:by('dlperf')},
@@ -73,11 +83,12 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       {...base,order:[['inet_down','desc'],['disk_bw','desc']]}
     ]);
   }
-  for(let n=0;queue.length&&n<extraPages;n+=2){
+  const width=oj?1:2;
+  for(let n=0;queue.length&&n<extraPages;n+=width){
     if(throttled())break;
-    await collect(queue.splice(0,2),true);
+    await collect(queue.splice(0,width),true);
   }
   const capped=unresolved+queue.length;
   return {queries:batch.map(b=>b.query),batches:batch.map(b=>b.result),
-    audit:{requests:batch.length,failed,full,capped,incomplete:Boolean(failed||capped)}};
+    audit:{requests:batch.length,failed,full,capped,...(oj?{throttled:throttled()}:{}),incomplete:Boolean(failed||capped)}};
 }

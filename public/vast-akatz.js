@@ -395,9 +395,13 @@
         list.append(row);
       }
       const coverage=job.offer.comparison?.scan;
-      message('OjCoverage',(coverage?.incomplete?'Hasil sebagian. ':'')+
-        (coverage?.received!=null?number(coverage.received)+' penawaran diperiksa. ':'')+
-        'Tarif termasuk disk. Transfer gratis dua arah.',!!coverage?.incomplete);
+      const partial=!!(coverage?.incomplete || coverage?.failed || coverage?.throttled);
+      const fallback=coverage?.downloadFallback===true || choices.some(o=>o.downloadFallback===true);
+      const checked=coverage?.received>0 && coverage.compatible!=null?
+        number(coverage.compatible)+' dari '+number(coverage.received)+' penawaran memenuhi syarat. ':'';
+      const priority=fallback?'Tidak ada GPU dengan unduhan ≥ 2.000 Mbps yang lolos pencarian ini. Pilihan cadangan mulai 500 Mbps. ':'';
+      message('OjCoverage',(partial?'Hasil sebagian. ':'')+priority+checked+
+        'Tarif termasuk disk. Transfer gratis dua arah.',partial || fallback);
       message('OjExpires',expired?'Penawaran kedaluwarsa. Tekan Perbarui penawaran.':
         'Berlaku hingga '+when(job.expires)+'.',expired);
       showChoices(null);
@@ -414,10 +418,11 @@
     el('Selected').hidden=!ojPicked;
     if(ojPicked){
       const o=job.offer;
-      el('Selection').removeAttribute('data-warning');
-      el('Selection').textContent='Pilihan Anda · '+o.vramClass+' GB VRAM';
+      el('Selection').toggleAttribute('data-warning',o.downloadFallback===true);
+      el('Selection').textContent=(o.downloadFallback?'Pilihan cadangan':'Pilihan Anda')+' · '+o.vramClass+' GB VRAM';
       el('GpuName').textContent=gpuName(o);
-      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Waktu sewa awal',job.maxMinutes+' menit']]);
+      pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],
+        ['Waktu sewa awal',job.maxMinutes+' menit']]);
       el('LeaseNote').textContent='Sewa dimulai saat Anda menekan Generate. Pemeriksaan video di Vast.ai tetap bisa dikenai biaya jika video tidak valid.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],['Pemeran di video',job.spec.role||'Otomatis'],
         ['Foto',job.spec.photoName],['Video',job.spec.videoName],...offerRows(o).slice(1),
@@ -585,20 +590,51 @@
     area.append(elem('p','Referensi tetap tersimpan. Mengisi batas hanya mengubah formulir.'));
     area.hidden=false;controls();
   }
+  function showOjNoMatch(result,area){
+    const scan=result.availability?.scan ?? result.offer?.comparison?.scan;
+    const partial=!!(result.availability?.incomplete || scan?.incomplete || scan?.failed || scan?.throttled);
+    const received=scan?.received;
+    let summary='Belum ada penawaran yang bisa dipilih.';
+    const other=scan?.otherRates;
+    const near=scan?.closest;
+    if(near && !scan.compatible)
+      summary='GPU '+number(near.vramClass)+' GB dengan transfer gratis hanya mencapai '+number(near.down)+' Mbps. Syarat unduh '+number(near.required)+' Mbps.';
+    else if(!received && other?.checked && other.checked===other.paid+other.missing)
+      summary='Dari '+number(other.checked)+' penawaran dengan spesifikasi yang sesuai, tidak ada yang terkonfirmasi gratis untuk transfer dua arah.';
+    else if(received>0 && scan.compatible===0)
+      summary='Dari '+number(received)+' penawaran yang diperiksa, belum ada yang memenuhi syarat.';
+    else if(received===0)
+      summary='Vast.ai belum mengirim penawaran untuk pencarian ini.';
+    message('Feedback',(partial?'Hasil sebagian. ':'')+summary+' GPU belum disewa.',partial);
+    if(received>0 && !near){
+      const reasons={transfer:'tanpa konfirmasi transfer gratis',hardware:'tidak memenuhi spesifikasi mesin',
+        network:'tidak memenuhi syarat jaringan',disk:'tidak memenuhi syarat disk',
+        availability:'tidak tersedia cukup lama',invalid:'memiliki data yang tidak valid'};
+      const rejected=Object.entries(reasons).filter(([key])=>scan.rejected?.[key]>0)
+        .sort(([a],[b])=>scan.rejected[b]-scan.rejected[a])
+        .map(([key,label])=>number(scan.rejected[key])+' '+label);
+      if(rejected.length)area.append(elem('p',rejected.join(' · ')));
+      else if(scan.free===0)area.append(elem('p','Transfer gratis dua arah belum terkonfirmasi.'));
+    }
+    if(received>0 && other?.paid+other?.missing>0){
+      const costs=[other.paid?number(other.paid)+' mengenakan biaya transfer':'',
+        other.missing?number(other.missing)+' belum mencantumkan tarif transfer lengkap':''].filter(Boolean);
+      area.append(elem('p','Dari '+number(other.checked)+' penawaran yang diperiksa dengan syarat jaringan penuh, '+costs.join(' dan ')+'.'));
+    }
+    if(partial){
+      const reason=scan?.throttled?'Vast.ai membatasi pencarian sehingga sebagian permintaan gagal. ':
+        scan?.failed>0?number(scan.failed)+' permintaan ke Vast.ai gagal. ':'';
+      area.append(elem('p',reason+'Coba lagi nanti dengan referensi yang sama.'));
+    }
+    area.hidden=!area.childElementCount;
+    controls();
+  }
   function showNoMatch(result) {
     showQuote(null);
     noMatch=true;
     const area=el('Options');
     area.replaceChildren();
-    if(openJutsu){
-      const scan=result.availability?.scan;
-      message('Feedback',(scan?.incomplete || result.availability?.incomplete?'Hasil sebagian. ':'')+
-        'Belum ada GPU 24–96 GB yang memenuhi syarat dan batas sewa. GPU belum disewa.');
-      if(scan?.received!=null)area.append(elem('p',number(scan.received)+' penawaran diperiksa. Referensi dan batas sewa tetap tersimpan.'));
-      area.hidden=!area.childElementCount;
-      controls();
-      return;
-    }
+    if(openJutsu)return showOjNoMatch(result,area);
     if(result.photoTarget?.requirements){
       const t=result.photoTarget;
       area.append(elem('p','Target '+t.width+' × '+t.height+' · '+hardwareText(t.requirements)+'. Resolusi tetap. GPU belum disewa.'));
@@ -912,13 +948,22 @@
       if(savedSource && target?.width && target?.height)
         rememberSource({...savedSource,openJutsu,resolution:openJutsu?el('OjSize').value:undefined,width:target.width,height:target.height,native1080:target.native1080,
           photoWidth:target.photoWidth,photoHeight:target.photoHeight});
-      if(job.state==='no_match'){showNoMatch(job);followMarket(job,terms,version);return;}
+      if(job.state==='no_match'){
+        showNoMatch(job);
+        // A single OpenJutsu search already requests several VRAM ranges.
+        // Repeating the batch automatically can trigger Vast's rate limit.
+        if(!openJutsu)followMarket(job,terms,version);
+        return;
+      }
+      if(openJutsu && (job.state!=='quoted' || !job.offer || !job.choices?.length))
+        throw Error('Data penawaran belum lengkap. Coba cari GPU lagi.');
       showQuote(job,'Sewa baru dimulai setelah Anda menekan Generate.');
     }catch(error){
       if(version===inputVersion){
         if(error.status===410)rememberSource(null);
-        else if(previous && previous.expires>Date.now())showQuote(previous);
-        message('Feedback',error.message,true);
+        else if(!openJutsu && previous && previous.expires>Date.now())showQuote(previous);
+        message('Feedback',openJutsu && error.status===429?
+          'Vast.ai sedang membatasi permintaan. Tunggu sebentar lalu cari GPU lagi.':error.message,true);
       }
     }
     finally{busy=false;controls();}

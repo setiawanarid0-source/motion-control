@@ -243,6 +243,11 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       return await replaceOffer(j,e.message,selected.id);
     }
     let match=matchSelection(targeted,selected,cap);
+    if(oj && selected.downloadFallback){
+      if(targeted.some(o=>!o.downloadFallback))
+        return await replaceOffer(j,'GPU dengan unduhan minimal 2.000 Mbps kini tersedia.',undefined,targeted);
+      if(!match.offer)return await replaceOffer(j,match.reason,undefined,targeted);
+    }
     if(!match.offer && targeted.some(o=>String(o.machineId)===String(selected.machineId)))
       return await replaceOffer(j,match.reason);
     if(!match.offer){
@@ -258,6 +263,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     }
     if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat diperiksa.');
     const current=match.offer;
+    if(oj && current.downloadFallback && (!selected.downloadFallback || current.down<selected.down))
+      return await replaceOffer(j,'Kecepatan unduh berubah. Periksa kembali pilihan GPU.');
     if(!fitsPhotoHardware(current,j.spec) || (oj && current.vramClass!==selected.vramClass))
       return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
     const offer=oj?current:estimateOffer(current,j.spec,provider.jobHistory?.());
