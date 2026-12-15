@@ -3,7 +3,7 @@
 // before knowing its duration. The worker checks the actual source after fetch.
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
-  vramGiB:24, vramMB:23500, maxVramMB:96000-1,
+  vramGiB:16, vramMB:15800, maxVramMB:96000-1,
   diskGB:140, down:500, up:500, diskBW:400,
   // Admit Ampere and newer. Driver support for the CUDA 13 worker image
   // is independent of the card's compute capability (Vast uses SM x 100).
@@ -15,12 +15,17 @@ export const ojReleaseSeconds=5;
 // decimal listings (e.g. 32560 and 32000 are the same 32 GB class). Keep
 // unusual smaller sizes in their own classes and exclude the entire 96 GB bin.
 const common=[24,32,40,48,64,80];
+// Vast reports usable memory after device reservations. Add just the 16 GB
+// tier, keeping the original threshold for the existing 24+ GB inventory.
+const band16=Object.freeze({gte:ojMinimum.vramMB,lte:16*1024});
+const nominal24=23500;
 const ecc48Min=44*1024;
-const lowMb=gb=>gb===24?ojMinimum.vramMB:Math.min(gb*1000,(gb-1)*1024);
+const lowMb=gb=>gb===24?nominal24:Math.min(gb*1000,(gb-1)*1024);
 export function vramClass(mib,name){
   if(!Number.isFinite(mib) || mib<ojMinimum.vramMB || mib>ojMinimum.maxVramMB)return null;
   // Device reservations may leave less than 96,000 MiB usable on a nominal 96 GB card.
   if(typeof name==='string' && /\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(name))return null;
+  if(mib<nominal24)return mib<=band16.lte?16:null;
   // ECC can leave only 46,068 MiB usable on a nominal 48 GB A40 or L40.
   // Group these cards by capacity, retaining the reported MiB for the recheck.
   if(mib>=ecc48Min && mib<=48*1024 && typeof name==='string' &&
@@ -34,7 +39,7 @@ export function vramClass(mib,name){
 export function ojBands(){
   // Include ECC-reduced A40/L40 cards in the partition above a full 40 GB page.
   const first=common.map(gb=>gb===48?ecc48Min:lowMb(gb));
-  return first.map((gte,i)=>({gte,lte:first[i+1]?first[i+1]-1:ojMinimum.maxVramMB}));
+  return [band16,...first.map((gte,i)=>({gte,lte:first[i+1]?first[i+1]-1:ojMinimum.maxVramMB}))];
 }
 
 export function fitsOJ(o,n=ojMinimum){

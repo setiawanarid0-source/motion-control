@@ -279,6 +279,29 @@ test('OpenJutsu rejects stale clients and quotes that never authorized automatic
   assert.deepEqual(h.events,[]);
 });
 
+test('HTTP explicitly selecting 16 GB keeps the 1080p OpenJutsu and RIFE graph on a mocked worker',async t=>{
+  const {h,root,upload,quote,post}=await ownerApi(t);
+  h.inventory.push({...fixture,id:61,machine_id:101,gpu_name:'RTX 5080',compute_cap:1200,
+    gpu_ram:16376,dph_total:.18,cpu_ram:undefined,cpu_cores_effective:undefined});
+  const source=await upload(fs.readFileSync(h.video(.5)));
+  const q=await quote(source.id,{resolution:'1080p'});
+  assert.deepEqual(q.choices.map(o=>[o.vramClass,o.id]),[[16,61],[24,42],[32,43],[80,44]]);
+  const order='jobs/'+q.id+'/generate';
+  const request={...orderOptions,quoteVersion:q.quoteVersion,resolution:'1080p'};
+  assert.equal((await post(order,request)).status,409);
+  assert.deepEqual(h.events,[]);
+  const response=await post(order,{...request,offerId:61});
+  const result=await response.json();
+  assert.equal(response.status,202,JSON.stringify(result));
+  assert.deepEqual(h.rented.map(o=>[o.id,o.vramClass,o.disk]),[[61,16,140]]);
+  const manifest=await (await fetch(root+'/api/vast-worker/'+q.id+'/manifest',{headers:h.auth})).json();
+  assert.equal(manifest.spec.resolution,'1080p');
+  assert.equal(manifest.graph[20].inputs.resolution,'1080p');
+  assert.equal(manifest.graph[61].class_type,'H3GreyMannequins');
+  assert.equal(manifest.graph[84].class_type,'OJRife60Export');
+  assert.equal(manifest.models.length,7);
+});
+
 test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and persistent measurements',async t=>{
   const setTime=rentalClock(t);
   const {h,root,api,post,upload,quote,worker,history}=await ownerApi(t);
@@ -526,7 +549,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.match(await page.locator('#vastOjLease summary').innerText(),/60/);
     assert.match(await page.locator('#vastOjLeaseHint').textContent(),/otomatis.*10 menit/i);
     const requirements=await page.locator('#vastOjRequirements').textContent();
-    assert.match(requirements,/minimal 24 GB dan kurang dari 96 GB/);
+    assert.match(requirements,/VRAM 16 GB atau 24 GB hingga di bawah 96 GB/);
     assert.match(requirements,/CUDA ≥ 13 · Compute Capability ≥ 8\.0/);
     assert.match(requirements,/keandalan (?:≥|minimal) 95%/i);
     assert.match(requirements,/Disk 140 GB dengan kecepatan baca minimal 400 MB\/detik\./);
@@ -538,7 +561,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     assert.equal(await page.locator('#vastSearch').innerText(),'Cari GPU');
     const generate=page.locator('#vastGenerate');
     const offers=page.locator('#vastOjList input[name="vastOjOffer"]');
-    async function searchAndChoose(vram,minutes=60){
+    async function searchAndChoose(vram,minutes=60,extra=[]){
       const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
       await page.locator('#vastSearch').click();
       const result=await response;
@@ -547,7 +570,7 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
       assert.equal((await result.json()).maxMinutes,minutes);
       await offers.first().waitFor();
       assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
-        [['24','42'],['32','43'],['80','44']]);
+        [...extra,['24','42'],['32','43'],['80','44']]);
       assert.equal(await page.locator('#vastOjList input:checked').count(),0);
       assert.ok(await generate.isHidden());
       assert.doesNotMatch(await page.locator('#vastOjList').textContent(),/tercepat|paling hemat|paling seimbang|estimasi waktu/i);
@@ -559,6 +582,14 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
       assert.ok(await note.isVisible());
       assert.match(await note.innerText(),/perpanjangan otomatis.*10 menit/i);
     }
+    const small={...fixture,id:61,machine_id:106,gpu_name:'RTX 4080',compute_cap:890,gpu_ram:15800,dph_total:.17};
+    h.inventory.push(small,{...small,id:62,machine_id:107,gpu_ram:16384,dph_total:.12,inet_up_cost:.001});
+    await searchAndChoose(16,60,[['16','61']]);
+    assert.match(await page.locator('#vastSelection').innerText(),/Pilihan Anda · 16 GB VRAM/);
+    assert.match(await page.locator('#vastGpuName').innerText(),/RTX 4080/);
+    assert.match(await page.locator('#vastOjList label').filter({hasText:'16 GB VRAM'}).innerText(),/1080p belum teruji.*VRAM habis/);
+    assert.equal(h.events.length,0);
+    h.inventory.splice(-2);
     h.inventory.audit={received:listings.length,compatible:4,incomplete:true,failed:1};
     Object.assign(h.inventory.find(row=>row.id===42),{cpu_ram:48*1024,cpu_cores_effective:4});
     await searchAndChoose(24);
@@ -630,6 +661,11 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
         {...valid,id:58,vramClass:48,vram:48,reliability:1.001},
         {...valid,id:59,vramClass:40,vram:40,reliability:'0.95'},
         {...valid,id:60,vramClass:40,vram:40,reliability:undefined},
+        {...valid,id:61,vramClass:16,vram:15799/1024},
+        {...valid,id:62,vramClass:16,vram:16385/1024},
+        {...valid,id:63,vramClass:20,vram:20},
+        {...valid,id:64,vramClass:16,vram:16,up:499.9},
+        {...valid,id:65,vramClass:16,vram:16,egress:.001},
         {...valid,id:51,vramClass:48,vram:96000/1024},
         {...valid,id:52,name:'RTX PRO 6000',vramClass:90,vram:90});
       await route.fulfill({response,json});
