@@ -354,7 +354,8 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
       [o.reliability,o.reliability2].some(v=>v!=null && !(rateValue(v)>=n.reliability && rateValue(v)<=1))))return null;
   if((spec.openJutsu || spec.motionBytes) && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
       (o.verification!=null && o.verification!=='verified') ||
-      ((o.reliability2??o.reliability)!=null && !(Number(o.reliability2??o.reliability)>=.97)) || !(Number(o.inet_down)>0) ||
+      (!spec.openJutsu && (o.reliability2??o.reliability)!=null && !(Number(o.reliability2??o.reliability)>=.97)) ||
+      !(Number(o.inet_down)>0) ||
       (!spec.openJutsu && !(Number(coreCount)>0)) || !String(o.gpu_name??'').trim()))return null;
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
