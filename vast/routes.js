@@ -372,6 +372,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
     if(isOJ(j.spec))return res.json({
       revision:j.spec.revision,packages,gpuCount:1,hostRamGiB:j.offer.ram??null,cpuCores:j.offer.cores??null,
+      downMbps:j.offer.down??null,
       memoryProfile:MEMORY_PROFILE,compact16:false,spec:j.spec,...ojManifest(graph,j.spec,j.offer),
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}
     });

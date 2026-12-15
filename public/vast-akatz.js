@@ -27,13 +27,24 @@
     boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
     releasing:'Melepas GPU',done:'MP4 diterima · GPU dilepas',failed:'Gagal'};
+  function modelTraffic(bytes){
+    if(!bytes)return 'Menunggu data unduhan';
+    const size=bytes>=1e9?number(bytes/1e9)+' GB':bytes>=1e6?number(bytes/1e6)+' MB':
+      bytes>=1000?number(bytes/1000)+' KB':number(bytes)+' byte';
+    return size+' diunduh';
+  }
+  function beforeModels(s){
+    return ['setup','cuda','ojinputs','ojtools'].includes(s?.code) &&
+      !s.preparation?.done && !s.preparation?.bytes;
+  }
   function stageLabel(job){
     if(ojJob(job) && job.state==='render')return 'OpenJutsu · Melacak pemeran dan merender H3';
     const s=job.startup;
     if(!s || !['boot','setup'].includes(job.state))return phase[job.state] || job.state;
     const p=s.preparation;
+    if(ojJob(job) && beforeModels(s))return s.label;
     if(job.state==='setup' && p && p.done<p.total)
-      return s.label+' · '+p.done+'/'+p.total+' berkas · '+number(p.bytes/1e9)+' GB diunduh';
+      return s.label+' · '+p.done+'/'+p.total+' berkas · '+modelTraffic(p.bytes);
     return s.label;
   }
   const stamp=t=>new Date(t).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'});
@@ -1283,9 +1294,10 @@
     if(!p)return [];
     const mode={prepared:'paket terverifikasi',fallback:'pemasangan cadangan',standard:'pemasangan standar'};
     const elapsed=ms=>ms<60000?number(ms/1000)+' detik':number(ms/60000)+' menit';
-    const rows=[['Model dan RIFE',p.done+'/'+p.total+' berkas siap · '+p.cached+' dari cache · '+number(p.bytes/1e9)+' GB diunduh']];
+    const rows=[['Model dan RIFE',p.done+'/'+p.total+' berkas siap · '+p.cached+' dari cache'+
+      (p.bytes || p.done<p.total?' · '+modelTraffic(p.bytes):'')]];
     if(p.done<p.total && p.mbps!=null)rows.push(['Unduhan model saat ini',p.mbps>0?number(p.mbps)+' Mbps':'Belum ada data baru']);
-    if(p.parallel)rows.push(['Unduhan paralel',p.parallel+' model besar']);
+    if(p.parallel)rows.push(['Unduhan paralel',p.parallel+' model besar selesai']);
     if(p.installMs)rows.push(['Program siap dalam',elapsed(p.installMs)+(mode[p.runtimeKind]?' · '+mode[p.runtimeKind]:'')]);
     if(p.modelMs)rows.push(['Model siap dalam',elapsed(p.modelMs)]);
     if(p.installMs && p.modelMs)rows.push(['Waktu persiapan','Program dan model disiapkan bersamaan. Waktunya tidak dijumlahkan.']);
@@ -1319,7 +1331,8 @@
       m.sourceWidth+' × '+m.sourceHeight,m.sourceFps?number(m.sourceFps)+' FPS':'',
       m.duration?number(m.duration)+' detik':''].filter(Boolean).join(' · ')]);
     if(s.h3Segments)rows.push(['Segmen H3',String(s.h3Segments)]);
-    const timings={inputMs:'Pengambilan input',probeMs:'Pemeriksaan video',decodeMs:'Dekode video',
+    const timings={inputMs:'Pengambilan input',toolsMs:'Persiapan alat sistem',probeMs:'Pemeriksaan video',
+      modelDelayMs:'Jeda sebelum mulai menyiapkan model',firstByteMs:'Waktu tunggu data model pertama',decodeMs:'Dekode video',
       samMs:'Pelacakan SAM',h3Ms:'Render H3',exportMs:'Ekspor RIFE dan MP4'};
     for(const [key,label] of Object.entries(timings)){
       const ms=m[key];
@@ -1354,7 +1367,7 @@
         ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000))]),
       ...(!ojJob(job) && job.charges==null?[['Estimasi sejauh ini pada tarif penuh',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')]]:[]),
       ...(job.startup?.log?.length?[['Riwayat persiapan',job.startup.log.map(e=>stamp(e.at)+' · '+e.label).join('\n')]]:[]),
-      ...preparationRows(job.startup?.preparation),
+      ...(ojJob(job) && beforeModels(job.startup)?[]:preparationRows(job.startup?.preparation)),
       ...(!job.releasedAt?[['Tagihan tercatat Vast.ai',billText(job)]]:[]),
       ...(job.lastContact?[['Kontak terakhir',when(job.lastContact)]]:[]),
       ...(job.alert?[['Peringatan sewa',job.alert.message]]:[]),

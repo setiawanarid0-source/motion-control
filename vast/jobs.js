@@ -358,7 +358,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
           }
           if(!next.runtimeKind && ['prepared','fallback','standard'].includes(report.runtimeKind))
             next.runtimeKind=report.runtimeKind;
-          if(Number.isSafeInteger(report.parallel) && report.parallel>0 && report.parallel<=Math.min(2,done-cached))
+          // Cumulative files completed by multipart download, not active connections.
+          if(Number.isSafeInteger(report.parallel) && report.parallel>0 && report.parallel<=Math.min(j.spec.openJutsu?3:2,done-cached))
             next.parallel=Math.max(next.parallel||0,report.parallel);
           // Rate is measured on model traffic only. Ignore short intervals and late reports.
           if(prev && prev.done<total && j.downloadAt && now-j.downloadAt>=5000 && bytes>=prev.bytes){

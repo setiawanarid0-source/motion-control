@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from fractions import Fraction as F
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess as sp
@@ -19,8 +20,22 @@ TARGET_FPS = 60
 AUDIO_RATE = 48000
 MAX_SECONDS = 120
 PAD = 16  # One less than the 17-frame increment of H3.
-FF = ("ffmpeg", "-nostdin", "-loglevel", "error", "-y")
-LOCAL = ("-protocol_whitelist", "file", "-threads", "3")
+
+
+def _thread_budget():
+    # The worker computes this once per process from CPU affinity, quota and share.
+    try:
+        return max(1, min(16, int(os.environ.get("VANTA_FFMPEG_THREADS", "4"))))
+    except ValueError:
+        return 4
+
+
+# FFmpeg's automatic sizing can see the entire host. Limit each pool separately
+# so decoding and format conversion stay small while x264 runs alongside RIFE.
+THREADS = _thread_budget()
+FF = ("ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-filter_threads", str(min(THREADS, 3)))
+LOCAL = ("-protocol_whitelist", "file", "-threads", str(min(THREADS, 3)))
+RAW_THREADS = str(min(THREADS, 2))
 
 
 def nearest(seconds, rate):
@@ -46,7 +61,7 @@ class Info:
 def probe(path, data=None):
     if data is None:
         data = json.loads(sp.check_output([
-            "ffprobe", "-v", "error", "-protocol_whitelist", "file", "-show_streams",
+            "ffprobe", "-v", "error", *LOCAL, "-show_streams",
             "-print_format", "json", str(path)
         ]))
     streams = data["streams"]
@@ -130,7 +145,7 @@ class Source:
             raise RuntimeError(f"Ruang temp kurang. Cache RGB perlu sekitar {needed / 1e9:.2f} GB di luar checkpoint H3.")
         sp.run([*FF, *self.local, "-i", str(self.path), "-map", "0:V:0", "-an",
                 "-vf", "setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round,format=rgb24",
-                "-frames:v", str(MAX_SECONDS * SOURCE_FPS + 1), "-threads:v", "2", "-f", "rawvideo",
+                "-frames:v", str(MAX_SECONDS * SOURCE_FPS + 1), "-threads:v", RAW_THREADS, "-f", "rawvideo",
                 str(self.cache)], check=True)
         self.count, extra = divmod(self.cache.stat().st_size, size)
         if extra or self.count < 1:
@@ -254,16 +269,16 @@ def export(source, assembled, output, interpolate, progress=lambda i, n: None, t
     # This decoder has a single stream and must deliver each H3 frame once.
     reader_args = [*FF, *LOCAL, "-i", str(assembled), "-map", "0:V:0", "-an",
                    "-frames:v", str(n), "-vsync", "passthrough", "-pix_fmt", "rgb24",
-                   "-threads:v", "2", "-f", "rawvideo", "pipe:1"]
+                   "-threads:v", RAW_THREADS, "-f", "rawvideo", "pipe:1"]
     writer_args = [*FF, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{w}x{h}",
-                   "-framerate", "60", "-i", "pipe:0"]
+                   "-framerate", "60", "-threads", "1", "-i", "pipe:0"]
     if source.info.audio:
         writer_args += [*source.local, "-i", str(source.path), "-map", "0:v:0", "-map", "1:a:0",
                         "-af", audio_filter(source.info, m * 800), "-c:a", "aac", "-b:a", "256k", "-ar", "48000"]
     else:
         writer_args += ["-map", "0:v:0", "-an"]
     writer_args += ["-map_metadata", "-1", "-c:v", "libx264", "-crf", "16", "-preset", "fast",
-                    "-threads:v", "4", "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(part)]
+                    "-threads:v", str(THREADS), "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(part)]
     decoder = encoder = None
     try:
         decoder = sp.Popen(reader_args, stdout=sp.PIPE)

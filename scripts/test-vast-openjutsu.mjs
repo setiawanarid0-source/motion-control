@@ -36,6 +36,12 @@ const listings=[
 const orderOptions={...options,autoExtend:true};
 const terms={...orderOptions,includeAlternatives:true};
 
+for(const feature of ['deps','setup','weights','threads']){
+  test('OpenJutsu offline worker · '+feature,()=>{
+    execFileSync('python3',['-B','scripts/test-oj-'+feature+'.py'],{stdio:'pipe'});
+  });
+}
+
 test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps export',()=>{
   assert.equal(ojRevision,'openjutsu-advanced-standard.1+vast-rife60.2');
   for(const [duration,n] of [[.25,1],[7,2],[15,4],[21,5],[30,7],[60,14],[120,28]]){
@@ -65,10 +71,14 @@ test('Advanced Standard binds one photo, source canvas, adaptive grid and 60 fps
 
 test('a rented pre-fix worker may fetch the updated exporter, stale quotes still require a fresh search',()=>{
   const {graph,spec}=ojPlan({...input,duration:15,frames:360,outputFrames:900});
-  spec.ojDigest='bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732';
-  assert.throws(()=>ojDelivery(graph,spec),e=>e.status===409);
-  const manifest=ojManifest(graph,spec,{gpuCount:1});
-  assert.match(manifest.openjutsu.files['media.py'],/"-vsync", "passthrough"/);
+  for(const digest of ['bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732',
+    '20329eb00701a321aacf76b9e4d57a5c305d56476ddd6cff738b0b514bb1faa5']){
+    spec.ojDigest=digest;
+    assert.throws(()=>ojDelivery(graph,spec),e=>e.status===409);
+    const manifest=ojManifest(graph,spec,{gpuCount:1});
+    assert.match(manifest.openjutsu.files['media.py'],/"-vsync", "passthrough"/);
+    assert.match(manifest.openjutsu.files['media.py'],/VANTA_FFMPEG_THREADS/);
+  }
   assert.throws(()=>ojManifest(graph,{...spec,ojDigest:'f'.repeat(64)},{gpuCount:1}));
   graph[20].inputs.steps=8;
   assert.throws(()=>ojManifest(graph,spec,{gpuCount:1}));
@@ -333,6 +343,15 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.equal((await fetch(remote+'manifest')).status,403);
   const manifest=await (await fetch(remote+'manifest',{headers:h.auth})).json();
   unprobed(manifest.spec);
+  assert.equal(manifest.downMbps,689);
+  for(const code of ['ojinputs','ojtools','ojparallel','ojinstall']){
+    assert.equal((await worker(q.id,'startup/'+code,{})).status,204);
+    assert.equal(h.studio.jobs.get(q.id).startup,code);
+  }
+  const setup={total:8,done:8,cached:0,bytes:100000,parallel:3,
+    ojMetrics:{toolsMs:7200,earlyProbeMs:600,modelDelayMs:1500,firstByteMs:222}};
+  assert.equal((await worker(q.id,'heartbeat',setup)).status,204);
+  assert.equal(h.studio.jobs.get(q.id).preparation.parallel,3);
   for(const [role,bytes] of [['photo',fs.readFileSync(h.image)],['video',original]]){
     assert.equal(manifest[role].sha256,hash(bytes));
     const stream=await fetch(remote+role,{headers:h.auth});
@@ -411,6 +430,8 @@ test('HTTP raw staging, explicit VRAM choice, worker timeline, verified MP4 and 
   assert.deepEqual([record.spec.sourceWidth,record.spec.sourceHeight,record.spec.sourceFps],[96,64,30]);
   assert.deepEqual(record.metrics.h3SegmentsMs,[1200]);
   assert.equal(record.metrics.samMs,340);
+  assert.equal(record.preparation.parallel,3);
+  for(const [name,time] of Object.entries(setup.ojMetrics))assert.equal(record.metrics[name],time);
   assert.equal(record.metrics.peakVramMiB,20480);
   assert.equal(record.metrics.downloadMbps,.8);
   assert.doesNotMatch(JSON.stringify(record),/not-saved|the singer|p\.png|v\.mp4/);
@@ -664,6 +685,15 @@ test('mobile OpenJutsu keeps inputs, drops stale offers, discloses auto-renewal 
     // Drive the existing history poll. The browser never needs to post an
     // extension or fetch a separate notice endpoint, even after dismissal.
     const jobs=h.studio.jobs,active=jobs.get(job.id);
+    jobs.startup(active,'ojinputs');
+    jobs.heartbeat(active,{done:0,cached:0,total:8,bytes:0});
+    await page.evaluate(()=>window.vantaVast.refresh());
+    await page.locator('#vastJob').filter({hasText:'Mengambil referensi dan menyiapkan program'}).waitFor();
+    assert.doesNotMatch(await page.locator('#vastJob').textContent(),/0 GB diunduh|0\/8 berkas/);
+    jobs.startup(active,'ojparallel');
+    jobs.heartbeat(active,{done:0,cached:0,total:8,bytes:4000000});
+    await page.evaluate(()=>window.vantaVast.refresh());
+    await page.locator('#vastJob').filter({hasText:'4 MB diunduh'}).waitFor();
     setTime(job.deadline-11*60000);
     await page.clock.pauseAt(new Date(Date.now()));
     await page.evaluate(()=>window.vantaVast.refresh());

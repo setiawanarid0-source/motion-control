@@ -41,7 +41,9 @@ worker._oj = worker.OjMeasurements()
 # CI validates headers, decoding, planning and the prompt without storing any model weights.
 with patch.object(worker.shutil, 'disk_usage') as disk:
     disk.return_value.free = 150 * 10**9
-    worker.inspect_oj(manifest)
+    checked = worker.early_oj_capacity(manifest, list((worker.WORK/'wheels').glob('av-*.whl')))
+    assert checked == disk.return_value.free
+    worker.inspect_oj(manifest, checked)
 for key, value in worker.render_env(manifest).items():
     if key.startswith('VANTA_OJ_'):
         os.environ[key] = value

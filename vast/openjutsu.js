@@ -14,7 +14,10 @@ const files=Object.fromEntries(['__init__.py','engine.py','media.py','advanced.a
 const pins=JSON.parse(read('sources.json'));
 const repos=Object.fromEntries(['swap','loop','prompt','kj','vfi'].map(id=>[id,pins[id]]));
 const digest=createHash('sha256').update(JSON.stringify({weights,files,repos})).digest('hex');
-const preFfmpegFix='bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732';
+const compatibleExporters=new Set([
+  'bf3102d7abeed486d430401c43c6bd3359ad077d0df0215dc7a7d8d1ff18b732',
+  '20329eb00701a321aacf76b9e4d57a5c305d56476ddd6cff738b0b514bb1faa5'
+]);
 
 export const isOJ=spec=>spec?.revision===ojRevision || spec?.revision===priorOJ;
 
@@ -114,8 +117,8 @@ export function ojDelivery(graph,spec){
 
 export function ojManifest(graph,spec,offer){
   if((offer.gpuCount??1)!==1)throw Error('OpenJutsu memerlukan satu GPU.');
-  // A worker already rented before the FFmpeg fix can still request its
+  // A worker already rented before the FFmpeg updates can still request its
   // manifest. The graph is identical and must pass every other binding.
-  const bound=spec.revision===ojRevision && spec.ojDigest===preFfmpegFix?{...spec,ojDigest:digest}:spec;
+  const bound=spec.revision===ojRevision && compatibleExporters.has(spec.ojDigest)?{...spec,ojDigest:digest}:spec;
   return {graph:ojDelivery(graph,bound),models:weights,openjutsu:{files,repos}};
 }
