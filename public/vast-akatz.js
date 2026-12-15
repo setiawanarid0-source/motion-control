@@ -47,7 +47,7 @@
       Number.isFinite(new Date(Date.now()+minutes*60000).getTime());
   }
   const rate=value=>new Intl.NumberFormat('id-ID',{style:'currency',currency:'USD',minimumFractionDigits:2,maximumFractionDigits:4}).format(value);
-  let noMatch=false,checkingGpu=false;
+  let noMatch=false,checkingGpu=false,renewingOffers=false;
   const hourKey='vanta.vast.maxHour';
   function hourlyInput(value) {
     const normalized=value.trim().replace(',','.');
@@ -170,6 +170,7 @@
   }
   function message(name,text,error=false) {
     const node=el(name);node.textContent=text;node.toggleAttribute('data-error',error);
+    if(name==='Feedback')node.removeAttribute('data-checked');
   }
   let statusJobId=null;
   function generateStatus(text='',tone='normal',history=false,jobId=null) {
@@ -217,7 +218,8 @@
     el('Generate').dataset.action=refreshOffer?'refresh':'rent';
     el('Generate').setAttribute('aria-busy',String(checkingGpu));
     el('Generate').querySelector('span').textContent=checkingGpu?'Memeriksa GPU…':refreshOffer?'Cari pengganti':'Generate · sewa GPU';
-    el('Search').textContent=busy?'Sedang diproses…':noMatch?(openJutsu?'Cari GPU lagi':'Cari lagi dengan batas yang sama'):quote?'Perbarui penawaran':openJutsu?'Cari GPU':'Cari & pilih GPU';
+    el('Search').setAttribute('aria-busy',String(busy && !checkingGpu));
+    el('Search').textContent=renewingOffers?'Mencari ulang GPU…':busy?'Sedang diproses…':noMatch?(openJutsu?'Cari GPU lagi':'Cari lagi dengan batas yang sama'):quote?'Perbarui penawaran':openJutsu?'Cari GPU':'Cari & pilih GPU';
     el('Choices').disabled=el('Return').disabled=busy || !!refreshOffer;
     el('OjChoices').disabled=busy || !!refreshOffer;
     el('Generate').hidden=!quote || (openJutsu && (!ojPicked || !!refreshOffer));
@@ -380,6 +382,25 @@
   function clearSelectionText(){
     for(const key of ['Selection','GpuName','Specs','Hardware','Comparison','LeaseNote','QuoteAge'])el(key).replaceChildren();
   }
+  const searchTime=new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  function showSearchResult(job,previous){
+    const time=searchTime.format(job.created)+' WIB';
+    let result='Pencarian selesai pukul '+time+'. Pilih kelas VRAM untuk melanjutkan.';
+    if(previous){
+      const old=new Map(previous.choices.map(o=>[o.vramClass,o]));
+      const sameMachines=old.size===job.choices.length && job.choices.every(o=>{
+        const before=old.get(o.vramClass);
+        return before && String(before.machineId)===String(o.machineId) && before.name===o.name;
+      });
+      const summary=!sameMachines?'Pilihan mesin berubah.':
+        job.choices.some(o=>old.get(o.vramClass).hour!==o.hour)?'Tarif berubah.':
+        'Mesin dan tarif yang ditampilkan masih sama.';
+      result='Diperbarui pukul '+time+'. '+summary;
+    }
+    message('Feedback',result);
+    el('Feedback').setAttribute('data-checked','');
+    el('Feedback').scrollIntoView({block:'nearest'});
+  }
   function showOjQuote(job,choiceOnly){
     const list=el('OjList'), expired=job.state==='expired' || job.expires<=Date.now();
     if(!choiceOnly){
@@ -404,7 +425,7 @@
           showQuote({...job,offer:o},null,true);
         };
         info.append(elem('strong',o.vramClass+' GB VRAM'),elem('b',rate(o.hour)+'/jam'),
-          elem('small',o.name+(o.region?' · '+o.region:'')),
+          elem('small',o.name+' · Mesin #'+o.machineId+(o.region?' · '+o.region:'')),
           elem('small','Unduh '+number(o.down)+' · unggah '+number(o.up)+' Mbps'));
         row.append(radio,info);
         list.append(row);
@@ -934,7 +955,7 @@
       }
     }
     const previous=quote;
-    clearQuote();const version=inputVersion;busy=true;controls();
+    clearQuote();const version=inputVersion;busy=true;renewingOffers=openJutsu && !!previous;controls();
     try{
       if(!savedSource){
         message('Feedback','Mengunggah dan menyiapkan referensi…');
@@ -959,7 +980,7 @@
         if(!maxBudget || !validMinutes(minutes))throw Error('Durasi belum terbaca. Isi anggaran dan batas sewa atau pilih kembali video.');
         Object.assign(terms,{maxHour:hourlyInput(el('Hour').value)||null,maxBudget,maxMinutes:Number(minutes)});
       }
-      message('Feedback','Mencari GPU dengan referensi tersimpan…');
+      message('Feedback',renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
       const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
       const target=job.photoTarget || job.spec;
@@ -975,7 +996,9 @@
       }
       if(openJutsu && (job.state!=='quoted' || !job.offer || !job.choices?.length))
         throw Error('Data penawaran belum lengkap. Coba cari GPU lagi.');
-      showQuote(job,'Sewa baru dimulai setelah Anda menekan Generate.');
+      showQuote(job,openJutsu?null:'Sewa baru dimulai setelah Anda menekan Generate.');
+      // Only acknowledge a fresh response that survived the local safety checks.
+      if(openJutsu && quote && quote.id===job.id)showSearchResult(quote,previous);
     }catch(error){
       if(version===inputVersion){
         if(error.status===410)rememberSource(null);
@@ -984,7 +1007,7 @@
           'Vast.ai sedang membatasi permintaan. Tunggu sebentar lalu cari GPU lagi.':error.message,true);
       }
     }
-    finally{busy=false;controls();}
+    finally{renewingOffers=busy=false;controls();}
   };
   function receivedJob(job) {
     if(quote?.id===job.id)showQuote(null);
@@ -1407,12 +1430,13 @@
     }
     if(pendingHistory)return pendingHistory;
     const version=jobVersion,inputs=inputVersion;
+    // A poll begun during a search can finish after its new quote. Its snapshot
+    // can update running jobs but cannot invalidate a quote it never saw.
+    const stored=busy?null:sessionStorage.getItem(quoteKey);
     pendingHistory=api('jobs').then(({jobs:list})=>{
       if(version!==jobVersion)return;
       publish(list);
-      if(inputs!==inputVersion || busy || !selected)return;
-      const stored=sessionStorage.getItem(quoteKey);
-      if(!stored)return;
+      if(inputs!==inputVersion || busy || !selected || !stored || stored!==sessionStorage.getItem(quoteKey))return;
       const found=list.find(j=>j.id===stored && !j.started && ['quoted','expired'].includes(j.state));
       if(!found){showQuote(null);return;}
       if(!quote && !sources().photo && !sources().video){
