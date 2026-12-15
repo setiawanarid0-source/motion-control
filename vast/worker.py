@@ -585,7 +585,9 @@ def inspect_oj(manifest):
                                              for row in item.get('side_data_list', []) if 'rotation' in row]
             streams.append(stream_info)
         metadata = {'streams': streams, 'demuxer': demuxer, 'format': {'duration': raw['format'].get('duration')}}
-        v = next(s for s in streams if s['codec_type']=='video' and not s.get('disposition',{}).get('attached_pic'))
+        index = next(i for i, s in enumerate(streams) if s['codec_type']=='video'
+                     and not s['disposition']['attached_pic'])
+        v = streams[index]
         w,h = int(v['width']),int(v['height'])
         rotation = next((s['rotation'] for s in v.get('side_data_list',[]) if 'rotation' in s),v.get('tags',{}).get('rotate',0))
         if round(float(rotation)) % 180 == 90:
@@ -594,6 +596,17 @@ def inspect_oj(manifest):
             return Fraction(value) if value not in (None,'','N/A','0/0') else None
         ticks,base = ratio(v.get('duration_ts')),ratio(v.get('time_base'))
         duration = ticks*base if ticks and base else ratio(v.get('duration'))
+        if duration is None and demuxer == 'matroska':
+            # WebM often has only a video end timestamp in its track tags.
+            # Opus padding can push the container past 120 s even for exactly
+            # 120 s of video. Keep the numeric track duration for the decoder.
+            track = raw['streams'][index]
+            end = re.fullmatch(r'(\d{1,4}):([0-5]\d):([0-5]\d(?:\.\d{1,9})?)',
+                               str(track.get('tags', {}).get('DURATION', '')))
+            if end:
+                hours, minutes, seconds = end.groups()
+                duration = int(hours)*3600 + int(minutes)*60 + Fraction(seconds) - (ratio(v.get('start_time')) or 0)
+                v['duration'] = str(duration)
         known = duration if duration is not None else ratio(metadata['format'].get('duration'))
         fps = ratio(v.get('avg_frame_rate')) or ratio(v.get('r_frame_rate'))
         count = ratio(v.get('nb_frames'))
@@ -797,9 +810,32 @@ def install_oj_packages(manifest):
              '-c', constraints, *args])
 
 
+def check_oj_cuda():
+    """Smoke-test the image's PyTorch in a disposable process before fetching any assets."""
+    probe = """
+import torch
+if not torch.cuda.is_available() or torch.cuda.device_count() < 1:
+    raise SystemExit(10)
+if torch.cuda.get_device_capability(0) < (8, 0):
+    raise SystemExit(11)
+x = torch.ones((16, 16), device='cuda:0', dtype=torch.bfloat16)
+if (x @ x)[0, 0].item() != 16:
+    raise SystemExit(12)
+"""
+    try:
+        run([sys.executable, '-c', probe], timeout=60)
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError('Pemeriksaan GPU OpenJutsu tidak selesai dalam 60 detik.') from exc
+    except subprocess.CalledProcessError as exc:
+        message = {
+            10: 'GPU CUDA tidak tersedia untuk OpenJutsu.',
+            11: 'GPU di mesin ini di bawah batas Compute Capability 8.0 yang ditetapkan Vanta.',
+        }.get(exc.returncode, 'Uji komputasi CUDA dengan PyTorch gagal di mesin ini.')
+        raise RuntimeError(message) from exc
+
+
 def setup(manifest):
     event('setup')
-    start_stage('packages')
     started = time.monotonic()
 
     def elapsed():
@@ -809,6 +845,12 @@ def setup(manifest):
         _stats.clear()
         _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
 
+    if is_oj(manifest):
+        if _oj is not None:
+            _oj.stage = 'hardware'
+        start_stage('cuda')
+        check_oj_cuda()
+    start_stage('packages')
     references = [('photo', 'photo.png'), ('video', 'guide.mp4')]
     if _oj is not None:
         # Avoid starting large transfers for malformed media or insufficient local scratch.
@@ -849,16 +891,15 @@ def setup(manifest):
         kind = install_packages(lock, paths)
         if is_oj(manifest):
             install_oj_packages(manifest)
-        start_stage('cuda')
-        if _oj is not None:
-            _oj.stage = 'hardware'
-        count = manifest.get('gpuCount', 1)
-        try:
-            run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
-                 'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
-        except subprocess.CalledProcessError:
-            start_stage('hardware')
-            raise
+        else:
+            start_stage('cuda')
+            count = manifest.get('gpuCount', 1)
+            try:
+                run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
+                     'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
+            except subprocess.CalledProcessError:
+                start_stage('hardware')
+                raise
         with _stats_lock:
             _stats.update(runtimeKind=kind, installMs=elapsed())
         if _oj is not None:

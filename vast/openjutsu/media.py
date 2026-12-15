@@ -250,8 +250,10 @@ def export(source, assembled, output, interpolate, progress=lambda i, n: None, t
     target = Path(output)
     target.parent.mkdir(parents=True, exist_ok=True)
     part = target.with_name("." + uuid.uuid4().hex + ".partial.mp4")
+    # The Vast image has FFmpeg 4.4, before the per-stream -fps_mode option.
+    # This decoder has a single stream and must deliver each H3 frame once.
     reader_args = [*FF, *LOCAL, "-i", str(assembled), "-map", "0:V:0", "-an",
-                   "-frames:v", str(n), "-fps_mode", "passthrough", "-pix_fmt", "rgb24",
+                   "-frames:v", str(n), "-vsync", "passthrough", "-pix_fmt", "rgb24",
                    "-threads:v", "2", "-f", "rawvideo", "pipe:1"]
     writer_args = [*FF, "-f", "rawvideo", "-pixel_format", "rgb24", "-video_size", f"{w}x{h}",
                    "-framerate", "60", "-i", "pipe:0"]

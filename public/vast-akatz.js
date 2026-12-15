@@ -236,6 +236,7 @@
     else if(!o.openJutsu)specs.push('RAM tidak tercantum');
     if(o.cores>0 || !o.openJutsu)specs.push(number(o.cores)+' vCPU');
     return [['Tarif GPU + disk',usd(o.hour)+'/jam'],['Spesifikasi',specs.join(' · ')],
+      ...(o.openJutsu && o.computeCap>0 && o.cuda>0?[['Dukungan GPU','Compute Capability '+(o.computeCap/100).toFixed(1)+' · CUDA '+o.cuda]]:[]),
       ...(o.cpuArch?[['Arsitektur CPU',o.cpuArch.toUpperCase()]]:[]),['Disk',o.disk+' GB'+(o.diskBW>0?' · baca '+number(o.diskBW)+' MB/detik':'')],['Lokasi',o.region || 'Tidak tersedia'],
       ...(o.down>0?[['Kecepatan unduh mesin',number(o.down)+' Mbps menurut Vast.ai']]:[]),
       ...(o.openJutsu && o.up>0?[['Kecepatan unggah mesin',number(o.up)+' Mbps menurut Vast.ai']]:[]),
@@ -261,7 +262,7 @@
     // Also validate quotes restored from older sessions. Vast reports usable MiB.
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && o.vramClass>=24 && o.vramClass<96 &&
       o.vram*1024>=23500 && o.vram*1024<96000 && !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
-      Number.isFinite(o.down) && o.down>=1000 && Number.isFinite(o.up) && o.up>=1000 &&
+      Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
       o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=600 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
@@ -612,7 +613,7 @@
     const near=scan?.closest;
     if(near && !scan.compatible){
       const upload=near.direction==='up';
-      // Do not round a rejected 999.99 Mbps offer up to the displayed minimum.
+      // Do not round a rejected connection speed up to the displayed minimum.
       const speed=(upload?near.up:near.down).toLocaleString('id-ID',{maximumFractionDigits:14});
       summary='Kecepatan '+(upload?'unggah':'unduh')+' GPU '+number(near.vramClass)+' GB dengan transfer gratis hanya '+
         speed+' Mbps. Minimum '+number(near.required)+' Mbps.';
@@ -633,7 +634,7 @@
       if(rejected.length)area.append(elem('p',rejected.join(' · ')));
       else if(scan.free===0)area.append(elem('p','Transfer gratis dua arah belum terkonfirmasi.'));
     }
-    if(received>0 && other?.paid+other?.missing>0){
+    if(other?.paid+other?.missing>0){
       const costs=[other.paid?number(other.paid)+' mengenakan biaya transfer':'',
         other.missing?number(other.missing)+' belum mencantumkan tarif transfer lengkap':''].filter(Boolean);
       area.append(elem('p','Dari '+number(other.checked)+' penawaran yang diperiksa dengan syarat jaringan penuh, '+costs.join(' dan ')+'.'));
