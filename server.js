@@ -820,7 +820,7 @@ app.use(express.static(path.join(__dirname, 'public'), {
   },
 }));
 
-app.get('/health', (req, res) => res.json({ ok: true, service: 'vanta-motion-studio', workflows: Object.keys(workflowGraphs), persistentStorage: DATA_DIR, vastAkatzRevision:vastStudio.revision, runningHubAuthentication:'access-token' }));
+app.get('/health', (req, res) => res.json({ ok: true, service: 'vanta-motion-studio', workflows: Object.keys(workflowGraphs), persistentStorage: DATA_DIR, vastAkatzRevision:vastStudio.revision, vastOpenJutsuRevision:vastStudio.ojRevision, runningHubAuthentication:'access-token' }));
 
 app.get('/api/workflows', (req, res) => {
   res.json({ workflows: Object.values(workflowMeta).map(workflow=>({...workflow,supportedModes:RUNNINGHUB_NEW_MODES})) });

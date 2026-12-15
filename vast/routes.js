@@ -13,12 +13,16 @@ import { bad, createVastJobs, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { photoRequirements } from './photo-grid.js';
 import {textureDelivery} from './texture-e.js';
+import {ojRevision,isOJ,ojPlan,ojSettings,ojDelivery,ojManifest,prepareOJ,restoreOJ} from './openjutsu.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
 
 const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
-const upload = multer({dest:os.tmpdir(),limits:{fileSize:100*1024**2,files:2,fields:3}}).fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
+const mediaUpload=mb=>multer({dest:os.tmpdir(),limits:{fileSize:mb*1024**2,files:2,fields:6}})
+  .fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
+const standardUpload=mediaUpload(100),ojUpload=mediaUpload(512);
+const upload=(req,res,next)=>(req.query.workflow==='openjutsu'?ojUpload:standardUpload)(req,res,next);
 const errorHandler = (err,req,res,next) => {
   if (res.headersSent) return next(err);
   const status = err instanceof multer.MulterError ? 413 : Number(err.status) || 500;
@@ -99,7 +103,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     next();
   });
   owner.get('/status',(_req,res)=>res.json({configured:configured(),storage:media.ready && results.ready,
-    origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision}));
+    origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision,openJutsuRevision:ojRevision}));
   // This is separate from readiness and pricing. A restricted billing key must not block rendering.
   function creditIssue(reason) {
     if(reason?.providerStatus===403)return 'denied';
@@ -158,7 +162,30 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   // Old uploads are immutable. Avoid re-downloading and decoding them
   // for each follow-up scan. No bytes or credentials enter this cache.
   const restored=new WeakMap();
-  function planFor(src){
+  const ojRestored=new WeakMap();
+  function settings(req){
+    const name=req.body?.workflow??req.query.workflow;
+    if(name==null||name==='akatz')return null;
+    if(name!=='openjutsu')throw bad('Workflow Vast.ai tidak dikenal.');
+    try{return ojSettings(req.body);}catch(error){throw bad(error.message);}
+  }
+  async function planFor(src,options){
+    if(options){
+      // Re-bind only the role and resolution. Input receipts never change.
+      let base=src.spec;
+      if(!isOJ(base)){
+        if(!ojRestored.has(src)){
+          const pending=restoreOJ(src,media,options).catch(error=>{ojRestored.delete(src);throw bad(error.message,422);});
+          ojRestored.set(src,pending);
+        }
+        base=(await ojRestored.get(src)).spec;
+      }
+      try{
+        const plan=ojPlan(base,options);
+        for(const key of ['inputBytes','photoName','videoName'])plan.spec[key]=src.spec[key];
+        return plan;
+      }catch(error){throw bad(error.message,422);}
+    }
     if(src.spec.revision===revision)return {spec:src.spec,graph:jobs.graph(src)};
     if(!restored.has(src)){
       const pending=restoreStagedMedia(src,media).catch(error=>{restored.delete(src);throw error;});
@@ -170,8 +197,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const photo=req.files?.photo?.[0], video=req.files?.video?.[0];
     let source;
     try {
-      if (!photo || !video || photo.size>20*1024**2) throw bad('Pilih foto sampai 20 MB dan video sampai 100 MB.');
-      try { source=await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
+      const options=settings(req),limit=options?512:100;
+      if (!photo || !video || photo.size>20*1024**2 || video.size>limit*1024**2)
+        throw bad('Pilih foto sampai 20 MB dan video sampai '+limit+' MB.');
+      try { source=options?await prepareOJ(video,photo,options):await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
       const id=randomUUID(), expiry=Date.now()+RETENTION;
       const sizes=await Promise.all([fs.promises.stat(source.photo),fs.promises.stat(source.video)]);
       const spec={...source.spec,inputBytes:sizes[0].size+sizes[1].size,
@@ -189,7 +218,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   function receipt(src){
-    return {id:src.id,...(src.spec.revision===revision?{native1080:true,photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
+    return {id:src.id,...(isOJ(src.spec)?{openJutsu:true,resolution:src.spec.resolution,native1080:src.spec.native1080,
+      photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),...(src.spec.revision===revision?{native1080:true,photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
       photoName:src.spec.photoName,videoName:src.spec.videoName};
   }
   owner.get('/sources/:id',(req,res)=>res.json(receipt(jobs.source(req.params.id))));
@@ -219,10 +249,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
     const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
     // Only a new quote may change recipes. Keep running leases on their saved graph.
-    const {spec,graph}=await planFor(src);
+    const {spec,graph}=await planFor(src,settings(req));
     // Validate the complete saved binding before searching, even if a quote
     // was restored from a former release. No provider action on a mismatch.
-    textureDelivery(graph,spec);
+    if(isOJ(spec))ojDelivery(graph,spec);
+    else textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
     jobs.source(src.id);
@@ -236,9 +267,18 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
   owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
-    if(!selected.started && selected.spec.revision!==revision)
+    if(!selected.started && isOJ(selected.spec)){
+      if(req.body?.workflow!=='openjutsu')throw bad('Pilih OpenJutsu dan cari GPU lagi.',409);
+      const {role,resolution}=settings(req);
+      if(role!==selected.spec.role || resolution!==selected.spec.resolution)
+        throw bad('Pengaturan OpenJutsu berubah. Cari GPU lagi.',409);
+      ojDelivery(jobs.graph(selected),selected.spec);
+    }else if(!selected.started && req.body?.workflow==='openjutsu'){
+      throw bad('Penawaran ini untuk workflow lain. Cari GPU lagi.',409);
+    }
+    if(!selected.started && !isOJ(selected.spec) && selected.spec.revision!==revision)
       throw bad('Workflow sudah diperbarui ke Akatz Motion Control 1080p. Cari GPU lagi dengan referensi tersimpan.',410);
-    if(!selected.started)textureDelivery(jobs.graph(selected),selected.spec);
+    if(!selected.started && !isOJ(selected.spec))textureDelivery(jobs.graph(selected),selected.spec);
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
@@ -275,7 +315,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment(([poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment((isOJ(j.spec)?'Vanta-OpenJutsu-Advanced-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -309,6 +349,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
+    if(isOJ(j.spec))return res.json({
+      revision:ojRevision,packages,gpuCount:1,hostRamGiB:j.offer.ram??null,cpuCores:j.offer.cores??null,
+      memoryProfile:MEMORY_PROFILE,compact16:false,spec:j.spec,...ojManifest(graph,j.spec,j.offer),
+      photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}
+    });
     const direct=j.spec.revision===revision;
     const toRun=direct?textureDelivery(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
@@ -342,5 +387,5 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     setInterval(()=>void poll().catch(()=>{}),20000).unref();
     void poll().catch(()=>{});
   }
-  return {owner,worker,jobs,revision,recover:delivery.recover};
+  return {owner,worker,jobs,revision,ojRevision,recover:delivery.recover};
 }

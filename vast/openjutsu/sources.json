@@ -1,0 +1,30 @@
+{
+  "op": [
+    "D3voz/openjutsu",
+    "7fe118bb5a61fcfac0148e1bfea3dd29884dbf26"
+  ],
+  "loop": [
+    "ethanfel/ComfyUI-MiniMaxH3-Context-Loop",
+    "43afeffcc570beb5f7382593e79e4b211c7e02f6"
+  ],
+  "swap": [
+    "D3voz/comfyui-h3-oneclick-swap",
+    "e44a56e92920000e675d14be484aea0d7498d63e"
+  ],
+  "vfi": [
+    "GACLove/ComfyUI-VFI",
+    "6176a430f12cd16003f4664c1e3c6af8e96cc3c6"
+  ],
+  "com": [
+    "Comfy-Org/ComfyUI",
+    "c21722a1c0b596629d055ac5f55490f42859ecdb"
+  ],
+  "kj": [
+    "kijai/ComfyUI-KJNodes",
+    "2a64f592a9b27166642527dd42f759bc73431286"
+  ],
+  "prompt": [
+    "Adudeguyman/ComfyUI-Fantastic-MiniMaxH3-PromptBuilder",
+    "22e719fe89336c628383363182a4da3cb58d4f9b"
+  ]
+}

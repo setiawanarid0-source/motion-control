@@ -58,7 +58,7 @@ export async function inventoryPages(body,listings,minutes){
   if((failed || full) && !throttled()){
     await collect([
       {...base,num_gpus:{eq:1},order:by('dlperf')},
-      {...base,num_gpus:{eq:2},order:by('dlperf')},
+      ...(base.num_gpus?.eq===1?[]:[{...base,num_gpus:{eq:2},order:by('dlperf')}]),
       {...base,order:by('gpu_mem_bw')},
       {...base,order:[['inet_down','desc'],['disk_bw','desc']]}
     ]);

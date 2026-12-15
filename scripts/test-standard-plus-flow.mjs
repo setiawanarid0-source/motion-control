@@ -32,7 +32,7 @@ const ui={state:{mode:'standard'},window:{},
   readAkatzMode(){},updateEstimates(){},updateGenerate(){},restoreRecentRifeFailure(){}};
 vm.createContext(ui);
 vm.runInContext(app.slice(app.indexOf("$$('.workflow-card').forEach(b=>b.onclick="),app.indexOf("initDropzone($('#imageDrop')")),ui);
-const runningHubCards=workflowCards.filter(card=>card.dataset.workflow!=='vastAkatzE3');
+const runningHubCards=workflowCards.filter(card=>!['vastAkatzE3','vastOpenJutsu'].includes(card.dataset.workflow));
 assert.equal(runningHubCards.length,7);
 for(const selected of modeCards){
   selected.onclick();

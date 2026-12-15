@@ -316,6 +316,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   if (!hasZeroRates(o) || !(until>=now+minutes*60000)) return null;
   // totalHour already covers every card and the requested disk for this offer.
   const gpuCount=Number(o.num_gpus);
+  if(spec.openJutsu && gpuCount!==1)return null;
   const n = needs(spec), hour = rentalRate(o);
   if(spec.motionBytes && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
       (o.verification!=null && o.verification!=='verified') ||
@@ -371,7 +372,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   function listingFilters(spec,maxHour,minutes) {
     const n = needs(spec);
-    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:{in:[1,2]},
+    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:spec.openJutsu?{eq:1}:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB},...(n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),compute_cap:{gte:890},
       cuda_max_good:{gte:13.0},disk_space:{gte:n.diskGB},reliability:{gte:.97},allocated_storage:n.diskGB,
       duration:{gte:minutes*60},limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
@@ -405,7 +406,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
     }
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     let queries=[body];
-    if(!target)for(const count of [1,2]){
+    if(!target)for(const count of (spec.openJutsu?[1]:[1,2])){
       queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
     }
     // Network-heavy cold starts can favor hosts absent from the price and compute pages.

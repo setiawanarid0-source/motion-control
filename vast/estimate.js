@@ -26,7 +26,7 @@ function work(spec) {
   const segments=spec.h3Segments??segmentsFor(spec.frames);
   const last=spec.frames-(segments-1)*stride;
   const modelFrames=spec.h3ModelFrames ?? ((segments-1)*windowFrames+Math.max(56,h3ModelFrames(last)));
-  const outputFrames=Math.floor(spec.frames*5/2);
+  const outputFrames=spec.openJutsu?spec.outputFrames:Math.floor(spec.frames*5/2);
   const pixels=spec.width*spec.height;
   // Track the generation grid separately from the cropped MP4 and RIFE's
   // internal 128-pixel alignment. No second-card discount on serial Relay.
@@ -160,7 +160,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const coldGB=baseColdGB+Math.ceil(extraBytes(spec)/1e8)/10;
   const readGB=spec.motionBytes ? Math.ceil(weightsGB(spec)*10)/10 : relayWeightsGB;
   const target=work(spec);
-  const peers=phaseHistory(history,offer,spec);
+  const peers=spec.openJutsu?[]:phaseHistory(history,offer,spec);
   // Do not treat measurements from RGB editing as pose-control measurements.
   history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes &&
     !!j.spec?.photoGrid===!!spec.photoGrid && (!spec.motionBytes || j.spec?.revision===spec.revision));
