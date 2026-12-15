@@ -549,6 +549,19 @@ def install_packages(lock, paths):
     return 'fallback' if lock else 'standard'
 
 
+def install_oj_packages(manifest):
+    # The shared Comfy lock does not include KJNodes dependencies.
+    # Preserve the CUDA packages already installed by the base runtime.
+    constraints = WORK / 'oj-constraints.txt'
+    constraints.write_text(''.join(f'{pkg}=={importlib.metadata.version(pkg)}\n'
+                                   for pkg in ('torch', 'torchvision', 'torchaudio', 'numpy')))
+    requirements = [WORK / repo / 'requirements.txt' for repo in oj_repos(manifest)]
+    args = [flag for f in requirements if f.is_file() for flag in ('-r', str(f))]
+    if args:
+        run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
+             '-c', constraints, *args])
+
+
 def setup(manifest):
     event('setup')
     start_stage('packages')
@@ -577,16 +590,7 @@ def setup(manifest):
                 paths = None
         kind = install_packages(lock, paths)
         if is_oj(manifest):
-            # The shared Comfy lock does not include KJNodes dependencies.
-            # Preserve the CUDA packages already installed by the base runtime.
-            constraints = WORK / 'oj-constraints.txt'
-            constraints.write_text(''.join(f'{pkg}=={importlib.metadata.version(pkg)}\n'
-                                           for pkg in ('torch', 'torchvision', 'torchaudio', 'numpy')))
-            requirements = [WORK / repo / 'requirements.txt' for repo in oj_repos(manifest)]
-            args = [flag for f in requirements if f.is_file() for flag in ('-r', str(f))]
-            if args:
-                run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
-                     '-c', constraints, *args])
+            install_oj_packages(manifest)
         start_stage('cuda')
         count = manifest.get('gpuCount', 1)
         try:
