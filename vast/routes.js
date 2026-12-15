@@ -91,6 +91,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const owner=express.Router(),worker=express.Router();
   const delivery=createDelivery({dir,jobs,results,verify,updateLease});
   const configured=()=>Boolean(getKey() || override);
+  if(watch && !override && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
+    env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
+    setTimeout(()=>{
+      if(!configured())return console.info('OJ-list-diagnostic unavailable');
+      try{fs.writeFileSync(path.join(dir,'.oj-market-check-198'),'',{flag:'wx'});}
+      catch{return;}
+      void provider.checkListings().catch(()=>console.warn('OJ-list-diagnostic stopped'));
+    },4000).unref();
+  }
   function ready() {
     if (!configured()) throw bad('Hubungkan akun Vast.ai terlebih dahulu.',503);
     if (!origin || !media.ready || !results.ready) throw bad('Alamat Vanta atau penyimpanan media belum siap.',503);

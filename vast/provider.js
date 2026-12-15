@@ -613,5 +613,48 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[]) {
   }
   const charges=(id,start)=>instanceCharges(id,start,Date.now());
   const dailyCharges=now=>instanceCharges(null,now,now);
-  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges,accountCredit,dailyCharges};
+  // Read-only production comparison for the reported empty marketplace.
+  async function checkListings(){
+    const spec={openJutsu:true,unprobed:true,native1080:true,photoGrid:true};
+    const base=listingFilters(spec,Infinity,60);
+    const noCharge={inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
+    const {external,...normal}=base;
+    const {inet_down,inet_up,disk_bw,cpu_cores_effective,...core}=normal;
+    const {compute_cap,cuda_max_good,cpu_ram,cpu_arch,gpu_arch,duration,reliability,...plain}=core;
+    const queries=[
+      ['deployed',{...base,...noCharge}],['standard',{...normal,...noCharge}],
+      ['internal',{...normal,external:{eq:false},...noCharge}],
+      ['noSpeedPushdown',{...core,...noCharge}],
+      ['freeListings',{...plain,...noCharge}],['fullHardware',normal],['baseHardware',core],
+      ['freeExternal',{...core,external:{eq:true},...noCharge}]];
+    for(const [test,q] of queries){
+      try{
+        const list=await listings(q),rows=list.filter(r=>r&&typeof r==='object');
+        const match=fn=>rows.filter(fn).length;
+        const flags={};
+        for(const [k,fn] of Object.entries({
+          id:r=>Number.isSafeInteger(r.id),count:r=>+r.num_gpus===1,verified:r=>r.verified===true||r.verification==='verified',
+          device:r=>r.gpu_arch==='nvidia',cpu:r=>['amd64','x86_64'].includes(r.cpu_arch),
+          price:r=>rentalRate(r)>0,transfer:hasZeroRates,
+          cc:r=>+r.compute_cap>=890,cuda:r=>+r.cuda_max_good>=13,ram:r=>+r.cpu_ram>=65536,
+          cores:r=>+r.cpu_cores_effective>=8,disk:r=>+r.disk_space>=150,bw:r=>+r.disk_bw>=1000,
+          down:r=>+r.inet_down>=2000,up:r=>+r.inet_up>=200,
+          reliability:r=>+(r.reliability2??r.reliability)>=.97,available:r=>+r.duration>=3600||r.duration==null,
+          matches:r=>!!offerInfo(r,spec,60),
+          local:r=>!!offerInfo({...r,gpu_arch:r.gpu_arch??'nvidia',verified:r.verified??true},spec,60)
+        }))flags[k]=match(fn);
+        const ranges={};
+        for(const key of ['inet_down','inet_up','disk_bw','cpu_cores_effective','gpu_ram','cuda_max_good','compute_cap']){
+          const nums=rows.map(x=>Number(x[key])).filter(Number.isFinite);
+          if(nums.length)ranges[key]=[Math.min(...nums),Math.max(...nums)];
+        }
+        console.info('OJ-list-diagnostic',JSON.stringify({test,total:list.length,...(rows.length?{flags,ranges}:{})}));
+      }catch(e){
+        console.info('OJ-list-diagnostic',JSON.stringify({test,status:e.providerStatus??0}));
+        if([401,403,429].includes(e.providerStatus))break;
+      }
+      await new Promise(r=>setTimeout(r,1200));
+    }
+  }
+  return {checkListings,search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges,accountCredit,dailyCharges};
 }
