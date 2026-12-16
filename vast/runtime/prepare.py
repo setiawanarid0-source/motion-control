@@ -25,6 +25,37 @@ wheels = worker.prepared_wheels(lock)
 if not wheels or worker.install_packages(lock, wheels) != 'prepared':
     raise RuntimeError('Locked E3 setup failed')
 print('Verified', len(wheels), 'wheels, total', sum(p.stat().st_size for p in wheels), 'bytes')
+
+# Exercise the E worker's media path in the actual container, including its
+# distribution FFmpeg, after the Python wheel install. Only synthetic media.
+def check_e_guide():
+    import tempfile
+    for name in ('ffmpeg', 'ffprobe'):
+        version = subprocess.check_output([name, '-version'], text=True).splitlines()[0]
+        print('E media tool', shutil.which(name), version)
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / 'guide.mp4'
+        # Audio-first phone clip, 1201 video frames, with the final fraction
+        # trimmed according to Vanta's 24 fps timeline.
+        worker.run(['/usr/bin/ffmpeg', '-v', 'error', '-nostdin', '-filter_threads', '1',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=20.053333',
+                    '-f', 'lavfi', '-i', 'testsrc2=size=360x640:rate=60:duration=20.01666',
+                    '-map', '0:a', '-map', '1:v', '-c:a', 'aac', '-ac', '2', '-c:v', 'libx264',
+                    '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads', '2', path], timeout=60)
+        spec = dict(driverWidth=384, driverHeight=640, driverContentWidth=360,
+                    driverContentHeight=640, frames=480, hasAudio=True)
+        worker.prepare_e_guide(path, spec)
+        streams = json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames',
+                                        '-show_streams', '-of', 'json', path], capture_output=True).stdout)['streams']
+        video, audio = streams
+        assert (video['width'], video['height'], video['nb_read_frames']) == (384, 640, '480')
+        assert video['avg_frame_rate'] == '24/1' and audio['codec_name'] == 'aac'
+        assert abs(float(audio['duration']) - 20) < 1/24
+        print('PASS original E guide in worker image, 480 decoded frames at 24 fps with AAC')
+
+
+check_e_guide()
+
 proc = subprocess.Popen([sys.executable, 'main.py', '--cpu', '--listen', '127.0.0.1',
                          '--disable-auto-launch'], cwd=worker.COMFY)
 try:
