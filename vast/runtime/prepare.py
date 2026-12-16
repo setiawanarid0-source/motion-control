@@ -15,6 +15,29 @@ import worker
 from unittest.mock import patch
 
 real_run = worker.run
+apt_steps = []
+
+
+def fail_first_update(args, **kwargs):
+    if args[0] == 'apt-get':
+        if not apt_steps:
+            assert 'update' in args
+            apt_steps.append('update-100')
+            raise subprocess.CalledProcessError(100, args, stderr=b'E: Failed to fetch package indexes')
+        assert any(str(v).startswith('Dir::Etc::sourcelist=/tmp/vanta-apt-') for v in args)
+        apt_steps.append('update' if 'update' in args else 'install')
+    return real_run(args, **kwargs)
+
+
+# Only the original update is simulated. Fetch signed indexes, install the
+# actual packages and exercise those binaries below, in the production image.
+with patch.object(worker, 'run', fail_first_update), patch.object(worker, 'start_stage') as recovery:
+    worker.install_system_tools(recover=True)
+    recovery.assert_called_once_with('apt-retry')
+assert apt_steps == ['update-100', 'update', 'install'], apt_steps
+print('Verified system package recovery after APT update code 100')
+
+
 def unavailable_git(args, **kwargs):
     if args[0] == 'git' and 'fetch' in args:
         raise subprocess.CalledProcessError(128, args, stderr=b'fatal: early EOF')
