@@ -10,7 +10,7 @@
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Manrope:wght@500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css?v=20261018-image-dashboard-v1-akatz-turbo8-20261113-rh-e60-20261214-2" />
   <link rel="stylesheet" href="/vanta-polish.css?v=20261111-pool-refresh-status" />
-  <link rel="stylesheet" href="/vast-akatz.css?v=20261215-oj-refresh" />
+  <link rel="stylesheet" href="/vast-akatz.css?v=20261216-akatz-market" />
   <link rel="stylesheet" href="/history-gallery.css?v=20261113-akatz-turbo8" />
 </head>
 <body>
@@ -100,11 +100,6 @@
 
             <label class="field-label">WORKFLOW</label>
             <div class="workflow-list" id="workflowList">
-              <button class="workflow-card" data-workflow="vastOpenJutsu" aria-pressed="false" type="button">
-                <div class="workflow-row"><strong>OpenJutsu · Advanced Motion Transfer</strong><span class="badge">Vast.ai</span></div>
-                <p>Standard · MiniMax H3 · RIFE 60 FPS · hingga 2 menit</p>
-                <small>Satu foto utuh untuk setiap segmen. Gerakan, kamera, rasio gambar dan suara mengikuti video. Anda bisa memilih pemeran lewat deskripsi.</small>
-              </button>
               <button class="workflow-card" data-workflow="vastAkatzE3" aria-pressed="false" type="button">
                 <div class="workflow-row"><strong>MiniMax H3 · Akatz V1.5 · Motion Control</strong><span class="badge">Vast.ai</span></div>
                 <p>Turbo8 Tekstur E · 1080p native · RIFE 60 FPS</p>
@@ -181,75 +176,40 @@
             <div id="vastControls" class="vast-controls" hidden>
               <p id="vastSetupState" role="status">Memeriksa akun Vast.ai…</p>
               <button type="button" id="vastOpenPool" class="ghost-btn" hidden>Buka Account Pool</button>
-              <section id="vastOjSettings" aria-label="Pengaturan OpenJutsu" hidden>
-                <div class="vast-oj-options">
-                  <label for="vastOjSize">Resolusi H3
-                    <select id="vastOjSize"><option>1080p</option><option>736p</option><option>480p</option></select>
-                  </label>
-                  <label for="vastOjRole">Pemeran di video <small>Opsional</small>
-                    <input id="vastOjRole" type="text" maxlength="180" autocomplete="off" placeholder="Otomatis" aria-describedby="vastOjHint">
-                  </label>
-                </div>
-                <p id="vastOjHint">Jika ada beberapa orang, sebutkan siapa yang diganti, misalnya “the singer in front”.</p>
-                <p id="vastOjNetwork">Unduh dan unggah masing-masing minimal <strong>500 Mbps</strong>. Transfer gratis dua arah.</p>
-                <details id="vastOjRequirements">
+              <section id="vastSettings" aria-label="Pencarian GPU">
+                <p id="vastNetwork">Unduh dan unggah masing-masing minimal <strong>500 Mbps</strong>. Transfer gratis dua arah.</p>
+                <details id="vastRequirements">
                   <summary>Syarat GPU dan jaringan</summary>
-                  <p>Vanta mencari GPU dengan VRAM 16 GB atau 24 GB hingga di bawah 96 GB.</p>
-                  <p>Vanta memilih tarif terendah termasuk disk di setiap kelas VRAM yang memenuhi syarat.</p>
-                  <p>1 GPU NVIDIA · CUDA ≥ 13 · Compute Capability ≥ 8.0 · mesin terverifikasi dengan keandalan ≥ 95%.</p>
-                  <p>Alokasi disk 140 GB.</p>
+                  <p>Vanta menampilkan tarif terendah per kelas VRAM, termasuk disk. Pilih 16 GB atau mulai 24 GB hingga di bawah 96 GB.</p>
+                  <p>1 GPU NVIDIA · CUDA ≥ 13 · Compute Capability ≥ 8.0 · mesin x86-64 terverifikasi dengan keandalan ≥ 95%.</p>
+                  <p>Disk minimal 140 GB. Video panjang bisa membutuhkan ruang lebih besar.</p>
                 </details>
-                <details id="vastOjLease">
-                  <summary>Waktu sewa awal · <span id="vastOjLeaseTime">60 menit</span></summary>
-                  <label for="vastOjMinutes">Durasi sewa (menit)
-                    <input id="vastOjMinutes" type="number" inputmode="numeric" value="60" placeholder="60" min="1" step="1" aria-describedby="vastOjLeaseHint">
+                <details id="vastLease">
+                  <summary>Waktu sewa awal · <span id="vastLeaseTime">60 menit</span></summary>
+                  <label for="vastMinutes">Durasi sewa (menit)
+                    <input id="vastMinutes" type="number" inputmode="numeric" value="60" placeholder="60" min="1" step="1" aria-describedby="vastLeaseHint">
                   </label>
-                  <p id="vastOjLeaseHint">Waktu sewa mencakup persiapan hingga pengiriman MP4. Jika tugas masih berjalan dan mesin tersedia, Vanta memperpanjang sewa otomatis setiap 10 menit. Anda bisa menghentikannya kapan saja.</p>
+                  <p id="vastLeaseHint">Waktu sewa mencakup persiapan hingga pengiriman MP4. Jika tugas masih berjalan dan mesin tersedia, Vanta memperpanjang sewa otomatis setiap 10 menit. Anda bisa menghentikannya kapan saja.</p>
                 </details>
               </section>
               <p id="vastPhotoTarget" role="status" hidden></p>
-              <div id="vastAkatzGuide" hidden>
-                <div class="vast-limit-heading">
-                  <p id="vastDuration" role="status">Pilih foto dan video untuk mengisi batas otomatis.</p>
-                  <button type="button" id="vastAuto" hidden>Atur ulang</button>
-                </div>
-                <div class="vast-limits">
-                  <label for="vastBudget">Batas biaya total <small>USD per video</small><input id="vastBudget" type="text" inputmode="decimal" placeholder="Otomatis" required></label>
-                  <label for="vastMinutes">Batas sewa awal <small>Menit</small><input id="vastMinutes" type="number" inputmode="numeric" placeholder="Otomatis" min="1" step="1" required></label>
-                </div>
-                <label class="vast-rate" for="vastHour"><span>Tarif maksimum <small>USD/jam · opsional</small></span><input id="vastHour" type="text" inputmode="decimal" placeholder="Semua tarif"></label>
-                <p id="vastTarget" role="status" hidden></p>
-                <p>Vanta membandingkan waktu sampai MP4 diterima dan biaya total. Untuk video 15 detik, tambahan US$0,01 harus menghemat setidaknya 2 menit.</p>
-                <p>Biaya mencakup mesin dan disk hingga GPU dilepas. Transfer masuk dan keluar wajib gratis. Kosongkan tarif maksimum untuk membandingkan semua tarif.</p>
-                <p>Vanta meminta pelepasan GPU saat waktu atau anggaran habis. Tagihan Vast.ai mengikuti lama pemakaian aktual.</p>
-              </div>
+              <p id="vastDuration" role="status" hidden></p>
               <p id="vastSavedSource" role="status"></p>
-              <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari &amp; pilih GPU</button>
+              <button id="vastSearch" class="secondary-btn" type="button" disabled>Cari GPU</button>
               <p id="vastFeedback" role="status"></p>
-              <p id="vastRounds" role="status" hidden></p>
-              <button id="vastStopSearch" type="button" class="ghost-btn" hidden>Hentikan pencarian otomatis</button>
               <div id="vastOptions" hidden></div>
-              <fieldset id="vastOjChoices" aria-describedby="vastOjCoverage" hidden>
+              <fieldset id="vastChoices" aria-describedby="vastCoverage" hidden>
                 <legend>Pilih kelas VRAM</legend>
-                <p id="vastOjCoverage" role="status"></p>
-                <div id="vastOjList"></div>
-                <p id="vastOjExpires"></p>
+                <p id="vastCoverage" role="status"></p>
+                <div id="vastList"></div>
+                <p id="vastExpires"></p>
               </fieldset>
               <div id="vastSelected" hidden>
                 <p id="vastSelection" role="status"></p>
                 <h3 id="vastGpuName"></h3>
                 <dl id="vastSpecs"></dl>
-                <p id="vastComparison" role="status" hidden></p>
                 <p id="vastLeaseNote" role="status"></p>
-                <button id="vastReturn" type="button" class="ghost-btn" hidden>Kembali ke rekomendasi</button>
                 <details><summary>Rincian GPU dan biaya</summary><dl id="vastHardware"></dl></details>
-                <details id="vastAlternatives" hidden>
-                  <summary>Lihat GPU alternatif</summary>
-                  <fieldset id="vastChoices">
-                    <legend>Pilih mesin lain bila perlu</legend>
-                    <div id="vastList"></div>
-                  </fieldset>
-                </details>
                 <p id="vastQuoteAge"></p>
               </div>
               <button id="vastGenerate" class="generate-btn" type="button" hidden disabled><span>Generate · sewa GPU</span><span class="btn-arrow" aria-hidden="true">↗</span></button>
@@ -532,8 +492,8 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261216-oj-optional-ram" defer></script>
-  <script src="/app.js?v=20261215-oj-hourly" defer></script>
+  <script src="/vast-akatz.js?v=20261216-akatz-market" defer></script>
+  <script src="/app.js?v=20261216-akatz-market" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261212-vast-mp4" defer></script>
   <aside id="vastDecisions" aria-label="Pemberitahuan dan keputusan sewa GPU" hidden></aside>

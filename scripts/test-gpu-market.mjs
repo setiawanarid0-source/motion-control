@@ -3,19 +3,24 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createVastJobs} from '../vast/jobs.js';
-import {ojRecipe} from '../vast/openjutsu.js';
+import {texturePlan} from '../vast/texture-e.js';
 import assert from 'node:assert/strict';
 import {createVastProvider,offerInfo,findGpuOptions,needs,fitsBudget,rentalWindowMs} from '../vast/provider.js';
 import {fitsPhotoHardware} from '../vast/photo-grid.js';
-import {ojBands,vramClass} from '../vast/oj-market.js';
+import {gpuBands,vramClass} from '../vast/gpu-market.js';
 
-const spec={openJutsu:true,unprobed:true,native1080:true,photoGrid:true,motionBytes:9e9};
+function akatzPlan(overrides={}){
+  const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,
+    frames:360,hasAudio:true,...overrides});
+  return {spec:{...spec,classMarket:true},graph,autoExtend:true};
+}
+const {spec}=akatzPlan();
 const sample={id:1,machine_id:31,cpu_arch:'amd64',gpu_arch:'nvidia',gpu_name:'Test GPU',gpu_ram:24564,num_gpus:1,
   cpu_ram:65536,cpu_cores_effective:8,cpu_cores:64,inet_down:1000,inet_up:1000,disk_space:140,disk_bw:400,
   verification:'verified',reliability:.95,cuda_max_good:13,compute_cap:890,inet_down_cost:0,inet_up_cost:0,dph_total:.4};
 const row=(id,gpu_ram=24564,hour=.4,extra={})=>({...sample,id,machine_id:id+100,gpu_ram,dph_total:hour,...extra});
 const candidate=raw=>offerInfo(raw,spec);
-const noHistory=()=>{throw Error('Legacy history must never affect OpenJutsu')};
+const noHistory=()=>{throw Error('Legacy history must never affect Akatz')};
 const choose=(offers,maxHour=null,maxMinutes=30,maxBudget=.35)=>
   findGpuOptions({search:async()=>offers,jobHistory:noHistory},spec,maxHour,maxMinutes,null,[],undefined,maxBudget);
 
@@ -58,11 +63,11 @@ test('only nominal 16 GB joins the prior 24 to sub-96 GB classes',()=>{
   for(const name of ['A40','NVIDIA L40','L40S'])assert.equal(vramClass(46068,name),48,name);
   for(const name of ['Test GPU','RTX A4000','L40Super'])assert.equal(vramClass(46068,name),45,name);
   assert.equal(vramClass(40960,'A40'),40);
-  const bands=ojBands();
+  const bands=gpuBands();
   assert.deepEqual(bands[0],{gte:15800,lte:16384});
   assert.equal(bands[1].gte,23500);assert.equal(bands.at(-1).lte,95999);
   for(let i=2;i<bands.length;i++)assert.equal(bands[i-1].lte+1,bands[i].gte);
-  for(const settings of [spec,{openJutsu:true}, {...spec,photoGrid:false,native1080:false,resolution:'480p'}]){
+  for(const settings of [spec,akatzPlan({frames:6,hasAudio:false}).spec,akatzPlan({photoWidth:1920,photoHeight:1080}).spec]){
     const limits=needs(settings);
     assert.equal(limits.vramMB,15800);
     assert.equal(limits.ramGiB,undefined);assert.equal(limits.cores,undefined);
@@ -79,16 +84,6 @@ test('only nominal 16 GB joins the prior 24 to sub-96 GB classes',()=>{
     for(const gpu_ram of [15799,16385,20480,23499,96000,97887,98304,98305])
       assert.equal(offerInfo({...sample,gpu_ram},settings),null);
   }
-  const measured={...spec,unprobed:false,sourceWidth:1080,sourceHeight:1920,nativeWidth:1088,nativeHeight:1920,
-    frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200,inputBytes:512*1024**2};
-  const longest=needs(measured);
-  assert.ok(fitsPhotoHardware(candidate(row(1,16376)),measured));
-  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,undefined);assert.equal(longest.maxVramMB,95999);
-  assert.equal(longest.reliability,.95);
-  assert.equal(longest.down,500);assert.equal(longest.up,500);
-  assert.equal(longest.computeCap,800);assert.equal(longest.cuda,13);
-  assert.equal(longest.ramGiB,undefined);assert.equal(longest.cores,undefined);
-  assert.ok(needs({...measured,sourceWidth:2160,sourceHeight:3840}).diskGB>140);
 });
 
 test('missing or downgraded required specs fail both on ingest and on a saved offer',async()=>{
@@ -106,7 +101,7 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
   ])for(const gpu_ram of [16376,24564])assert.equal(candidate({...sample,gpu_ram,...patch}),null,JSON.stringify(patch));
   for(const key of ['disk_space','inet_down','inet_up','verification','reliability','compute_cap','cuda_max_good','gpu_arch'])
     assert.equal(candidate({...sample,[key]:undefined}),null,key);
-  const bad=[{openJutsu:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
+  const bad=[{classMarket:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
     {id:null},{machineId:0},{name:''},{vram:'24'},{vramClass:16},{vram:16,vramClass:24},{vram:20,vramClass:16},
     {vram:97887/1024,vramClass:96},{vram:96,vramClass:96},
     {cpuArch:'arm64'},{disk:139.99},{up:499.99},{down:499.99},{cuda:12},{computeCap:799},{reliability:.9499}];
@@ -139,7 +134,7 @@ test('16 GB competes separately by full hourly cost and must still qualify at re
   calls.forEach(checkQuery);
 });
 
-test('Host RAM and core counts are optional across all OpenJutsu classes and rechecks',async()=>{
+test('Host RAM and core counts are optional across all Akatz classes and rechecks',async()=>{
   for(const gpu_ram of [16376,24564,32560,40536,49120,65536,81920,90112]){
     for(const cpu_ram of [undefined,null,0,Infinity,8*1024,54*1024,65535,65536]){
       const offer=candidate(row(1,gpu_ram,.19,{...noCoreStats,cpu_ram}));
@@ -166,8 +161,7 @@ test('Host RAM and core counts are optional across all OpenJutsu classes and rec
   assert.equal(compatible,8);
   assert.equal(rejected.transfer,2);
   assert.equal(Object.hasOwn(rejected,'ram'),false);
-  const measured={...spec,unprobed:false,sourceWidth:1920,sourceHeight:1080,nativeWidth:1920,nativeHeight:1088,
-    frames:2880,peakFrames:141,h3Segments:28};
+  const {spec:measured}=akatzPlan({sourceWidth:1920,sourceHeight:1080,photoWidth:1920,photoHeight:1080});
   for(const choice of result.choices){
     const saved=JSON.parse(JSON.stringify(choice));
     assert.ok(fitsPhotoHardware(saved,measured));
@@ -276,7 +270,7 @@ test('one cheapest hourly ask in every qualified class, no old history, time pre
   assert.deepEqual((await choose(rows,.4)).choices.map(o=>o.vramClass),[24,48,64]);
 });
 
-test('OpenJutsu searches and rechecks the full VRAM range without a default hourly ceiling',async()=>{
+test('Akatz searches and rechecks the full VRAM range without a default hourly ceiling',async()=>{
   const fleet=[row(1,24564,.81),row(2,24564,.65),row(3,95999,2.49),row(4,96000,.01)];
   const {market,calls}=mockMarket(q=>fleet.filter(r=>byVram(q,r) &&
     (!q.machine_id || q.machine_id.eq===r.machine_id)));
@@ -293,7 +287,7 @@ test('OpenJutsu searches and rechecks the full VRAM range without a default hour
   }
 });
 
-test('the OpenJutsu compute and network floors do not leak into legacy searches',async()=>{
+test('the Akatz compute and network floors do not leak into legacy searches',async()=>{
   const {market,calls}=mockMarket(()=>[]);
   await market.search({width:512,height:512,frames:24},null,undefined,60);
   assert.ok(calls.length>0);
@@ -469,7 +463,7 @@ test('partial and malformed scans do not start another speed tier',async()=>{
 });
 
 function mockJobs(t,fleet){
-  const dir=mkdtempSync(join(tmpdir(),'oj-recheck-'));
+  const dir=mkdtempSync(join(tmpdir(),'gpu-recheck-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const {market,calls}=mockMarket(q=>fleet.filter(r=>!q.machine_id || r.machine_id===q.machine_id.eq));
   const rented=[];
@@ -481,7 +475,7 @@ function mockJobs(t,fleet){
 test('Generate accepts the selected A100 at the 500 Mbps and SM 8.0 floors even when faster hosts appear',async t=>{
   const fleet=[row(1,40536,.29,{gpu_name:'A100 PCIE',compute_cap:800,inet_down:2100,inet_up:1800})];
   const {market,calls,jobs,rented}=mockJobs(t,fleet);
-  const plan=ojRecipe();
+  const plan=akatzPlan();
   const q=await findGpuOptions(market,plan.spec,null,60);
   const j=jobs.createQuote({...plan,...q,maxMinutes:60});
   Object.assign(fleet[0],noCoreStats,{inet_down:500,inet_up:500});
@@ -493,7 +487,7 @@ test('Generate accepts the selected A100 at the 500 Mbps and SM 8.0 floors even 
 });
 
 test('a changed disk price or transfer charge on the chosen RTX 3090 requires a fresh selection',async t=>{
-  const plan=ojRecipe();
+  const plan=akatzPlan();
   for(const patch of [
     {search:{totalHour:.30,gpuCostPerHour:.27,diskHour:.03}},
     {inet_down_cost:.01},{inet_up_cost:.01},{internet_up_cost_per_tb:.01}
@@ -518,7 +512,7 @@ test('a changed disk price or transfer charge on the chosen RTX 3090 requires a 
 });
 
 test('Slow, zero and missing disk speeds allow the cheapest eligible host through search and Generate recheck',async t=>{
-  const plan=ojRecipe();
+  const plan=akatzPlan();
   for(const [before,after] of [[50,undefined],[undefined,0],[0,50]]){
     const fleet=[row(1,24564,.19,{disk_bw:before}),row(2,24564,.23,{disk_bw:3000})];
     const {market,calls,jobs,rented}=mockJobs(t,fleet);
@@ -556,9 +550,65 @@ test('Vast quote and rental request allocate 140 GB even on a larger host with n
   assert.deepEqual(requests,[['PUT','/api/v0/asks/3',140]]);
 });
 
+test('Akatz prices and rechecks enough disk for the actual long-clip spools without changing the other filters',async()=>{
+  const full={photoWidth:1080,photoHeight:1920,sourceWidth:1080,sourceHeight:1920};
+  assert.equal(needs(akatzPlan({...full,frames:1440}).spec).diskGB,140);
+  const {spec:long}=akatzPlan({...full,frames:2880});
+  const limits=needs(long);
+  assert.equal(limits.diskGB,171);
+  assert.equal(limits.vramMB,15800);assert.equal(limits.maxVramMB,95999);
+  assert.equal(limits.down,500);assert.equal(limits.up,500);
+  assert.equal(limits.ramGiB,undefined);assert.equal(limits.cores,undefined);
+  const fleet=[row(1,16376,.18,{disk_space:170}),row(2,16376,.19,{disk_space:171}),
+    row(3,24564,.22,{disk_space:250,inet_down:500,inet_up:500,cpu_ram:undefined,disk_bw:undefined,...noCoreStats})];
+  const {market,calls}=mockMarket(q=>fleet.filter(r=>!q.machine_id || q.machine_id.eq===r.machine_id));
+  const {choices}=await findGpuOptions(market,long,null,60);
+  assert.deepEqual(choices.map(o=>[o.id,o.vramClass,o.disk]),[[2,16,171],[3,24,171]]);
+  const rentals=[];
+  const provider=createVastProvider(()=>'test',async(url,{method,body})=>{
+    rentals.push([method,new URL(url).pathname,JSON.parse(body).disk]);
+    return Response.json({new_contract:123});
+  });
+  for(const choice of choices){
+    const [checked]=await market.search(long,null,choice,60);
+    assert.equal(checked.id,choice.id);assert.equal(checked.disk,171);
+    await assert.rejects(provider.rent({...checked,disk:140},'test','test','test',long),/Spesifikasi/);
+    assert.equal(await provider.rent(checked,'test','test','test',long),123);
+  }
+  assert.deepEqual(rentals,[['PUT','/api/v0/asks/2',171],['PUT','/api/v0/asks/3',171]]);
+  for(const q of calls){
+    assert.equal(q.allocated_storage,171);assert.equal(q.disk_space.gte,171);
+    checkHostFilters(q);
+  }
+});
+
+test('An expired selection, retired workflow or old pricing approval never starts a rental',async t=>{
+  const {market,jobs,rented}=mockJobs(t,[row(11,16376,.29),row(22,24564,.35)]);
+  const plan=akatzPlan();
+  const choices=await findGpuOptions(market,plan.spec,null,60);
+  const current={...plan,...choices,maxMinutes:60};
+  for(const patch of [
+    {spec:{...plan.spec,revision:'retired.1'}},
+    {spec:{...plan.spec,classMarket:false}},
+    {maxBudget:.3},{maxHour:.5}
+  ]){
+    const j=jobs.createQuote({...current,...patch});
+    await assert.rejects(jobs.generate(j,1,false,22),e=>[409,410].includes(e.status));
+    assert.equal(j.started,undefined);
+  }
+  const j=jobs.createQuote(current);
+  await assert.rejects(jobs.generate(j,1,false),e=>e.status===409);
+  await assert.rejects(jobs.generate(j,1,false,33),e=>e.status===409);
+  jobs.save(j,{expires:0});
+  await jobs.generate(j,1,false,22);
+  assert.equal(j.quoteVersion,2);
+  await assert.rejects(jobs.generate(j,1,false,22),e=>e.status===409);
+  assert.deepEqual(rented,[]);
+});
+
 test('A saved 150 GB allocation needs a new selection even if the same machine still qualifies',async t=>{
   const {market,calls,jobs,rented}=mockJobs(t,[row(1,24564,.29,{disk_space:200,disk_bw:1000})]);
-  const plan=ojRecipe();
+  const plan=akatzPlan();
   const old={...candidate(row(1,24564,.29,{disk_space:200,disk_bw:1000})),disk:150};
   await assert.rejects(market.rent(old,'test','https://example.org','test'),/Spesifikasi/);
   const j=jobs.createQuote({...plan,offer:old,choices:[old],maxMinutes:60});
@@ -574,8 +624,8 @@ test('A saved 150 GB allocation needs a new selection even if the same machine s
   calls.forEach(checkQuery);
 });
 
-test('Saved OpenJutsu RAM limits do not block cheaper hosts or a change of RAM at Generate recheck',async t=>{
-  const plan=ojRecipe();
+test('Saved Akatz RAM limits do not block cheaper hosts or a change of RAM at Generate recheck',async t=>{
+  const plan=akatzPlan();
   const stale={...plan.spec,requirements:{...needs(plan.spec),ramGiB:64}};
   for(const [before,after] of [[54,undefined],[undefined,32],[64,54]]){
     const fleet=[row(1,49120,.19,{cpu_ram:before==null?undefined:before*1024}),row(2,49120,.23)];
@@ -592,7 +642,7 @@ test('Saved OpenJutsu RAM limits do not block cheaper hosts or a change of RAM a
 });
 
 test('Generate never rents an ineligible GPU, CUDA, VRAM, disk or network choice or its replacement automatically',async t=>{
-  const plan=ojRecipe();
+  const plan=akatzPlan();
   for(const saved of [true,false]){
     for(const [raw,stored] of [
       [{gpu_ram:97887},{vram:97887/1024,vramClass:96}],
@@ -680,7 +730,7 @@ test('full pages of identical 16 and 24 GB asks cannot hide larger cards',async(
     {gte:23500,lte:31743},{gte:31744,lte:95999},{gte:15800,lte:16384}
   ]);
   assert.equal(choices[0].comparison.scan.incomplete,true);
-  assert.ok(calls.length<=1+2*ojBands().length);
+  assert.ok(calls.length<=1+2*gpuBands().length);
   calls.forEach(checkQuery);
 });
 
@@ -703,8 +753,8 @@ test('partial inventory and contradictory listings never look complete or free',
 const minute=60000;
 async function rentalClock(t,{autoExtend=true,watch=false}={}){
   let now=Date.now();
-  const events=[],actions=[],plan=ojRecipe(),offer=offerInfo(row(1,24564,.42),plan.spec);
-  const dir=mkdtempSync(join(tmpdir(),'oj-renew-'));
+  const events=[],actions=[],plan=akatzPlan(),offer=offerInfo(row(1,24564,.42),plan.spec);
+  const dir=mkdtempSync(join(tmpdir(),'gpu-renew-'));
   t.after(()=>rmSync(dir,{recursive:true,force:true}));
   const opts={dir,origin:'https://example.org',clock:()=>now,watch,onLease:(_,d)=>events.push(d),
     provider:{search:async()=>[offer],rent:async()=>{actions.push('rent');return 7;},
@@ -716,7 +766,7 @@ async function rentalClock(t,{autoExtend=true,watch=false}={}){
   return {j,jobs,actions,events,at:ms=>now=j.started+ms,restart:()=>createVastJobs(opts)};
 }
 
-test('Automatic OpenJutsu renewals reuse one rental, persist across restart and end as soon as the MP4 is verified',async t=>{
+test('Automatic Akatz renewals reuse one rental, persist across restart and end as soon as the MP4 is verified',async t=>{
   const {j,jobs,actions,events,at,restart}=await rentalClock(t);
   const mark=(ms,step)=>{at(ms);jobs.event(j,'render','',{segment:2,segments:9,value:step,max:8});return jobs.publicJob(j);};
   assert.equal(mark(50*minute-1,1).leaseNotice,null);

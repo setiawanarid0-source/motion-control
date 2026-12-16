@@ -1,8 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import {startupText} from './startup.js';
-import {ojJob,createOJHistory} from './oj-metrics.js';
 
+// Original E jobs carried no revision. Unrelated recipes must not train Akatz.
+export const akatzSpec = spec => !!spec && (spec.revision==null || /^akatz-/.test(spec.revision));
 const hostIssues=new Set(['driver','disk','hardware','offline','exited','stopped','runtime']);
 
 // Only comparable hardware outcomes count. Stopped, rejected and unconfirmed
@@ -32,7 +33,7 @@ export function deliveryElapsed(j) {
 // retain job IDs, filenames, references, URLs, credentials or output receipts.
 function sample(j) {
   const {offer:o,spec:s}=j;
-  if(!o?.machineId || !positive(j.started) || !positive(j.releasedAt) ||
+  if(!akatzSpec(s) || !o?.machineId || !positive(j.started) || !positive(j.releasedAt) ||
     !positive(s?.width) || !positive(s.height) || !positive(s.frames) ||
     !/^\d{1,18}$/.test(String(o.machineId)) || typeof o.name!=='string' ||
     ![1,2].includes(o.gpuCount??1) || typeof o.memoryProfile!=='string')return;
@@ -73,6 +74,8 @@ function sample(j) {
       ...(positive(s.photoEncoderBytes)?{photoEncoderBytes:s.photoEncoderBytes}:{})},
     offer:{machineId:o.machineId,name:o.name.slice(0,100),gpuCount:o.gpuCount??1,
       ...(positive(o.vram)?{vram:o.vram}:{}),
+      ...(o.classMarket===true && positive(o.vramClass) && positive(o.hour) && positive(o.disk)?
+        {vramClass:o.vramClass,hour:o.hour,disk:o.disk}:{}),
       memoryProfile:o.memoryProfile.slice(0,64),compact16:!!o.compact16,
       ...(positive(o.down)?{down:o.down}:{}),...(positive(o.up)?{up:o.up}:{}),
       ...(positive(o.diskBW)?{diskBW:o.diskBW}:{}),
@@ -87,12 +90,11 @@ function sample(j) {
 export function createPerformanceHistory(dir,jobs) {
   const file=path.join(dir,'performance-v1.json');
   const records=new Map();
-  const openJutsu=createOJHistory(dir);
   const key=r=>[r.offer.machineId,r.offer.gpuCount,r.started].join(':');
   try {
     const stored=JSON.parse(fs.readFileSync(file,'utf8'));
     for(const r of stored.slice(0,limit)){
-      if(!ojJob(r) && r?.offer?.machineId && positive(r.started) && r.spec && r.phaseMs)records.set(key(r),r);
+      if(r?.offer?.machineId && positive(r.started) && akatzSpec(r.spec) && r.phaseMs)records.set(key(r),r);
     }
   }catch(e){if(e.code!=='ENOENT')console.warn('E3 performance history unavailable');}
   let rows;
@@ -113,13 +115,9 @@ export function createPerformanceHistory(dir,jobs) {
     }catch{console.warn('Could not persist E3 performance history');}
   }
   let changed=false;
-  for(const j of jobs){
-    if(ojJob(j))openJutsu.record(j);
-    else if(remember(j))changed=true;
-  }
+  for(const j of jobs)if(remember(j))changed=true;
   refresh(changed);
-  return {list:()=>rows,openJutsu:openJutsu.list,retry:openJutsu.retry,record(j){
-    if(ojJob(j))return openJutsu.record(j);
+  return {list:()=>rows,record(j){
     if(remember(j))refresh(true);
   }};
 }
