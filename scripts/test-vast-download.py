@@ -2,6 +2,7 @@
 import hashlib
 import os
 import sys
+import tarfile
 import tempfile
 import threading
 import unittest
@@ -67,6 +68,63 @@ class DispatchTest(unittest.TestCase):
             self.assertEqual(commands[1], commands[2])
             self.assertEqual(commands[1][-1], worker.REPOS['ComfyUI'][1])
             self.assertEqual(sum('checkout' in cmd for cmd in commands), 1)
+
+    def test_two_failed_fetches_use_archive_once_without_checkout(self):
+        repo, ref = worker.REPOS['ComfyUI']
+        failed = worker.subprocess.CalledProcessError(128, 'git', stderr=b'PRIVATE_TOKEN')
+        with tempfile.TemporaryDirectory() as temp, patch.object(worker, 'WORK', Path(temp)), \
+                patch.object(worker.time, 'sleep'), patch.object(worker, 'archive_source') as archive, \
+                patch.object(worker, 'run', side_effect=[None, failed, failed]) as run:
+            worker.clone('ComfyUI')
+            fetches = [call for call in run.call_args_list if 'fetch' in call.args[0]]
+            self.assertEqual(len(fetches), 2)
+            self.assertEqual(fetches[0].args, fetches[1].args)
+            command = fetches[0].args[0]
+            self.assertIn(('-c', 'http.version=HTTP/1.1'), zip(command, command[1:]))
+            self.assertEqual(command[-2:], ['https://github.com/' + repo + '.git', ref])
+            for call in fetches:
+                self.assertGreater(call.kwargs['timeout'], 0)
+            archive.assert_called_once_with('ComfyUI', Path(temp) / 'ComfyUI')
+            self.assertFalse(any('checkout' in call.args[0] for call in run.call_args_list))
+
+    def test_failed_fetch_and_archive_keep_diagnostic_safe(self):
+        for failure, reason in [
+                (worker.subprocess.CalledProcessError(128, 'git PRIVATE_COMMAND', stderr=b'PRIVATE_TOKEN'), '128'),
+                (worker.subprocess.TimeoutExpired('git PRIVATE_COMMAND', 30, stderr=b'PRIVATE_TOKEN'),
+                 'timeout|batas waktu|waktu habis|terlalu lama')]:
+            for error in (ConnectionError, OSError, ValueError, tarfile.TarError):
+                with self.subTest(git=type(failure).__name__, archive=error.__name__), \
+                        tempfile.TemporaryDirectory() as temp, patch.object(worker, 'WORK', Path(temp)), \
+                        patch.object(worker.time, 'sleep'), patch.object(worker, 'run',
+                            side_effect=[None, failure, failure]) as run, \
+                        patch.object(worker, 'archive_source', side_effect=error('PRIVATE_ARCHIVE')) as archive:
+                    with self.assertRaises(worker.InstallError) as caught:
+                        worker.clone('ComfyUI')
+                    detail = str(caught.exception)
+                    self.assertIn('ComfyUI', detail)
+                    self.assertRegex(detail.lower(), reason)
+                    self.assertNotIn('PRIVATE', detail)
+                    self.assertNotIn(temp, detail)
+                    archive.assert_called_once_with('ComfyUI', Path(temp) / 'ComfyUI')
+                    self.assertFalse(any('checkout' in call.args[0] for call in run.call_args_list))
+
+    def test_setup_preserves_first_safe_failure_even_when_video_waits_for_install(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'WORK', Path(tmp)), \
+                patch.object(worker, 'COMFY', Path(tmp) / 'ComfyUI'), patch.object(worker, 'event') as report, \
+                patch.object(worker, 'start_stage'), patch.object(worker, 'prepare_e_guide') as guide, \
+                patch.object(worker, 'prepare_tools', side_effect=worker.InstallError('Pengambilan ComfyUI gagal.')):
+            def fixture(url, dest, *args, **kwargs):
+                if dest.name == 'rife.zip':
+                    with zipfile.ZipFile(dest, 'w') as z:
+                        z.writestr('flownet.pkl', b'abc')
+            job = {'photo': {'sha256': 'p'}, 'video': {'sha256': 'v'}, 'models': [],
+                   'spec': {'directE': True, 'originalE': True}}
+            with patch.object(worker, 'download', fixture), self.assertRaises(worker.InstallError) as error:
+                worker.setup(job)
+            self.assertIn('Pengambilan ComfyUI gagal', str(error.exception))
+            self.assertEqual([c.args for c in report.call_args_list],
+                             [('setup',), ('failed', str(error.exception))])
+            guide.assert_not_called()
 
     def test_connection_retries_network_errors_then_stops_on_revocation(self):
         stop = Mock()
@@ -343,7 +401,7 @@ class DownloadTest(unittest.TestCase):
         self.assertGreater(metrics.pop('installMs'), 0)
         self.assertEqual(metrics, {'bytes': 0, 'done': 7, 'total': 7, 'cached': 6, 'runtimeKind': 'standard'})
         self.assertEqual((worker.COMFY / 'models/rife/flownet.pkl').read_bytes(), b'weights')
-        self.assertEqual([c.args[0] for c in worker.start_stage.call_args_list], ['packages', 'cuda', 'models'])
+        self.assertEqual([c.args[0] for c in worker.start_stage.call_args_list], ['packages', 'python', 'cuda', 'models'])
 
     def model(self):
         self.enter_patch(patch.object(worker, 'PROBE', 2))

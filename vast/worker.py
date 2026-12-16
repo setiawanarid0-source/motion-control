@@ -9,6 +9,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import threading
 import time
 import uuid
@@ -366,25 +368,119 @@ def download(url, dest, digest=None, private=False, track=False):
             time.sleep(2 ** attempt)
 
 
+# GitHub source archives, checked against the pinned Git checkouts in CI.
+ARCHIVES = {
+    'c21722a1c0b596629d055ac5f55490f42859ecdb': '09393335936a5e309645c51d247aba44cf6178c309c7c340233a1e53046643fa',
+    '775ae691ecbab6a6d09a2c186f95d130cf8a10d3': 'd1b92d0503d7225bff1565a7b53a967c18fcc24cfd34b1000ac5a9e56565b9bb',
+    '96cc4d768499cec1228a932e88690c6b155ba4f7': '51ccfb5f453d5c4ee4f1015b88b60e98e732ed8139638afb093e42e72d26955b',
+    '160187b67370312146795c2e383a98ec0570a074': '5bfc16d68be1db0e536f207f02010f86840acaac17d7e67f5bc9ea0b20db4b4b',
+    '6176a430f12cd16003f4664c1e3c6af8e96cc3c6': '6fc05bf4034700e4fb35ec8daa1d34abf62c9243f59c1b8d08be3ad9d27e645d',
+}
+
+
+class InstallError(RuntimeError):
+    """Only fixed stage names and bounded error categories may be sent to Vanta."""
+
+
+def install_reason(exc):
+    if isinstance(exc, subprocess.TimeoutExpired):
+        return 'batas waktu terlampaui'
+    if isinstance(exc, subprocess.CalledProcessError):
+        why = f'kode {exc.returncode}'
+        log = (exc.stderr or b'')[-16384:].lower()
+        for term, reason in ((b'no space left', 'disk penuh'), (b'could not resolve', 'DNS gagal'),
+                             (b'connection reset', 'koneksi terputus'), (b'timed out', 'koneksi habis waktu'),
+                             (b'early eof', 'unduhan terputus'), (b'tls', 'gangguan TLS'),
+                             (b'error: 429', 'terlalu banyak permintaan'), (b'not our ref', 'revisi tidak tersedia')):
+            if term in log:
+                return why + ', ' + reason
+        return why
+    if isinstance(exc, (ValueError, tarfile.TarError, EOFError)):
+        return 'verifikasi arsip gagal'
+    if isinstance(exc, requests.RequestException):
+        return 'koneksi gagal'
+    return 'alat atau berkas tidak tersedia'
+
+
+def install_command(label, args, timeout):
+    try:
+        return run(args, timeout=timeout, stderr=subprocess.PIPE)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise InstallError(f'{label} gagal ({install_reason(exc)}).') from None
+
+
+def archive_source(name, path):
+    # Only fixed public repos and revisions. No job headers, redirects or unverified extraction.
+    repo, ref = REPOS[name]
+    root = repo.split('/')[1] + '-' + ref
+    url = f'https://codeload.github.com/{repo}/tar.gz/{ref}'
+    with tempfile.TemporaryFile(dir=WORK) as data:
+        sha = hashlib.sha256()
+        end = time.monotonic() + 75
+        with requests.get(url, stream=True, allow_redirects=False, timeout=(8, 20)) as r:
+            if r.status_code != 200:
+                raise requests.RequestException('archive unavailable')
+            for chunk in r.iter_content(2**18):
+                if data.tell() + len(chunk) > 128 * 2**20 or time.monotonic() > end:
+                    raise ValueError('archive limit')
+                sha.update(chunk)
+                data.write(chunk)
+        if sha.hexdigest() != ARCHIVES.get(ref):
+            raise ValueError('archive checksum')
+        data.seek(0)
+        with tarfile.open(fileobj=data, mode='r:gz') as tar:
+            if tar.pax_headers.get('comment') != ref:
+                raise ValueError('archive revision')
+            files = []
+            for item in tar:
+                parts = Path(item.name).parts
+                if (not parts or parts[0] != root or '..' in parts or '.git' in parts
+                        or not (item.isdir() or item.isreg())):
+                    raise ValueError('archive member')
+                if item.isreg():
+                    dest = path.joinpath(*parts[1:])
+                    if path.resolve() not in dest.resolve().parents or dest.is_symlink():
+                        raise ValueError('archive path')
+                    files.append((item, dest))
+            if not files:
+                raise ValueError('empty archive')
+            # Models and owner media may already be downloading in this directory.
+            # Write only verified source files, never replace their parent directories.
+            for item, dest in files:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                with tar.extractfile(item) as src, dest.open('wb') as out:
+                    shutil.copyfileobj(src, out)
+                dest.chmod(0o755 if item.mode & 0o111 else 0o644)
+
+
 def clone(name):
     repo, ref = REPOS[name]
+    label = Path(name).name
     path = WORK / name
     path.mkdir(parents=True, exist_ok=True)
     if (path / '.git').exists():
         rev = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=path, capture_output=True, text=True)
         if rev.stdout.strip() == ref:
             return
-    run(['git', 'init', '-q', path])
-    for attempt in range(3):
+    install_command(f'Inisialisasi Git {label}', ['git', 'init', '-q', path], 20)
+    for attempt in range(2):
         try:
-            run(['git', '-C', path, 'fetch', '--quiet', '--depth=1', 'https://github.com/' + repo + '.git', ref],
-                timeout=90)
+            run(['git', '-C', path, '-c', 'http.version=HTTP/1.1', '-c', 'http.lowSpeedLimit=1024',
+                 '-c', 'http.lowSpeedTime=15', 'fetch', '--quiet', '--depth=1', '--no-tags',
+                 'https://github.com/' + repo + '.git', ref], timeout=45, stderr=subprocess.PIPE)
             break
-        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
-            if attempt == 2:
-                raise
-            time.sleep(2 ** attempt)
-    run(['git', '-C', path, 'checkout', '--quiet', '--detach', ref])
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as git_error:
+            if not attempt:
+                time.sleep(1)
+                continue
+            start_stage('archive')
+            try:
+                archive_source(name, path)
+                return
+            except (requests.RequestException, ValueError, OSError, tarfile.TarError, EOFError) as error:
+                raise InstallError(f'Pengambilan {label} gagal melalui Git ({install_reason(git_error)}) '
+                                   f'dan arsip ({install_reason(error)}).') from None
+    install_command(f'Checkout {label}', ['git', '-C', path, 'checkout', '--quiet', '--detach', ref], 60)
 
 
 def is_relay(manifest):
@@ -409,9 +505,14 @@ def node_repos(manifest):
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
-        run(['apt-get', 'update', '-qq'])
-        run(['apt-get', 'install', '-y', '-qq', '--no-install-recommends', 'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'])
+        apt = ['apt-get', '-o', 'Acquire::Retries=2', '-o', 'Acquire::http::Timeout=20',
+               '-o', 'Acquire::https::Timeout=20']
+        install_command('Pembaruan daftar paket sistem', [*apt, 'update', '-qq'], 420)
+        install_command('Pemasangan alat sistem', [*apt, 'install', '-y', '-qq', '--no-install-recommends',
+                         'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'], 480)
+    start_stage('source')
     clone('ComfyUI')
+    start_stage('nodes')
     # Prompt dependency puts this after the last H3 frame and before RIFE allocates its own model.
     handoff = COMFY / 'custom_nodes' / 'vanta_handoff'
     handoff.mkdir(parents=True, exist_ok=True)
@@ -496,6 +597,7 @@ def prepared_wheels(lock):
 
 
 def install_packages(lock, paths):
+    start_stage('python')
     if paths:
         try:
             run([sys.executable, '-m', 'pip', 'install', '--no-compile', '--no-index', '--no-deps',
@@ -643,7 +745,10 @@ def setup(manifest):
                 paths = packages.result()
             except (OSError, ValueError, TypeError, KeyError):
                 paths = None
-        kind = install_packages(lock, paths)
+        try:
+            kind = install_packages(lock, paths)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise InstallError(f'Pemasangan paket Python gagal ({install_reason(exc)}).') from None
         start_stage('cuda')
         count = manifest.get('gpuCount', 1)
         try:
@@ -703,9 +808,12 @@ def setup(manifest):
                          'persiapan RIFE' if j is jobs[1] else
                          'persiapan video E' if j is jobs[-1] and original_e(manifest) else
                          'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
-                message = str(exc) if isinstance(exc, GuideError) else f'Gagal saat {stage} ({type(exc).__name__}).'
-                event('failed', message + ' Vanta meminta pelepasan GPU.')
-                raise
+                message = (str(exc) if isinstance(exc, (GuideError, InstallError))
+                           else f'Gagal saat {stage} ({type(exc).__name__}).')
+                message += ' Vanta meminta pelepasan GPU.'
+                event('failed', message)
+                # If the notification was lost, __main__ must retry only the safe message.
+                raise InstallError(message) from None
 
 
 def local(path):
