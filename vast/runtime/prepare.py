@@ -10,6 +10,33 @@ from pathlib import Path
 
 import worker
 
+# Compare the exact pinned Git sources with the independent archive transport.
+def compare_sources():
+    import hashlib
+    import io
+    import tarfile
+    for name, (repo, ref) in worker.REPOS.items():
+        worker.clone(name)
+        source = worker.WORK / name
+        result = worker.requests.get(f'https://codeload.github.com/{repo}/tar.gz/{ref}',
+                                     timeout=(10, 45), allow_redirects=False)
+        result.raise_for_status()
+        with tarfile.open(fileobj=io.BytesIO(result.content), mode='r:gz') as archive:
+            print('ARCHIVE', name, archive.pax_headers.get('comment'), archive.getnames()[0],
+                  hashlib.sha256(result.content).hexdigest(), len(result.content))
+            files = set()
+            for item in archive:
+                if item.isdir():
+                    continue
+                assert item.isreg(), item.name
+                rel = item.name.split('/', 1)[1]
+                assert (source / rel).read_bytes() == archive.extractfile(item).read(), rel
+                files.add(rel)
+            tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=source).decode().strip('\0').split('\0'))
+            print('COMPARE', name, len(files), 'absent', sorted(tracked-files)[:6], 'extra', sorted(files-tracked)[:6])
+
+compare_sources()
+
 # Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
 graph = json.loads(Path('H3-Character-Swap-Relay-V2.api.json').read_text())
 manifest = {'graph': graph}
