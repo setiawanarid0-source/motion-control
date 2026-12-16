@@ -7,8 +7,8 @@ const messages = {
   loading:'Mengunduh atau menyiapkan Docker',
   inactive:'Mesin belum aktif',
   starting:'Menunggu Vast.ai menyalakan mesin',
-  running:'Mesin aktif, menunggu program render',
-  fetch:'Mesin terhubung, mengambil program render',
+  running:'Vast.ai melaporkan mesin aktif, menunggu koneksi program render',
+  fetch:'Permintaan program render diterima, menunggu konfirmasi dari mesin',
   setup:'Program terhubung, menyiapkan lingkungan',
   packages:'Memasang dependensi dan menyiapkan model',
   cuda:'Memeriksa GPU dan CUDA',
@@ -38,26 +38,33 @@ export const bootFailures = new Set(['bootstrap','runtime','dependency','weights
 export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
 export function machineState(instance) {
   if(!instance)return 'missing';
-  const state=String(instance.actual_status || instance.cur_state || '').trim().toLowerCase();
-  if(state==='running' || instance.cur_state==='running')return 'running';
+  const actual=String(instance.actual_status ?? '').trim().toLowerCase();
+  const current=String(instance.cur_state ?? '').trim().toLowerCase();
+  // A provisioning sub-state is not proof that a container is running.
+  // In particular null/loading + cur_state=running can precede the image pull.
+  const state=actual || (current==='running'?'':current);
   const msg=typeof instance.status_msg==='string'?instance.status_msg.slice(0,2000):'';
   if(/no space left|insufficient disk|disk quota exceeded/i.test(msg))return 'disk';
   if(/manifest unknown|pull access denied|manifest .*not found|no matching manifest|repository does not exist/i.test(msg))return 'image';
   if(/unsatisfied condition.*cuda|driver version is insufficient|driver.*too old/i.test(msg))return 'driver';
+  if(['exited','offline','stopped','error'].includes(state))return state;
+  if(state==='running')return 'running';
   if(/too many requests|toomanyrequests|rate limit/i.test(msg))return 'throttled';
   if(/i\/o timeout|connection timed out|dial tcp|network is unreachable|tls handshake timeout/i.test(msg))return 'network';
-  if(['creating','scheduling','loading','exited','offline','stopped','error'].includes(state))return state;
+  if(['creating','scheduling','loading'].includes(state))return state;
+  if(state==='created')return 'creating';
   if(['connecting','starting'].includes(state))return 'starting';
   // Some hosts have downloaded the image but still expose Start in the console.
   // A loaded image alone is never evidence of a running worker.
-  if(['inactive','loaded'].includes(state) || /^Successfully loaded\s/i.test(msg.trim()))return 'inactive';
   if(/pulling|downloading|extracting/i.test(msg))return 'loading';
+  if(current==='running')return 'unavailable';
+  if(['inactive','loaded'].includes(state) || /^Successfully loaded\s/i.test(msg.trim()))return 'inactive';
   return 'unavailable';
 }
 
 // Executed before third-party Python modules are available. Fetching worker.py
 // provides the first authenticated signal from the machine. Keep retries bounded.
-export const bootstrap=String.raw`import os,urllib.request as u,urllib.error as e,runpy,pathlib,time,sys,subprocess,hashlib
+export const bootstrap=String.raw`import os,urllib.request as u,urllib.error as e,runpy,pathlib,time,sys,subprocess,hashlib,tempfile,http.client
 base=os.environ["VANTA_JOB_URL"]
 headers={"Authorization":"Bearer "+os.environ["VANTA_JOB_TOKEN"]}
 class NoRedirect(u.HTTPRedirectHandler):
@@ -71,7 +78,7 @@ def fail(code):
     except OSError:
         pass
     sys.exit(1)
-p=pathlib.Path("/tmp/vanta-worker.py")
+p=pathlib.Path(tempfile.gettempdir())/"vanta-worker.py"
 # A host may restart the entrypoint while it processes the destroy request.
 # Only a normal worker return confirms the MP4. Never suppress crash recovery.
 done=p.with_name("vanta-delivered-"+hashlib.sha256(base.encode()).hexdigest())
@@ -82,13 +89,15 @@ for attempt in range(8):
         req=u.Request(base+"/worker.py",headers=headers)
         with opener.open(req,timeout=20) as res:
             data=res.read()
+        if not data.strip():
+            raise OSError("empty worker")
         compile(data,str(p),"exec")
         p.write_bytes(data)
         break
     except e.HTTPError as err:
         if err.code in (401,403,410):
             sys.exit(1)
-    except (OSError,SyntaxError):
+    except (OSError,SyntaxError,http.client.HTTPException):
         pass
     time.sleep(4)
 else:

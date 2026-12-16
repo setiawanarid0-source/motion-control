@@ -46,7 +46,7 @@ async function streamMedia(object, req, res) {
 }
 
 export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
-  prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch}) {
+  prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
@@ -60,6 +60,28 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   const notifications=createRentalNotifications(dir,origin);
+  // Exercise the public HTTPS route, authentication header and complete
+  // download before money changes hands. A probe has no job, media access or
+  // lease. Only this process can accept its single-use, in-memory credential.
+  const probes=new Map();
+  async function checkWorkerRoute(){
+    if(!origin)return false;
+    const expected=await fs.promises.readFile(workerFile);
+    if(!expected.length)return false;
+    for(let attempt=0;attempt<2;attempt++){
+      const id=randomUUID(),auth='Bearer '+randomUUID();
+      probes.set(id,auth);
+      try{
+        const response=await callbackRequest(origin+'/api/vast-worker/'+id+'/worker.py',{
+          headers:{Authorization:auth,'Cache-Control':'no-cache'},redirect:'error',signal:AbortSignal.timeout(4500)});
+        if(response.status===200 && !probes.has(id) &&
+           expected.equals(Buffer.from(await response.arrayBuffer())))return true;
+        await response.body?.cancel().catch(()=>{});
+      }catch{ /* Retry only the disposable route check, never the rental. */ }
+      finally{probes.delete(id);}
+    }
+    return false;
+  }
   async function preflight(j) {
     ready();
     if(!canReceiveOutput(dir,j.spec))
@@ -74,6 +96,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }catch{
       throw bad('GPU belum disewa. Vanta belum bisa memverifikasi foto dan video tersimpan. Coba lagi atau unggah ulang referensi.',409);
     }
+    if(!await checkWorkerRoute().catch(()=>false))
+      throw bad('GPU belum disewa. Vanta belum bisa mengunduh program render melalui alamat publiknya. Coba kembali setelah koneksi pulih.',503);
     // Some API keys cannot read billing. A known insufficient balance, unlike
     // missing read permission, must stop the order before incurring any cost.
     if(provider.accountCredit){
@@ -312,6 +336,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.use('/:id',(req,res,next)=>{
     res.set('Cache-Control','private, no-store');
     const j=jobs.get(req.params.id), header=req.headers.authorization || '';
+    if(!j && req.method==='GET' && req.path==='/worker.py' && header && probes.get(req.params.id)===header){
+      probes.delete(req.params.id);
+      return res.type('text/plain').sendFile(workerFile);
+    }
     if (!header.startsWith('Bearer ') || !jobs.authorize(j,header.slice(7))) return res.sendStatus(403);
     // A worker can reach the deadline just ahead of the existing lease timer.
     jobs.renewDue(j);
@@ -372,5 +400,5 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     setInterval(()=>void poll().catch(()=>{}),20000).unref();
     void poll().catch(()=>{});
   }
-  return {owner,worker,jobs,revision,recover:delivery.recover};
+  return {owner,worker,jobs,revision,checkWorkerRoute,recover:delivery.recover};
 }

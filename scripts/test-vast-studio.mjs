@@ -14,6 +14,7 @@ import {revision as poseRevision,priorMotionPlan as relayPlan,relayWindows,relay
 import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions, fitsBudget, rentalWindowMs } from '../vast/provider.js';
+import { machineState } from '../vast/startup.js';
 import { createVastJobs } from '../vast/jobs.js';
 import { createVastStudio } from '../vast/routes.js';
 import { compare, comparison15s, host, projections, referenceRun, video } from './simulate-vast-cost.mjs';
@@ -817,8 +818,20 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     open:async key=>({body:Readable.from([blobs.get(key)]),contentLength:blobs.get(key).length})};
   const results={ready:true,mirror:async(_j,{sourceFile})=>{stored=fs.readFileSync(sourceFile);stages.push('stored');},
     exists:async()=>!!stored,open:async()=>({body:Readable.from([stored]),contentLength:stored.length,contentType:'video/mp4'})};
+  let checkMode='ok',lastCheck;
   const studio=createVastStudio({dataDir:dir,env:{VANTA_VAST_ORIGIN:'https://example.org'},media,results,
-    provider,encrypt:String,decrypt:String,watch:false});
+    provider,encrypt:String,decrypt:String,watch:false,
+    callbackRequest:async(url,opts)=>{
+      const route=url.replace('https://example.org/api/vast-worker',base+'/w');
+      lastCheck=[route,opts];
+      if(checkMode==='outage')throw Error('no route');
+      if(checkMode==='stripped')return fetch(route);
+      const actual=await fetch(route,opts);
+      if(checkMode==='truncated'){
+        await actual.arrayBuffer();return new Response('incomplete');
+      }
+      return actual;
+    }});
   const app=express();app.use(express.json());app.use('/w',studio.worker);app.use('/o',studio.owner);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
   const base='http://127.0.0.1:'+server.address().port;
@@ -915,6 +928,16 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   let halted=await order();
   assert.equal(halted.status,409);assert.match((await halted.json()).error,/memverifikasi foto dan video/);
   assert.equal(creates,0);invalid=false;
+  for(checkMode of ['outage','stripped','truncated']){
+    halted=await order();
+    assert.equal(halted.status,503);assert.match((await halted.json()).error,/GPU belum disewa.*program render/);
+    assert.equal(creates,0);assert.equal(studio.jobs.get(q.id).started,undefined);
+    assert.equal((await fetch(...lastCheck)).status,403);
+  }
+  checkMode='ok';
+  assert.equal(await studio.checkWorkerRoute(),true);
+  assert.equal((await fetch(...lastCheck)).status,403);
+  assert.equal((await fetch(lastCheck[0].replace('worker.py','manifest'),lastCheck[1])).status,403);
   provider.accountCredit=async()=>({amount:0});
   halted=await order();
   assert.equal(halted.status,409);assert.match((await halted.json()).error,/Saldo Vast.ai/);
@@ -1023,7 +1046,8 @@ test('an existing Akatz upload can select 16 GB, renew a changed price and keep 
     rent:async(o,_label,_url,bearer)=>{rentals.push([o.id,o.hour,o.disk,o.ram]);token=bearer;return 123;}
   };
   const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},
-    media:storage,results:storage,provider,encrypt:String,decrypt:String,watch:false});
+    media:storage,results:storage,provider,encrypt:String,decrypt:String,watch:false,
+    callbackRequest:(url,opts)=>fetch(url.replace('https://example.org/api/vast-worker',base+'/w'),opts)});
   // Simulate a source uploaded before the new selection screen was installed.
   const sourceId=randomUUID();
   const original={...spec};delete original.classMarket;
@@ -1689,30 +1713,235 @@ test('older instance listings can omit status_msg without breaking lease checks'
   assert.ok(columns[0].includes('status_msg') && !columns[1].includes('status_msg'));
 });
 
-test('the exact rental bootstrap retries temporary failures, reports a broken worker and respects revocation',async t=>{
+test('startup prioritizes actual status and never infers an active process from the sub-state',()=>{
+  for(const state of ['loading','creating','scheduling','offline','stopped','exited','error','running']){
+    assert.equal(machineState({actual_status:state,cur_state:'running'}),state);
+  }
+  for(const actual_status of [null,undefined,'unknown','inactive','loaded']){
+    assert.equal(machineState({actual_status,cur_state:'running'}),'unavailable');
+  }
+  assert.equal(machineState({actual_status:'loading',cur_state:'running',status_msg:'no space left on device'}),'disk');
+  assert.equal(machineState({actual_status:'loading',cur_state:'running',status_msg:'driver version is insufficient'}),'driver');
+});
+
+test('known lease probe verifies id and label, bounds latency, and never guesses from another instance',async()=>{
+  let requests=[],replies=[];
+  const provider=createVastProvider(()=>'fake',async (url,init)=>{
+    const call=new URL(url);
+    assert.equal(init.method,'GET');assert.equal(init.redirect,'manual');assert.ok(init.signal);
+    requests.push(call.pathname);
+    const reply=replies.shift();
+    if(reply==='offline')throw Error('connection lost');
+    return Response.json(reply.body || reply,{status:reply.status || 200});
+  });
+  const active={id:7,label:'owned',actual_status:'running'};
+  const probe=(...queue)=>{requests=[];replies=queue;return provider.probeInstance(7,'owned');};
+  assert.deepEqual(await probe({instances:active}),active);
+  assert.deepEqual(requests,['/api/v0/instances/7']);
+  for(const first of ['offline',{instances:null},{instances:{...active,id:9}},{instances:{...active,label:'elsewhere'}},
+    {instances:{...active,actual_status:null,cur_state:'running'}}]){
+    assert.deepEqual(await probe(first,{instances:[{...active,id:9},active]}),active);
+    assert.deepEqual(requests,['/api/v0/instances/7','/api/v1/instances/']);
+  }
+  await assert.rejects(probe('offline',{instances:[{...active,label:'other'}]}),/belum terkonfirmasi/);
+  for(const status of [401,403,429]){
+    await assert.rejects(probe({status}),{providerStatus:status});assert.equal(requests.length,1);
+  }
+  assert.equal(await probe({status:404,body:{error:'not_found'}},{instances:[]}),null);
+});
+
+test('loading with a running sub-state cannot consume the contact window or cause a second Start',async t=>{
+  let now=1e12,starts=0,stops=0,status='loading';
+  const provider={search:async()=>[offer],rent:async()=>55,start:async()=>{starts++;},destroy:async()=>{stops++;},
+    probeInstance:async(id,label)=>({id,label,actual_status:status,cur_state:'running',intended_status:'running'})};
+  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider});
+  const j=await jobs.generate(jobs.createQuote(quote()));const deadline=j.deadline;
+  await jobs.tick();now+=322000;await jobs.tick();
+  assert.equal(j.startup,'loading');assert.equal(j.runningSince??null,null);
+  status='running';now+=20000;await jobs.tick();assert.equal(j.runningSince,now);
+  now+=299900;jobs.startup(j,'fetch');jobs.heartbeat(j);now+=20000;await jobs.tick();
+  assert.equal(j.state,'setup');assert.equal(j.deadline,deadline);assert.equal(starts+stops,0);
+});
+
+test('a lost Vast status after running never extends the contact cutoff and differs from a fetched worker',async t=>{
+  for(const fetched of [true,false]){
+    let now=1e12,reads=0,stops=0,rents=0;
+    const provider={search:async()=>[offer],rent:async()=>{rents++;return 55;},
+      probeInstance:async(id,label)=>{
+        if(++reads>1)throw Error('not reachable');
+        return {id,label,actual_status:'running'};
+      },destroy:async id=>{assert.equal(id,55);stops++;}};
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider});
+    const j=await jobs.generate(jobs.createQuote(quote()));
+    await jobs.tick();if(fetched)jobs.startup(j,'fetch');
+    now+=200000;await jobs.tick();
+    const alert=jobs.publicJob(j).alert;
+    assert.ok(alert);assert.doesNotMatch(alert.message,/Mesin sudah aktif/);
+    assert.equal(stops,0);
+    now+=100000;await jobs.tick();await jobs.tick();
+    assert.deepEqual([rents,stops,reads],[1,1,2]);assert.equal(j.state,'failed');
+    assert.match(j.error,/5 menit/);
+    assert.match(j.error,fetched?/permintaan program render diterima/i:/status mesin belum tersedia/i);
+  }
+});
+
+test('unavailable from the first probe has a separate safety clock that yields to real progress',async t=>{
+  for(const recovery of ['none','loading','worker']){
+    let now=1e12,reads=0,stops=0,loading=false;
+    const provider={search:async()=>[offer],rent:async()=>55,
+      probeInstance:async(id,label)=>{
+        reads++;
+        if(loading)return {id,label,actual_status:'loading',cur_state:'running'};
+        if(reads>1)throw Object.assign(Error(),{providerStatus:403});
+        return {id,label,actual_status:null,cur_state:'running'};
+      },destroy:async()=>{stops++;}};
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider});
+    const j=await jobs.generate(jobs.createQuote(quote()));
+    await jobs.tick();assert.equal(j.unresolvedSince,now);assert.equal(j.runningSince??null,null);
+    now+=120000;await jobs.tick();assert.equal(jobs.publicJob(j).alert.kind,'startup');
+    if(recovery==='loading'){
+      loading=true;now+=20000;await jobs.tick();assert.equal(j.unresolvedSince,null);
+    }else if(recovery==='worker'){
+      jobs.startup(j,'fetch');assert.equal(j.unresolvedSince,null);jobs.heartbeat(j);
+    }
+    now=j.started+300000;await jobs.tick();await jobs.tick();
+    if(recovery==='none'){
+      assert.equal(reads,2);assert.equal(stops,1);assert.match(j.error,/pemeriksaan status mesin 5 menit/);
+    }else{
+      assert.equal(stops,0);assert.equal(j.state,loading?'boot':'setup');
+    }
+  }
+});
+
+test('a fresh heartbeat during a slow status read wins over a stale exit, without reviving an expired lease',async t=>{
+  for(const expired of [false,true]){
+    let now=1e12,j,stops=0;
+    const provider={search:async()=>[offer],rent:async()=>55,destroy:async()=>{stops++;},
+      probeInstance:async(id,label)=>{
+        jobs.startup(j,'fetch');jobs.heartbeat(j);
+        now=expired?j.deadline:now+61000;
+        return {id,label,actual_status:'exited'};
+      }};
+    const jobs=createVastJobs({dir:root(t),origin:'https://example.org',clock:()=>now,provider});
+    j=await jobs.generate(jobs.createQuote(quote()));await jobs.tick();
+    assert.equal(stops,Number(expired));assert.equal(j.state,expired?'failed':'setup');
+  }
+});
+
+test('the exact rental bootstrap retries interrupted downloads, reports a broken worker and respects revocation',async t=>{
   const dir=root(t),app=express();let payload,requests=0,failure,mode='retry';
   const provider=createVastProvider(()=>'test',async (_url,opts)=>{
     payload=JSON.parse(opts.body);return Response.json({new_contract:123});
   });
-  app.get(['/:job/worker.py','/worker.py'],(req,res)=>{
+  app.get('/:job/worker.py',(req,res)=>{
     requests++;
     if(req.headers.authorization!=='Bearer test' || mode==='revoke')return res.sendStatus(403);
     if(requests===1)return res.sendStatus(503);
+    if(requests===2){
+      res.writeHead(200,{'Content-Length':500,Connection:'close'});res.write('short');return res.end();
+    }
     res.type('text/plain').send(mode==='retry'?'print("worker ok")':'raise RuntimeError("failure")');
   });
-  app.post(['/:job/startup/:code','/startup/:code'],(req,res)=>{failure=req.params.code;res.sendStatus(204);});
+  app.post('/:job/startup/:code',(req,res)=>{failure=req.params.code;res.sendStatus(204);});
   const server=await new Promise(resolve=>{const s=app.listen(0,'127.0.0.1',()=>resolve(s));});
   t.after(()=>server.close());
   const url='http://127.0.0.1:'+server.address().port;
-  await provider.rent(offer,'test',url,'test');
   fs.writeFileSync(path.join(dir,'requests.py'),'');
-  const src=payload.args[2].replace('/tmp/vanta-worker.py',path.join(dir,'boot.py')).replace('time.sleep(4)','time.sleep(0)');
-  const boot=(job='')=>promisify(execFile)('python3',['-c',src],{cwd:dir,timeout:8000,
-    env:{...process.env,NO_PROXY:'127.0.0.1',no_proxy:'127.0.0.1',PYTHONPATH:dir,VANTA_JOB_URL:url+job,VANTA_JOB_TOKEN:'test'}});
-  assert.match((await boot()).stdout,/worker ok/);assert.equal(requests,2);
-  mode='revoke';assert.equal((await boot()).stdout,'');assert.equal(requests,2);
+  fs.writeFileSync(path.join(dir,'sitecustomize.py'),'import time\ntime.sleep=lambda _: None\n');
+  const boot=async(job='/first')=>{
+    await provider.rent(offer,'test',url+job,'test');
+    const env={PATH:process.env.PATH,TMPDIR:dir,NO_PROXY:'*',PYTHONPATH:dir};
+    const flags=payload.env.trim().split(/\s+/);
+    for(let i=0;i<flags.length;i+=2){
+      assert.equal(flags[i],'-e');
+      const [key,value]=flags[i+1].split('=');env[key]=value;
+    }
+    assert.equal(env.VANTA_JOB_URL,url+job);assert.equal(env.VANTA_JOB_TOKEN,'test');
+    assert.doesNotMatch(payload.args[2],/\s/);
+    return promisify(execFile)(payload.args[0],payload.args.slice(1),{cwd:dir,timeout:8000,env});
+  };
+  assert.match((await boot()).stdout,/worker ok/);assert.equal(requests,3);
+  mode='revoke';assert.equal((await boot()).stdout,'');assert.equal(requests,3);
   mode='broken';await assert.rejects(boot('/other'));assert.equal(failure,'runtime');
-  mode='revoke';failure=null;await assert.rejects(boot('/other'));assert.equal(requests,4);assert.equal(failure,null);
+  mode='revoke';failure=null;await assert.rejects(boot('/other'));assert.equal(requests,5);assert.equal(failure,null);
+});
+
+test('Vast launch flags start the original E worker and reach authenticated heartbeat and manifest',async t=>{
+  const dir=root(t), app=express(), calls=[];
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  t.after(()=>server.close());
+  const local='http://127.0.0.1:'+server.address().port;
+  let payload;
+  const api=createVastProvider(()=>'fixture',async (url,options)=>{
+    assert.equal(options.method,'PUT');assert.match(url,/\/asks\/42$/);
+    assert.equal(payload,undefined);
+    payload=JSON.parse(options.body);
+    return Response.json({new_contract:123});
+  });
+  const plan=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,frames:360,hasAudio:true});
+  const spec={...plan.spec,classMarket:true};
+  const gpu=offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5090',gpu_ram:32560,inet_up:500,
+    compute_cap:1200,cuda_max_good:13,verification:'verified',reliability:.99},spec);
+  const storage={ready:true,verify:async file=>file};
+  const provider={search:async()=>[gpu],rent:(o,label,url,token,spec)=>
+    api.rent(o,label,url.replace('https://example.org',local),token,spec)};
+  const {jobs,worker}=createVastStudio({dataDir:dir,env:{VANTA_VAST_ORIGIN:'https://example.org'},
+    provider,media:storage,results:storage,watch:false,
+    callbackRequest:(url,opts)=>fetch(url.replace('https://example.org',local),opts)});
+  app.use(express.json());
+  app.use('/api/vast-worker',(req,res,next)=>{
+    const route=req.method+' '+req.path;
+    res.on('finish',()=>calls.push([route,res.statusCode]));
+    next();
+  },worker);
+  const job=jobs.createQuote({spec,graph:plan.graph,offer:gpu,choices:[gpu],maxMinutes:60,autoExtend:true,
+    photo:{sha256:hash('photo'),size:5},video:{sha256:hash('video'),size:5}});
+  await jobs.generate(job,1,false,gpu.id);
+  assert.equal(job.state,'boot',job.error);assert.equal(payload.runtype,'args');
+  assert.equal(calls.length,1);assert.equal(calls[0][1],200);assert.ok(!calls[0][0].includes(job.id));
+  calls.length=0;
+  const env={PATH:process.env.PATH,TMPDIR:dir,PYTHONPATH:dir,PYTHONDONTWRITEBYTECODE:'1',NO_PROXY:'*'};
+  const flags=payload.env.trim().split(/\s+/);
+  for(let i=0;i<flags.length;i+=2){
+    assert.equal(flags[i],'-e');
+    const [,key,value]=/^(VANTA_JOB_URL|VANTA_JOB_TOKEN)=(.+)$/.exec(flags[i+1]);
+    assert.equal(env[key],undefined);
+    env[key]=value;
+  }
+  assert.equal(env.VANTA_JOB_URL,local+'/api/vast-worker/'+job.id);
+  assert.ok(jobs.authorize(job,env.VANTA_JOB_TOKEN));
+  // Load the real downloaded module without calling main(). Exercise only its first
+  // heartbeat and manifest read. The requests shim uses real loopback HTTP.
+  fs.writeFileSync(path.join(dir,'sitecustomize.py'),String.raw`
+import json, os, runpy, sys, urllib.request as http
+from types import SimpleNamespace
+def restrict(event, args):
+    if event == 'socket.connect' and args[1][0] != '127.0.0.1' or event == 'subprocess.Popen':
+        raise RuntimeError('test permits loopback HTTP only')
+sys.addaudithook(restrict)
+def send(url, headers, **kw):
+    body = json.dumps(kw['json']).encode() if 'json' in kw else None
+    req = http.Request(url, data=body, headers={**headers, 'Content-Type':'application/json'})
+    with http.urlopen(req, timeout=3) as res:
+        data = res.read()
+        return SimpleNamespace(status_code=res.status, json=lambda: json.loads(data))
+sys.modules['requests'] = SimpleNamespace(get=send, post=send, RequestException=OSError)
+load = runpy.run_path
+def probe(path, run_name):
+    assert run_name == '__main__'
+    worker = load(path, run_name='probe')
+    worker['report_connection'](SimpleNamespace(is_set=lambda:False, wait=lambda _:True))
+    manifest = worker['fetch_manifest']()
+    print(json.dumps([manifest['revision'], manifest['graph']['490']['inputs']['output_frames']]))
+runpy.run_path = probe
+`);
+  const [program,...args]=payload.args;
+  const {stdout}=await promisify(execFile)(program,args,{cwd:dir,env,timeout:10000});
+  assert.deepEqual(JSON.parse(stdout),[revision,900]);
+  assert.deepEqual(calls,[['GET /'+job.id+'/worker.py',200],['POST /'+job.id+'/heartbeat',204],
+    ['GET /'+job.id+'/manifest',200]]);
+  assert.ok(job.fetchAt && job.heartbeatAt && job.lastWorker);assert.equal(job.state,'setup');
 });
 
 test('stale machine status cannot supersede a recent authenticated heartbeat or extend the lease',async t=>{
