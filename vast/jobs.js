@@ -1,4 +1,5 @@
-import {revision,legacyRevision} from './texture-e.js';
+import {revision} from './workflow.js';
+import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';

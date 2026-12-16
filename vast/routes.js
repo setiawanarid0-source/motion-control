@@ -13,7 +13,8 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery,legacyTextureDelivery,legacyRevision} from './texture-e.js';
+import {textureDelivery} from './original-e.js';
+import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
 

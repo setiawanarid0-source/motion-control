@@ -3069,7 +3069,8 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {texturePlan,textureDelivery,legacyTexturePlan,legacyTextureDelivery} from '../vast/texture-e.js';
+import {texturePlan,textureDelivery} from '../vast/original-e.js';
+import {texturePlan as legacyTexturePlan,textureDelivery as legacyTextureDelivery} from '../vast/texture-e.js';
 const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
 
 test('legacy direct.1 pins the full direct graph, including ports, parameters, model filenames and final RIFE',()=>{
@@ -3349,4 +3350,22 @@ test('removing a retired graph preserves MP4s, history, live leases and Akatz gr
     assert.deepEqual(next.graph(pending),{});
     assert.deepEqual(next.graph(current),{});
   }
+});
+
+test('CPU Comfy catalog check covers all original E classes and connected output slots',()=>{
+  const minimumPorts={};
+  for(const hasAudio of [true,false]){
+    for(const frames of [6,206,360,504]){
+      const {spec,graph}=texturePlan({...directInputs,frames,hasAudio});
+      const sent=textureDelivery(graph,spec);
+      for(const node of Object.values(sent)){
+        minimumPorts[node.class_type]??=0;
+        for(const link of Object.values(node.inputs).filter(Array.isArray)){
+          const key=sent[link[0]].class_type;
+          minimumPorts[key]=Math.max(minimumPorts[key]||0,link[1]+1);
+        }
+      }
+    }
+  }
+  assert.deepEqual(minimumPorts,JSON.parse(fs.readFileSync('vast/runtime/e-ports.json','utf8')));
 });

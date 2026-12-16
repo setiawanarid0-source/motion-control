@@ -65,3 +65,45 @@ env = dict(os.environ)
 env['PYTHONPATH'] = os.pathsep.join([str(worker.COMFY),str(worker.COMFY/'custom_nodes/h3-relay'),env.get('PYTHONPATH','')])
 subprocess.run([sys.executable,str(Path('check_photo.py').resolve())],env=env,check=True)
 print('ComfyUI CPU startup succeeded, required nodes present')
+
+# Start the original E profile separately. A Relay-only catalog can pass even
+# when VHS, the seed adapter or the pinned context implementation is missing.
+original = {'graph': {}, 'spec': {'originalE': True, 'directE': True}, 'memoryProfile': True}
+for repo in worker.node_repos(original):
+    worker.clone(repo)
+(worker.COMFY / 'custom_nodes/vanta_compact/motion_nodes.py').unlink(missing_ok=True)
+ports = json.loads(Path('e-ports.json').read_text())
+proc = subprocess.Popen([sys.executable, 'main.py', '--cpu', *worker.memory_flags(original),
+                         '--listen', '127.0.0.1', '--disable-auto-launch'],
+                        cwd=worker.COMFY, env=worker.render_env(original))
+try:
+    for _ in range(100):
+        if proc.poll() is not None:
+            raise RuntimeError('Original E profile stopped before listing nodes')
+        try:
+            catalog = worker.local('/object_info')
+            break
+        except worker.requests.RequestException:
+            time.sleep(1)
+    else:
+        raise TimeoutError('Original E profile did not start')
+    missing = ports.keys() - catalog.keys()
+    if missing:
+        raise RuntimeError(f'Missing original E nodes: {missing}')
+    for name, count in ports.items():
+        if len(catalog[name]['output']) < count:
+            raise RuntimeError(f'Original E needs {count} outputs on {name}')
+    for name, keys in {
+        'MiniMaxH3MotionContext': {'hold', 'geiru_drop', 'sound_release', 'context_latent'},
+        'VHS_LoadVideo': {'video', 'force_rate', 'frame_load_cap', 'skip_first_frames'},
+        'VHS_LoadAudioUpload': {'audio', 'start_time', 'duration'},
+        'MathExpression|pysssss': {'expression'},
+    }.items():
+        inputs = catalog[name]['input']
+        missing = keys - set(inputs.get('required', {})) - set(inputs.get('optional', {}))
+        if missing:
+            raise RuntimeError(f'Missing original E inputs at {name}: {missing}')
+    print('Original E CPU startup and output slots verified for', len(ports), 'node classes')
+finally:
+    proc.terminate()
+    proc.wait(timeout=20)
