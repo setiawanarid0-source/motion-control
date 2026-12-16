@@ -59,8 +59,8 @@ function sampledMemory(j,report){
 
 // A host can publish a fresh ask ID. Only renew approval for the same machine,
 // GPU configuration, disk and price ceiling. A different host always needs a new click.
-function matchSelection(rows, selected, maxHour) {
-  const host=rows.filter(o=>o.machineId && String(o.machineId)===String(selected.machineId));
+function matchSelection(rows, selected, maxHour, rejectedIds) {
+  const host=rows.filter(o=>o.machineId && String(o.machineId)===String(selected.machineId) && !rejectedIds?.includes(o.id));
   const same=host.filter(o=>o.name===selected.name && (o.gpuCount ?? 1)===(selected.gpuCount ?? 1) &&
     o.vram===selected.vram && o.disk===selected.disk && o.cpuArch===selected.cpuArch);
   const safe=same.filter(o=>fitsLimits(o,maxHour) && o.hour<=selected.hour && Number.isSafeInteger(o.id) && o.id>0);
@@ -216,12 +216,22 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     return Boolean(j?.verified && j.receiptHash && j.receiptUntil>clock() && token?.length===43 &&
       timingSafeEqual(Buffer.from(j.receiptHash,'hex'),Buffer.from(digest(token),'hex')));
   }
-  async function replaceOffer(j, reason, excludedId, checkedRows) {
+  async function replaceOffer(j, reason, excludedId, checkedRows, reset) {
     const version=(j.quoteVersion || 1)+1;
     if(currentMarket(j.spec))j.spec={...j.spec,requirements:photoRequirements(j.spec)};
     // Invalidate old approvals before a network call, including across a restart.
-    save(j,{state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
-    const {offer,choices,alternatives,availability}=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,excludedId,[],checkedRows,j.maxBudget);
+    save(j,{...reset,state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
+    const skip=j.rejectedAskIds ? new Set([...j.rejectedAskIds,excludedId]) : excludedId;
+    let result;
+    try {
+      result=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,skip,[],checkedRows,j.maxBudget);
+    } catch(error) {
+      if(!reset)throw error;
+      // Failure of a subsequent availability check cannot undo a rejection.
+      return save(j,{alternatives:[],availability:{incomplete:true},
+        notice:reason+' Pencarian ulang gagal. Cari GPU lagi dengan berkas yang sama.'});
+    }
+    const {offer,choices,alternatives,availability}=result;
     source(j.id);
     if (!offer) return save(j,{alternatives,availability,notice:reason+' Belum ada GPU pengganti dalam batas yang dipilih.'});
     return save(j,{state:'quoted',offer,choices,quotedAt:clock(),expires:Math.min(clock()+QUOTE_LIFE,j.mediaExpires ?? j.created+RETENTION),
@@ -285,14 +295,14 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       if(e.providerIssue!=='quoteChanged')throw e;
       return await replaceOffer(j,e.message,selected.id);
     }
-    let match=matchSelection(targeted,selected,cap);
+    let match=matchSelection(targeted,selected,cap,j.rejectedAskIds);
     if(!match.offer && targeted.some(o=>String(o.machineId)===String(selected.machineId)))
       return await replaceOffer(j,match.reason);
     if(!match.offer){
       // A targeted query can miss inventory visible in the normal search. Check the
       // same selection once there before showing alternatives, without a second lease.
       const inventory=await provider.search(j.spec,cap,undefined,j.maxMinutes,j.maxBudget);
-      const retry=matchSelection(inventory,selected,cap);
+      const retry=matchSelection(inventory,selected,cap,j.rejectedAskIds);
       if(!retry.offer){
         const reason=inventory.some(o=>String(o.machineId)===String(selected.machineId))?retry.reason:match.reason;
         return await replaceOffer(j,reason,undefined,inventory);
@@ -346,15 +356,37 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
       hostDeadline,budgetDeadline:!hostDeadline && deadline-started<j.maxMinutes*60000,monitorWorker:true,pendingFirstStart:true});
     try {
-      const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token,j.spec);
+      const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token,j.spec,j.shortCommand===true);
       save(j,{instance,...(j.state==='renting'?{state:'boot',startup:j.startup || 'checking'}:{})});
     } catch(e) {
-      if ([404,410].includes(e.providerStatus) && j.state==='renting') {
-        save(j,{state:'expired',started:null,deadline:null,tokenHash:null,budgetDeadline:null,expires:0});
-        return await replaceOffer(j,'Vast.ai mengonfirmasi GPU sudah tidak tersedia.',offer.id);
+      // Worker contact outranks a late error. Reconcile the original label
+      // instead of clearing an active worker's token or offering another GPU.
+      if(j.instance || j.fetchAt || j.lastWorker || j.startup){
+        if(j.state==='renting')save(j,{state:'reconcile'});
+        return j;
+      }
+      const invalid=e.providerStatus===400 && e.providerCode==='invalid_args';
+      const rejection=invalid ? {status:400,code:'invalid_args',subcode:e.providerSubcode,issue:e.providerIssue,at:clock()} : null;
+      if(rejection)console.warn('Vanta Akatz rental rejected',JSON.stringify({job:j.id.slice(0,8),...rejection}));
+      const unavailable=[404,410].includes(e.providerStatus);
+      const refresh=market && invalid && ['invalidOffer','unspecifiedRejection'].includes(e.providerIssue);
+      const shorten=market && invalid && e.providerIssue==='commandLength' && !j.shortCommand;
+      if (j.state==='renting' && (unavailable || refresh || shorten)) {
+        const reason=unavailable?'Vast.ai mengonfirmasi GPU sudah tidak tersedia.':
+          shorten?e.message+' Vanta sudah menyiapkan perintah yang lebih pendek.':e.message;
+        // One durable update invalidates the old approval and revokes the token
+        // before any read-only search. Never replay a PUT on a different offer.
+        return await replaceOffer(j,reason,shorten?undefined:offer.id,undefined,{
+          started:null,deadline:null,tokenHash:null,budgetDeadline:null,hostDeadline:false,
+          monitorWorker:false,pendingFirstStart:false,
+          ...(rejection?{lastRejection:rejection}:{}),
+          ...(shorten?{shortCommand:true}:{}),
+          ...(refresh?{rejectedAskIds:[...(j.rejectedAskIds || []),offer.id]}:{})
+        });
       }
       if ([400,401,402,403,404,410,422,429].includes(e.providerStatus)) {
-        save(j,{state:'failed',error:e.message,releasedAt:clock(),tokenHash:null,definitelyRejected:true});
+        save(j,{state:'failed',error:e.message,releasedAt:clock(),tokenHash:null,definitelyRejected:true,
+          ...(rejection?{lastRejection:rejection}:{})});
       } else if (j.state==='renting') save(j,{state:'reconcile'});
     }
     return j;

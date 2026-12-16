@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {execFileSync} from 'node:child_process';
+import {bootstrap} from '../vast/startup.js';
 import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -471,6 +473,175 @@ function mockJobs(t,fleet){
     dir,origin:'https://example.org',watch:false});
   return {market,calls,jobs,rented};
 }
+
+const badArgs=(msg,extra={})=>Response.json({success:false,error:'invalid_args',msg,...extra},{status:400});
+const invalidId="error 400/3467: Invalid args: 'id' is required and must be a valid offer ID";
+const tooLong='error 400/3471: Invalid args: len(args) > 1024';
+
+// Exercise the actual adapter and durable job store, with no network or real key.
+async function rentalFixture(t,respond) {
+  const dir=mkdtempSync(join(tmpdir(),'gpu-invalid-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const fleet=[row(42,24564,.30),row(77,24564,.35)];
+  const puts=[],reads=[];
+  const provider=createVastProvider(()=>'fixture-secret',async(url,init)=>{
+    const body=JSON.parse(init.body);
+    if(init.method==='POST' && url.endsWith('/bundles')){
+      reads.push(body);
+      return Response.json({offers:fleet.filter(r=>!body.machine_id || body.machine_id.eq===r.machine_id)});
+    }
+    assert.equal(init.method,'PUT');
+    const id=Number(/\/asks\/(\d+)$/.exec(url)[1]);
+    puts.push({id,body});
+    return respond(puts.length);
+  },noHistory,async()=>{});
+  const config={dir,origin:'https://example.org',watch:false,provider};
+  const jobs=createVastJobs(config),plan=akatzPlan();
+  const offers=await findGpuOptions(provider,plan.spec,null,60);
+  const j=jobs.createQuote({...plan,...offers,maxMinutes:60,sourceId:'media',
+    photo:{key:'kept.jpg'},video:{key:'kept.mp4'}});
+  return {jobs,j,puts,reads,fleet,provider,graph:plan.graph,restart:()=>createVastJobs(config)};
+}
+
+test('400/3467 keeps the source and requires a new selection, including after restart',async t=>{
+  const f=await rentalFixture(t,n=>n===1?badArgs(invalidId):Response.json({success:true,new_contract:123}));
+  const {jobs,j,puts}=f;
+  await Promise.all([jobs.generate(j,1,false,42),jobs.generate(j,1,false,42)]);
+  assert.deepEqual(puts.map(x=>x.id),[42]);
+  assert.equal(j.state,'quoted');assert.equal(j.quoteVersion,2);assert.match(j.notice,/400\/3467/);
+  assert.deepEqual(j.choices.map(o=>o.id),[77]);assert.equal(j.lastRejection.issue,'invalidOffer');
+  assert.equal(j.tokenHash,null);assert.ok(!j.started && !j.instance && !j.deadline);
+  assert.equal(jobs.publicJob(j).billedMs,0);assert.equal(jobs.publicJob(j).estimatedRental,0);
+  assert.deepEqual(jobs.graph(j),f.graph);
+  assert.deepEqual([j.photo.key,j.video.key,j.sourceId],['kept.jpg','kept.mp4','media']);
+  const next=f.restart(),saved=next.get(j.id);
+  for(const [version,id] of [[1,42],[2,42],[2,undefined]])
+    await assert.rejects(next.generate(saved,version,false,id),{status:409});
+  assert.equal(puts.length,1);
+  await Promise.all([next.generate(saved,2,false,77),next.generate(saved,2,false,77)]);
+  assert.deepEqual(puts.map(x=>x.id),[42,77]);assert.equal(saved.instance,123);
+  assert.equal(saved.deadline-saved.started,3600000);
+  assert.equal(saved.offer.hour,.35);assert.equal(saved.offer.transferEstimate,0);
+});
+
+test('a refused ask cannot slip back through a subsequent same-host recheck',async t=>{
+  const f=await rentalFixture(t,()=>badArgs(invalidId));
+  const {jobs,j,puts,fleet}=f;
+  fleet[1].machine_id=fleet[0].machine_id;
+  await jobs.generate(j,1,false,42);
+  assert.equal(j.offer.id,77);
+  fleet.pop();
+  await jobs.generate(j,2,false,77);
+  assert.equal(puts.length,1);assert.ok(!j.started);assert.equal(j.state,'expired');
+  assert.equal(j.choices,null);
+});
+
+test('definite 400 without details offers alternatives without claiming the original ask expired',async t=>{
+  const {jobs,j,puts}=await rentalFixture(t,()=>badArgs(undefined));
+  await jobs.generate(j,1,false,42);
+  assert.match(j.notice,/tanpa menyebutkan/);assert.doesNotMatch(j.notice,/kedaluwarsa|sudah tidak tersedia/);
+  assert.equal(j.offer.id,77);assert.equal(puts.length,1);assert.ok(!j.started);
+  await jobs.generate(j,2,false,77);
+  assert.equal(j.state,'expired');assert.equal(j.choices,null);assert.ok(!j.started);
+  assert.equal(puts.length,2);
+});
+
+test('an unavailable search after a confirmed rejection does not become an uncertain lease',async t=>{
+  const f=await rentalFixture(t,()=>{
+    f.provider.search=async()=>{throw Error('fixture-secret')};
+    return badArgs(invalidId);
+  });
+  await f.jobs.generate(f.j,1,false,42);
+  assert.equal(f.j.state,'expired');assert.ok(f.j.availability.incomplete);
+  assert.match(f.j.notice,/Pencarian ulang gagal/);assert.ok(!f.j.started);
+  assert.equal(f.puts.length,1);assert.equal(f.j.quoteVersion,2);
+  assert.doesNotMatch(JSON.stringify(f.j),/fixture-secret/);
+});
+
+test('400/3471 shortens only the command after new approval, with identical Python and no automatic retries',async t=>{
+  const {jobs,j,puts,restart}=await rentalFixture(t,()=>badArgs(tooLong));
+  await jobs.generate(j,1,false,42);
+  assert.equal(puts.length,1);assert.ok(!j.started);assert.match(j.notice,/400\/3471/);
+  assert.equal(j.state,'quoted');assert.equal(j.offer.id,42);
+  const next=restart(),saved=next.get(j.id);
+  await assert.rejects(next.generate(saved,1,false,42),{status:409});
+  await next.generate(saved,2,false,42);
+  assert.equal(puts.length,2);assert.equal(saved.state,'failed');assert.equal(saved.definitelyRejected,true);
+  assert.equal(next.publicJob(saved).estimatedRental,0);
+  for(const [i,{body}] of puts.entries()){
+    assert.equal(body.runtype,'args');assert.equal(body.cancel_unavail,true);assert.equal(body.disk,140);
+    assert.equal(body.label,j.label);assert.equal(body.image,puts[0].body.image);
+    assert.deepEqual(body.args.slice(0,2),['python3','-c']);
+    assert.ok(body.args[2].length < (i?200:1400));
+    assert.doesNotMatch(body.args[2],/\s|VANTA_JOB_TOKEN/);
+    assert.doesNotMatch(JSON.stringify(body),/fixture-secret/);
+    const env=Object.fromEntries(body.env.split('-e ').filter(Boolean).map(x=>x.trim().split('=')));
+    assert.equal(!!env.VANTA_BOOT,!!i);
+    // Capture the bytes at exec without running the worker or starting a network connection.
+    const decoded=execFileSync('python3',['-I','-c',
+      'import sys; exec(sys.argv[1],{"exec":sys.stdout.buffer.write})',body.args[2]],{env:{PATH:process.env.PATH,...env}});
+    assert.deepEqual(decoded,Buffer.from(bootstrap));
+  }
+  await next.generate(saved,saved.quoteVersion,false,42);assert.equal(puts.length,2);
+});
+
+test('unknown and field-specific rejections retain safe codes, never raw provider data or a second order',async t=>{
+  const warnings=[];
+  t.mock.method(console,'warn',(...args)=>warnings.push(args));
+  for(const [msg,expected] of [
+    ['error 400/3899: Invalid args: env fixture-secret',/env .*400\/3899/],
+    ['error 403/3467: Invalid args: id fixture-secret',/400 invalid_args/],
+    ['prefix error 400/3467: fixture-secret',/400 invalid_args/],
+    ['error 400/3601: fixture-secret',/400\/3601/],
+  ]){
+    const {jobs,j,puts,reads}=await rentalFixture(t,()=>badArgs(msg));
+    await jobs.generate(j,1,false,42);
+    assert.equal(j.state,'failed');assert.equal(j.definitelyRejected,true);
+    assert.equal(jobs.publicJob(j).billedMs,0);assert.match(j.error,expected);
+    assert.equal(reads.length,2);assert.equal(puts.length,1);
+    assert.doesNotMatch(JSON.stringify([j,jobs.publicJob(j),warnings]),/fixture-secret|VANTA_JOB_TOKEN/);
+  }
+  assert.match(JSON.stringify(warnings),/3899/);
+});
+
+test('contradictory and unreadable rental replies preserve the original label until confirmed',async t=>{
+  for(const reply of [
+    ()=>badArgs(invalidId,{success:true}),()=>badArgs(invalidId,{new_contract:123}),
+    ()=>badArgs(invalidId,{success:'false'}),()=>badArgs(invalidId,{error:['invalid_args']}),
+    ()=>new Response('not JSON',{status:400}),()=>Response.json({},{status:400}),
+    ()=>Response.json({success:false,error:'invalid_args',msg:invalidId}),
+    ()=>Response.json({success:true,new_contract:0}),()=>{throw Error('uncertain')},
+  ]){
+    const {jobs,j,puts,provider}=await rentalFixture(t,reply);
+    const label=j.label;
+    await jobs.generate(j,1,false,42);await jobs.generate(j,1,false,42);
+    assert.equal(j.state,'reconcile');assert.ok(j.started && j.tokenHash && !j.releasedAt);
+    provider.listLabel=async()=>[{id:123,label,actual_status:'running'}];
+    await jobs.tick();
+    assert.equal(j.instance,123);assert.equal(puts.length,1);assert.equal(j.label,label);
+  }
+});
+
+test('a worker callback or a stop while the rental reply is pending takes precedence over a new search',async t=>{
+  for(const action of ['fetch','setup','stop','stopUnknown']){
+    const f=await rentalFixture(t,()=>{
+      if(action.startsWith('stop'))f.jobs.cancel(f.j);
+      else if(action==='fetch')f.jobs.startup(f.j,'fetch');
+      else f.jobs.heartbeat(f.j);
+      if(action==='stopUnknown')throw Error('timeout');
+      return badArgs(invalidId);
+    });
+    await f.jobs.generate(f.j,1,false,42);
+    assert.equal(f.puts.length,1);assert.equal(f.reads.length,2);assert.equal(f.j.quoteVersion,1);
+    if(action==='stop'){
+      assert.equal(f.j.state,'failed');assert.equal(f.j.definitelyRejected,true);
+      assert.equal(f.jobs.publicJob(f.j).billedMs,0);
+    }else{
+      assert.ok(f.j.tokenHash && !f.j.releasedAt);
+      assert.equal(f.j.state,{fetch:'reconcile',setup:'setup',stopUnknown:'releasing'}[action]);
+    }
+  }
+});
 
 test('Generate accepts the selected A100 at the 500 Mbps and SM 8.0 floors even when faster hosts appear',async t=>{
   const fleet=[row(1,40536,.29,{gpu_name:'A100 PCIE',compute_cap:800,inet_down:2100,inet_up:1800})];
