@@ -406,14 +406,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   if(watch && !override && configured() && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
      env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
     setTimeout(async()=>{
-      const {vramMB,ramGiB,down,up,diskGB,computeCap,cuda,reliability}=ojMinimum;
-      const marker=path.join(dir,`.oj-availability-${vramMB}-${ramGiB}-${down}-${up}-${diskGB}-${computeCap}-${cuda}-${reliability}-v2`);
+      const {vramMB,down,up,diskGB,computeCap,cuda,reliability}=ojMinimum;
+      const marker=path.join(dir,`.oj-availability-${vramMB}-${down}-${up}-${diskGB}-${computeCap}-${cuda}-${reliability}-v3`);
       try{fs.writeFileSync(marker,'',{flag:'wx',mode:0o600});}catch{return;}
       try{
         const {spec}=ojRecipe();
         const {choices=[],availability}=await findGpuOptions(provider,spec,null,DEFAULT_MINUTES);
         console.info('OpenJutsu inventory check',JSON.stringify({
-          minimumVramMiB:vramMB,minimumRamGiB:ramGiB,minimumMbps:{down,up},diskGB,computeCap,cuda,reliability,
+          minimumVramMiB:vramMB,minimumMbps:{down,up},diskGB,computeCap,cuda,reliability,
           options:choices.map(o=>({gpu:o.name,vram:o.vramClass,ramGiB:o.ram,down:o.down,up:o.up,hour:o.hour,
             disk:o.disk,diskBW:o.diskBW,reliability:o.reliability,computeCap:o.computeCap,cuda:o.cuda,storageHour:o.storageHour,eligible:o.comparison?.eligible,
             free:o.ingress===0 && o.egress===0})),

@@ -312,11 +312,6 @@ export function hasPaidTransfer(row){
   return transferFields.some(k=>Number(row?.[k])>0);
 }
 const rateValue=x=>typeof x==='number' || (typeof x==='string' && /^\d*\.?\d+$/.test(x.trim())) ? Number(x) : NaN;
-// Compare the raw reported MiB, without rounding to the advertised RAM size.
-function ojRamFits(row,requirements) {
-  const mib=rateValue(row.cpu_ram);
-  return Number.isFinite(mib) && mib>=requirements.ramGiB*1024;
-}
 function rentalRate(row){
   // Both supported totals already include all GPUs and allocated_storage.
   // Never multiply by GPU count or add disk a second time.
@@ -346,7 +341,7 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = rentalRate(o);
   const coreCount=o.cpu_cores_effective ?? o.cpu_cores;
-  if(spec.openJutsu && (rateValue(o.num_gpus)!==1 || !ojRamFits(o,n) || o.is_vm_deverified===true ||
+  if(spec.openJutsu && (rateValue(o.num_gpus)!==1 || o.is_vm_deverified===true ||
       !(o.verified===true || o.verification==='verified') ||
       [o.reliability,o.reliability2].some(v=>v!=null && !(rateValue(v)>=n.reliability && rateValue(v)<=1))))return null;
   if((spec.openJutsu || spec.motionBytes) && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
@@ -361,8 +356,8 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
       (!spec.openJutsu && !nonnegative(coreCount)) ||
       ![o.gpu_ram,o.disk_space,o.inet_down].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
-  // OpenJutsu checks host RAM in every VRAM tier. Core counts remain optional.
-  const memory=Number(o.cpu_ram), cores=Number(coreCount);
+  // For OpenJutsu, RAM and CPU counts are optional hardware details.
+  const memory=spec.openJutsu?rateValue(o.cpu_ram):Number(o.cpu_ram), cores=Number(coreCount);
   const offer = {
     ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram),o.gpu_name),verified:true,
       gpuArch:String(o.gpu_arch).toLowerCase(),cuda:Number(o.cuda_max_good),computeCap:Number(o.compute_cap),
@@ -414,7 +409,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     const oj=spec.openJutsu;
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:oj?{eq:1}:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB,...(oj?{lte:n.maxVramMB}:{})},
-      ...(n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
+      ...(!oj && n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
       ...(oj?{inet_down:{gte:n.down},inet_up:{gte:n.up},external:{eq:true}}:{}),
       compute_cap:{gte:n.computeCap??890},cuda_max_good:{gte:n.cuda??13.0},
       disk_space:{gte:n.diskGB},reliability:{gte:n.reliability??.97},allocated_storage:n.diskGB,
@@ -586,7 +581,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
       if(spec.openJutsu){
         // Count each distinct listing once, using only a primary reason.
         // In particular a rejected page is not an empty marketplace.
-        const rejected={invalid:malformed,transfer:0,hardware:0,ram:0,network:0,disk:0,availability:0};
+        const rejected={invalid:malformed,transfer:0,hardware:0,network:0,disk:0,availability:0};
         let closest;
         for(const [id,row] of seen){
           if(offers.has(id))continue;
@@ -594,7 +589,6 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
           else if(invalid.has(id))rejected.invalid++;
           else if(!(row.disk_space>=n.diskGB))rejected.disk++;
           else if(!vramClass(Number(row.gpu_ram),row.gpu_name))rejected.hardware++;
-          else if(!ojRamFits(row,n))rejected.ram++;
           else if(!(row.inet_down>=n.down && row.inet_up>=n.up)){
             rejected.network++;
             const down=rateValue(row.inet_down),up=rateValue(row.inet_up);
