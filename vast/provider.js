@@ -3,6 +3,7 @@ import {inventoryPages} from './inventory.js';
 import {fitsGpu,fitsGpuQuote,gpuBands,gpuChoices,gpuReleaseSeconds,vramClass} from './gpu-market.js';
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
+import {deflateSync} from 'node:zlib';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
 import {bootstrap,machineState} from './startup.js';
 import {estimateOffer, MEMORY_PROFILE} from './estimate.js';
@@ -238,10 +239,11 @@ function shortlist(rows, recent, spec, history, maxMinutes, maxBudget) {
 // Only rank after price, hardware, transfer and repeat-search checks.
 export async function findGpuOptions(provider, spec, maxHour, maxMinutes, excludedId, recent=[], checkedRows, maxBudget) {
   maxHour=hourlyLimit(maxHour,maxBudget,spec);
+  const excluded=excludedId instanceof Set ? excludedId : new Set([excludedId]);
   let scan;
   const eligible = (rows,cap) => {
     scan=rows.audit;
-    return rows.filter(o=>o.id!==excludedId && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
+    return rows.filter(o=>!excluded.has(o.id) && fitsLimits(o,cap) && fitsPhotoHardware(o,spec)).sort(compareOffers);
   };
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes,maxBudget),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
@@ -376,6 +378,53 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   return market && !fitsGpu(offer,n)?null:offer;
 }
 
+// Vast limits the length of inline commands (400/3471). Pack the same
+// bootstrap once. Python's standard library is available before installation.
+const packedBoot=deflateSync(Buffer.from(bootstrap),{level:9}).toString('base64url');
+function launchArgs(viaEnv) {
+  // Only use a separate flag on a newly approved request after a confirmed
+  // length rejection. Base64url avoids shell metacharacters and '=' in flags.
+  const source=viaEnv ? "__import__('os').environ.pop('VANTA_BOOT')" : "'"+packedBoot+"'";
+  return ['python3','-c',`exec(__import__('zlib').decompress(__import__('base64').urlsafe_b64decode(${source}+'===')))`];
+}
+
+// Only keep a numeric provider reference and known categories. Provider text
+// can echo environment variables, the callback URL or the full command.
+function invalidRental(data) {
+  const detail=typeof data.msg==='string' ? data.msg.slice(0,512).trim() : '';
+  const subcode=/^error 400\/(\d{4}):/i.exec(detail)?.[1];
+  const ref=subcode?'400/'+subcode:'400 invalid_args';
+  const field=/^(?:error 400\/\d{4}:\s*)?invalid args:\s*['"]?(id|args|env|disk|image|label|runtype|target_state|cancel_unavail)['"]?(?=\s|:|$)/i.exec(detail)?.[1]?.toLowerCase();
+  let issue='invalidRequest', reason='Vast.ai menolak pengaturan sewa';
+  if(subcode==='3467' || (!subcode && field==='id')){
+    issue='invalidOffer';
+    reason='Vast.ai menolak ID penawaran ini';
+  }else if(subcode==='3471' || /^invalid args:\s*len\(args\)\s*>/i.test(detail)){
+    issue='commandLength';
+    reason='Perintah awal melebihi batas panjang Vast.ai';
+  }else if(field){
+    reason+=' untuk parameter '+field;
+  }else if(!detail && (data.msg==null || typeof data.msg==='string') && data.success===false){
+    // A definite rejection with no detail is not evidence of a stale ID.
+    issue='unspecifiedRejection';
+    reason='Vast.ai menolak permintaan sewa tanpa menyebutkan parameternya';
+  }
+  return Object.assign(Error(reason+' ('+ref+').'),{status:400,providerStatus:400,
+    providerCode:'invalid_args',providerSubcode:subcode,providerIssue:issue});
+}
+
+function checkRentReply(response,data) {
+  // A malformed or contradictory reply is not proof that no lease exists.
+  const malformed=!data || typeof data!=='object' || Array.isArray(data) ||
+    (Object.hasOwn(data,'success') && typeof data.success!=='boolean') ||
+    (data.error!=null && typeof data.error!=='string');
+  const conflict=response.ok ? (data?.success===false || !!data?.error) :
+    (data?.new_contract!=null || data?.success===true || (!data?.error && data?.success!==false));
+  if(malformed || conflict)
+    throw Object.assign(Error('Pemesanan GPU belum terkonfirmasi.'),{status:502});
+  if(response.status===400 && data.error==='invalid_args')throw invalidRental(data);
+}
+
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], waitForSlot=delay) {
   async function api(method, path, body, signal=AbortSignal.timeout(30000)) {
     const key = getKey();
@@ -390,9 +439,12 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     if (response.status >= 300 && response.status < 400) {
       throw Object.assign(Error('Alamat API Vast.ai mengembalikan pengalihan.'), {status:502,providerIssue:'redirect'});
     }
+    const renting=method==='PUT' && path.startsWith('v0/asks/');
     const data = await response.json().catch(()=>({}));
+    if(renting)checkRentReply(response,data);
     if (!response.ok || data.success === false) {
-      const code = String(data.error || '').replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
+      const code = renting ? (['auth_error','no_such_ask','invalid_price','no_ssh_key_for_vm'].includes(data.error)?data.error:'') :
+        String(data.error || '').replace(/[^A-Za-z0-9_-]/g,'').slice(0,64);
       // Vast also reports an invalid user key as HTTP 404. It does not mean an instance is gone.
       const status = code==='auth_error' && response.status===404 ? 401 : response.status;
       const message = {401:'Kunci API ditolak oleh Vast.ai.',402:'Saldo Vast.ai tidak cukup.',403:'Akses ditolak oleh Vast.ai. Periksa izin API key.',
@@ -617,7 +669,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     }
     return result;
   }
-  async function rent(offer, label, callback, token, spec) {
+  async function rent(offer, label, callback, token, spec, viaEnv=false) {
     if((spec?.classMarket===true || offer?.classMarket) && !fitsGpuQuote(offer,spec ? needs(spec) : undefined))
       throw Error('Spesifikasi GPU berubah. Cari GPU lagi.');
     if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');
@@ -625,12 +677,13 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
        (offer.storageHour!=null && !(offer.storageHour>=0 && offer.storageHour<=offer.hour)))
       throw Error('Tarif mesin dan disk belum terkonfirmasi.');
     // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.
+    const env='-e VANTA_JOB_URL='+callback+' -e VANTA_JOB_TOKEN='+token+(viaEnv?' -e VANTA_BOOT='+packedBoot:'');
     const data = await api('PUT','v0/asks/'+offer.id,{image:IMAGE,disk:offer.disk,label,runtype:'args',
-      target_state:'running',cancel_unavail:true,env:'-e VANTA_JOB_URL='+callback+' -e VANTA_JOB_TOKEN='+token,
+      target_state:'running',cancel_unavail:true,env,
       // Use one line with no whitespace. Hosts can normalize newlines in
       // container arguments before execution. No credentials in the command.
-      args:['python3','-c',`exec(__import__('base64').b64decode('${Buffer.from(bootstrap).toString('base64')}'))`]});
-    if (!Number.isSafeInteger(data.new_contract)) throw Error('Nomor instance belum dikonfirmasi Vast.ai.');
+      args:launchArgs(viaEnv)});
+    if (!Number.isSafeInteger(data.new_contract) || data.new_contract<=0) throw Error('Nomor instance belum dikonfirmasi Vast.ai.');
     return data.new_contract;
   }
   async function listLabel(label,signal) {
