@@ -985,7 +985,6 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(manifest.graph[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
   assert.equal(manifest.spec.originalE,true);
   assert.equal(manifest.spec.visualProfile,'e-visual-1');
-  assert.equal(manifest.spec.photoProfile,'e-anchor-1');
   const counts=[];
   const record=t.mock.method(console,'info',(...args)=>{if(args[0]==='Vanta Akatz visual graph')counts.push(JSON.parse(args[1]));});
   try {
@@ -994,7 +993,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
         body:JSON.stringify({stage:'render',progress:{visualNodes:{photo:1,guide:1,joins,ignored:'never logged'}}})});
       assert.equal(event.status,200);
     }
-    assert.deepEqual(counts,[{job:q.id.slice(0,8),profile:'e-visual-1',photoProfile:'e-anchor-1',photo:1,guide:1,joins:2}]);
+    assert.deepEqual(counts,[{job:q.id.slice(0,8),profile:'e-visual-1',photo:1,guide:1,joins:2}]);
   } finally {record.mock.restore();}
   assert.equal((await call(remote+'/e_visual.py')).status,403);
   const visual=await call(remote+'/e_visual.py',{headers:auth});
@@ -1049,9 +1048,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-for(const [photoWidth,photoHeight] of [[768,1366],[1152,2048]])
-test(`existing Akatz upload ${photoWidth}x${photoHeight} can select 16 GB, renew a price and share the 1080p photo guide`,async t=>{
-  const {spec,graph}=texturePlan({photoWidth,photoHeight,sourceWidth:720,sourceHeight:1280,
+test('an existing Akatz upload can select 16 GB, renew a changed price and keep the original 1080p graph',async t=>{
+  const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file};
   const rentals=[];
@@ -1076,7 +1074,7 @@ test(`existing Akatz upload ${photoWidth}x${photoHeight} can select 16 GB, renew
   const terms={workflow:'akatz',classMarket:true,autoExtend:true};
   const post=(route,patch)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...patch})});
-  const quote=await post('quotes',{sourceId,photoProfile:'ignored-client-value'});
+  const quote=await post('quotes',{sourceId});
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
@@ -1103,14 +1101,8 @@ test(`existing Akatz upload ${photoWidth}x${photoHeight} can select 16 GB, renew
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  assert.equal(manifest.spec.photoProfile,'e-anchor-1');
-  assert.deepEqual(manifest.graph,textureDelivery(graph,{...spec,photoProfile:'e-anchor-1'},true));
-  for(const id of [1005,1045,1085])
-    assert.deepEqual(manifest.graph[id].inputs['ref_images.ref_image_1'],['32',0]);
-  assert.equal(manifest.graph[31],undefined);
-  assert.equal(source.spec.photoProfile,undefined);
+  assert.deepEqual(manifest.graph,textureDelivery(graph,spec,true));
   assert.deepEqual(studio.jobs.graph(source),graph);
-  assert.deepEqual(studio.jobs.graph(old),graph);
 });
 
 test('cost decisions preserve the running job, require an explicit current approval and survive restart',async t=>{
@@ -3535,33 +3527,6 @@ test('original E retains both full-photo grids and the 2:1 canvas in either orie
     for(const id of [1005,1045,1085])assert.deepEqual(worker[id].inputs['ref_images.ref_image_1'],[semantic,0]);
     assert.deepEqual(worker[1008].inputs.image,['32',0]);
     for(const id of [1048,1088])assert.equal(worker[id].inputs.image,undefined);
-  }
-});
-
-test('new original E quotes share only the first-frame photo grid in every H3 segment',()=>{
-  for(const [photoWidth,photoHeight,frames,hasAudio] of [
-    [768,1366,360,true],[1152,2048,360,true],[2048,1152,124,false],
-    [1920,1920,125,true],[4096,1536,363,false],[1536,4096,3592,true]
-  ]){
-    const {graph,spec}=texturePlan({...directInputs,photoWidth,photoHeight,frames,hasAudio});
-    const prior={...spec,visualProfile:'e-visual-1'};
-    const current={...prior,photoProfile:'e-anchor-1'};
-    const original=structuredClone(graph);
-    const expected=structuredClone(graph);
-    const refs=Object.values(expected).filter(n=>n.class_type==='MiniMaxH3ReferenceToVideo');
-    assert.equal(refs.length,spec.h3Segments);
-    for(const node of refs){
-      assert.deepEqual(node.inputs['ref_images.ref_image_1'],[photoWidth===768?'32':'31',0]);
-      node.inputs['ref_images.ref_image_1']=['32',0];
-    }
-    delete expected[31];
-    delete expected[34];
-    assert.deepEqual(textureDelivery(graph,current),expected);
-    assert.deepEqual(graph,original);
-    assert.deepEqual(textureDelivery(graph,prior),original);
-    assert.throws(()=>textureDelivery(graph,{...current,photoProfile:'unknown'}));
-    // A stored graph rewired before validation must not be accepted as a new quote.
-    if(original[31])assert.throws(()=>textureDelivery(expected,current));
   }
 });
 
