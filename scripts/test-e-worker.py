@@ -1,5 +1,8 @@
 """Check E inputs, Comfy registration and the RIFE handoff locally without a GPU."""
+import hashlib
+import io
 import json
+import tarfile
 import os
 from pathlib import Path
 import runpy
@@ -87,6 +90,59 @@ class JobTest(unittest.TestCase):
                 settings = json.loads(env['VANTA_RIFE_CONFIG'])
                 self.assertEqual((settings['frames'], settings['output_frames']), (360, 900))
                 self.assertNotIn('segments', settings)
+
+
+
+class ArchiveTest(unittest.TestCase):
+    def fixture(self, root, ref, entry='main.py', link=False):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w:gz', pax_headers={'comment': ref}) as archive:
+            file = tarfile.TarInfo(root + '/' + entry)
+            file.size = 3
+            if link:
+                file.type = tarfile.SYMTYPE
+                file.linkname = 'main.py'
+                file.size = 0
+            archive.addfile(file, io.BytesIO(b'new'))
+        return data.getvalue()
+
+    def test_verified_fallback_shares_directory_with_concurrent_inputs(self):
+        repo, ref = worker.REPOS['ComfyUI']
+        root = 'ComfyUI-' + ref
+        body = self.fixture(root, ref)
+        reply = Mock(status_code=200)
+        reply.iter_content.return_value = [body[:27], body[27:]]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'WORK', Path(tmp)), \
+                patch.dict(worker.ARCHIVES, {ref: hashlib.sha256(body).hexdigest()}), \
+                patch.object(worker.requests, 'get') as get:
+            get.return_value.__enter__.return_value = reply
+            path = Path(tmp) / 'ComfyUI'
+            photo = path / 'input' / 'photo.png'
+            photo.parent.mkdir(parents=True)
+            photo.write_bytes(b'owner data')
+            worker.archive_source('ComfyUI', path)
+            self.assertEqual((path / 'main.py').read_bytes(), b'new')
+            self.assertEqual(photo.read_bytes(), b'owner data')
+            self.assertEqual(get.call_args.args[0], f'https://codeload.github.com/{repo}/tar.gz/{ref}')
+            self.assertFalse(get.call_args.kwargs['allow_redirects'])
+            self.assertNotIn('headers', get.call_args.kwargs)
+
+    def test_corrupt_or_unexpected_source_never_installed(self):
+        _, ref = worker.REPOS['ComfyUI']
+        root = 'ComfyUI-' + ref
+        for kind, body in [
+                ('checksum', self.fixture(root, ref)), ('root', self.fixture('other', ref)),
+                ('revision', self.fixture(root, 'wrong')), ('link', self.fixture(root, ref, 'f', True)),
+                ('escape', self.fixture(root, ref, '../escaped')), ('git', self.fixture(root, ref, '.git/config'))]:
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(worker, 'WORK', Path(tmp)), patch.object(worker.requests, 'get') as get, \
+                    patch.dict(worker.ARCHIVES, {ref: '0'*64 if kind == 'checksum' else hashlib.sha256(body).hexdigest()}):
+                reply = Mock(status_code=200)
+                reply.iter_content.return_value = [body]
+                get.return_value.__enter__.return_value = reply
+                with self.assertRaises(ValueError):
+                    worker.archive_source('ComfyUI', Path(tmp) / 'ComfyUI')
+                self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class GuideTest(unittest.TestCase):

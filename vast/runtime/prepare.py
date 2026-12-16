@@ -10,12 +10,29 @@ from pathlib import Path
 
 import worker
 
+# Force Git transport errors on this clean worker. All checkout, wheel,
+# ComfyUI and media checks below must run using the verified fallback.
+from unittest.mock import patch
+
+real_run = worker.run
+def unavailable_git(args, **kwargs):
+    if args[0] == 'git' and 'fetch' in args:
+        raise subprocess.CalledProcessError(128, args, stderr=b'fatal: early EOF')
+    return real_run(args, **kwargs)
+
+
+def load_sources(profile, tools=False):
+    with patch.object(worker, 'run', unavailable_git):
+        if tools:
+            worker.prepare_tools(profile)
+        for repo in worker.node_repos(profile):
+            worker.clone(repo)
+    print('Verified archive recovery after Git failure:', worker.node_repos(profile))
+
 # Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
 graph = json.loads(Path('H3-Character-Swap-Relay-V2.api.json').read_text())
 manifest = {'graph': graph}
-worker.prepare_tools(manifest)
-for repo in worker.node_repos(manifest):
-    worker.clone(repo)
+load_sources(manifest, tools=True)
 node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
 node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
@@ -107,8 +124,7 @@ print('ComfyUI CPU startup succeeded, required nodes present')
 # Start the original E profile separately. A Relay-only catalog can pass even
 # when VHS, the seed adapter or the pinned context implementation is missing.
 original = {'graph': {}, 'spec': {'originalE': True, 'directE': True}, 'memoryProfile': True}
-for repo in worker.node_repos(original):
-    worker.clone(repo)
+load_sources(original)
 (worker.COMFY / 'custom_nodes/vanta_compact/motion_nodes.py').unlink(missing_ok=True)
 ports = json.loads(Path('e-ports.json').read_text())
 proc = subprocess.Popen([sys.executable, 'main.py', '--cpu', *worker.memory_flags(original),
@@ -125,7 +141,7 @@ try:
             time.sleep(1)
     else:
         raise TimeoutError('Original E profile did not start')
-    missing = ports.keys() - catalog.keys()
+    missing = (ports.keys() | {'RIFEInterpolation'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing original E nodes: {missing}')
     for name, count in ports.items():
@@ -145,3 +161,11 @@ try:
 finally:
     proc.terminate()
     proc.wait(timeout=20)
+
+# Also exercise the check H3 runs on first use, beyond catalog registration.
+subprocess.run([sys.executable, '-c',
+    'import sys;sys.path.insert(0,"custom_nodes/H3-Motion-Context");'
+    'import comfy.options;comfy.options.enable_args_parsing();'
+    'import layout_contract;layout_contract.ensure("original E CPU test")',
+    '--cpu'], cwd=worker.COMFY, check=True)
+print('Original E H3 layout contract verified on CPU')
