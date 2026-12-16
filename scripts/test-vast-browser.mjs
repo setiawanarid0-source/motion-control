@@ -608,6 +608,18 @@ try{
   assert.ok(await player.evaluate(el=>el.isConnected));
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
   assert.match(await page.locator('#noraViewerActions a[download]').getAttribute('href'),/\?download=1$/);
+  await historyMeta.locator('details[open]').evaluateAll(sections=>sections.forEach(el=>el.open=false));
+  const previousViewport=page.viewportSize();
+  for(const [width,height] of [[1280,840],[680,1060],[390,844],[320,640]]){
+    await page.setViewportSize({width,height});
+    const layout=page.locator('.vast-view .nora-viewer-layout');
+    await layout.evaluate(el=>{el.scrollTop=0;el.querySelector('.nora-viewer-details').scrollTop=0;});
+    assert.ok(await layout.evaluate(el=>el.scrollWidth<=el.clientWidth));
+    assert.ok(await historyMeta.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    assert.ok(await historyMeta.locator('.vh-summary').isVisible());
+    if(process.env.CI)await page.screenshot({path:'/tmp/vanta-rh-export-motion-history-'+width+'.png',animations:'disabled'});
+  }
+  await page.setViewportSize(previousViewport);
   jobs.push({...jobs[0],id:'crash-test',state:'failed',output:null,error:'Proses ComfyUI berhenti (kode -9, node 1011).',
     lastRenderProgress:{segment:1,segments:2,value:6,max:8,stepMs:195000,at:Date.now()}});
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);

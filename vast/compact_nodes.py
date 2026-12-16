@@ -49,14 +49,22 @@ def frame_blocks(parts, expected):
 def prefetch_blocks(parts, expected):
     """Read at most one more 8+1 block while CUDA interpolates the current block."""
     blocks = frame_blocks(parts, expected)
+    pool = None
     try:
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vanta-read') as pool:
+        try:
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vanta-read')
             pending = pool.submit(next, blocks, None)
-            while (block := pending.result()) is not None:
-                pending = pool.submit(next, blocks, None)
-                yield block
-                del block
+        except (RuntimeError, OSError):
+            # Thread limit reached. No block has been consumed yet.
+            yield from blocks
+            return
+        while (block := pending.result()) is not None:
+            pending = pool.submit(next, blocks, None)
+            yield block
+            del block
     finally:
+        if pool:
+            pool.shutdown(wait=True, cancel_futures=True)
         blocks.close()
 
 
@@ -432,7 +440,6 @@ class VantaEVideo:
         cls._disabled = False
 
     def read(self, prompt, unique_id, **args):
-        from concurrent.futures import ThreadPoolExecutor
         from nodes import NODE_CLASS_MAPPINGS as catalog
         cls = type(self)
         if cls._prompt is not prompt:

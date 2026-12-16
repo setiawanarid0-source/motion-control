@@ -1017,7 +1017,7 @@ def hybrid_graph(manifest, catalog):
     """Only adapt I/O on a disposable execution copy, never on the persisted E plan."""
     graph = manifest['graph']
     spec = manifest.get('spec', {})
-    if (not original_e(manifest) or manifest.get('gpuCount', 1) != 1
+    if (not original_e(manifest) or manifest.get('gpuCount', 1) != 1 or cpu_limit(manifest) < 2
             or not {'VantaEWrite', 'VantaEJoin', 'VantaEVideo'} <= catalog.keys()):
         return graph
     result = graph.copy()

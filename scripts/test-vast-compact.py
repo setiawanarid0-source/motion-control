@@ -133,6 +133,15 @@ class HybridETest(unittest.TestCase):
                 path, n, h, w = task.result()
                 np.testing.assert_array_equal(np.fromfile(path, dtype=np.float32).reshape(n,h,w,3), images)
 
+    def test_read_thread_unavailable_keeps_the_serial_iterator(self):
+        def source(*args):
+            yield 'first', 20
+            yield 'last', 10
+
+        with patch.object(compact, 'frame_blocks', source), \
+                patch.object(compact.ThreadPoolExecutor, 'submit', side_effect=RuntimeError):
+            self.assertEqual(list(compact.prefetch_blocks([], 12)), [('first', 20), ('last', 10)])
+
     def test_next_block_reads_during_consumption_and_surfaces_errors(self):
         started, release = Event(), Event()
 
