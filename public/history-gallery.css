@@ -256,3 +256,84 @@
   .nora-viewer-photo>.nora-viewer-image{max-height:52dvh}
   .nora-viewer.image-fullscreen .nora-viewer-photo>.nora-viewer-image{max-height:100%}
 }
+
+/* Vast.ai job detail. Keep the player stable as billing and diagnostics expand. */
+.vast-view .nora-viewer-shell{height:min(90dvh,880px)}
+.vast-view .nora-viewer-layout{grid-template-columns:minmax(0,1fr) clamp(352px,35vw,418px);grid-template-rows:minmax(0,1fr)}
+.vast-view .nora-viewer-stage{min-height:0}
+.vast-view .nora-viewer-media{max-height:100%}
+.vast-view .nora-viewer-heading h3{white-space:normal;overflow-wrap:anywhere}
+.vast-view :is(.nora-icon-btn,.nora-viewer-arrow){min-width:44px;min-height:44px}
+.vast-view .nora-viewer-details{
+  --gut:clamp(14px,1.6vw,22px);
+  min-width:0;padding:var(--gut) var(--gut) 0;gap:14px;scroll-padding-bottom:90px;
+  font:400 13px/1.5 Inter,system-ui,sans-serif;font-variant-numeric:tabular-nums;
+  color:#e5edf4;overflow-wrap:anywhere}
+.vast-view .nora-viewer-details>*{flex-shrink:0}
+.vast-view .nora-viewer-status{order:-2}
+.vast-view .nora-viewer-error,.vh-warning{order:-1;font:inherit;margin:0}
+.vh-warning{padding:10px 12px;border:1px solid #805e36;border-radius:9px;background:#30261c;color:#ffe0aa;margin-bottom:14px}
+.vh-status,.vh-video{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap}
+.vh-status{font-size:12px}
+.vh-status time{color:#afbecc;margin-inline-start:auto}
+.vh-status .nora-gallery-chip{font-size:12px;letter-spacing:0}
+.vast-view #noraViewerStatus .vast-history-progress{margin-top:12px;gap:5px;font-size:13px}
+.vast-view .vast-history-progress progress{max-width:none}
+.vast-view .vast-history-progress small{font-size:12px}
+.vast-view .nora-viewer-meta svg{width:18px;height:18px;flex:none;color:#9eb2c5}
+.vh-video{gap:4px 8px;margin:0 0 14px}
+.vh-video span{white-space:nowrap}
+.vh-video span+span:before{content:"·";color:#8496a7;margin-inline-end:8px}
+.vast-view .nora-viewer-meta dl{display:block}
+.vast-view .nora-viewer-meta dt{
+  font-size:12px;line-height:1.45;letter-spacing:0;text-transform:none;font-weight:500;color:#acbdce}
+.vast-view .nora-viewer-meta dd{margin:0;font-size:13px;line-height:1.5;color:#f1f5f9}
+.vh-summary{padding:14px;background:#151e28;border:1px solid #2b3947;border-radius:12px;margin-bottom:14px}
+.vast-view .vh-summary dl{display:grid;grid-template-columns:1.1fr 1fr;gap:12px}
+.vh-summary dl>div+div{border-inline-start:1px solid #374452;padding-inline-start:14px}
+.vast-view .vh-summary dd{margin-top:4px;font-size:clamp(14px,1.16vw,16px);font-weight:650;line-height:1.35;letter-spacing:-.015em}
+.vh-note{font-size:12px;color:#b3c3d2;margin:0 0 12px}
+.vh-summary .vh-note{margin:9px 0 0}
+.vh-forecast{margin:0 0 16px}
+.vh-forecast dl>div+div{margin-top:8px}
+.vast-view details{border-top:1px solid #283440}
+.vast-view details:last-child{border-bottom:1px solid #283440}
+.vast-view summary{
+  display:flex;align-items:center;gap:11px;min-height:50px;cursor:pointer;
+  list-style:none;font-size:14px;font-weight:600;line-height:1.4;letter-spacing:-.01em}
+.vast-view summary::-webkit-details-marker{display:none}
+.vast-view summary:after{content:"";flex:none;width:7px;height:7px;margin:-4px 5px 0 auto;
+  border-right:1.5px solid #a9bace;border-bottom:1.5px solid #a9bace;transform:rotate(45deg)}
+.vast-view details[open]>summary:after{transform:rotate(225deg);margin-top:4px}
+.vast-view summary:focus-visible{outline:2px solid var(--accent);outline-offset:2px;border-radius:5px}
+.vast-view details dl{padding-bottom:16px}
+.vast-view details dl>div{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,3fr);align-items:baseline;gap:12px}
+.vast-view details dl>div+div{margin-top:9px}
+.vast-view details[data-vh="startup"] dl>div{grid-template-columns:minmax(70px,1fr) minmax(0,2fr)}
+.vast-view .nora-viewer-actions{
+  position:sticky;inset-block-end:0;z-index:5;background:#0d1219;border-top:1px solid #293641;
+  margin:auto calc(-1 * var(--gut)) 0;padding:14px var(--gut) calc(14px + env(safe-area-inset-bottom))}
+.vast-view .nora-action{font:650 12px/1.35 Inter,system-ui,sans-serif;min-height:46px;flex:1 1 auto;padding:9px 10px;text-align:center}
+@media(hover:hover){
+  .vast-view summary:hover,.vast-view summary:hover svg{color:var(--accent)}
+}
+@media(max-width:700px){
+  .vast-view .nora-viewer-layout{scroll-padding-bottom:100px}
+  .vast-view .nora-viewer-header{padding-top:max(11px,env(safe-area-inset-top))}
+  .vast-view .nora-viewer-media{height:min(45dvh,450px)}
+  .vast-view .nora-viewer-stage:has(.nora-viewer-media-empty) .nora-viewer-media{height:min(21dvh,180px)}
+  .vast-view .nora-viewer-media-empty{gap:0}
+  .vast-view .nora-viewer-media-empty p{margin:0}
+  .vast-view .nora-viewer-details{--gut:clamp(14px,4vw,22px)}
+  .vast-view .nora-viewer-actions{padding-block:10px calc(10px + env(safe-area-inset-bottom))}
+}
+@media(max-width:360px){
+  .vh-status time{flex-basis:100%}
+  .vh-video{gap:4px 6px;font-size:12px}
+  .vh-video span+span:before{margin-inline-end:6px}
+  .vh-summary{padding:11px}
+  .vast-view .nora-action{padding-inline:4px;font-size:12px}
+}
+@media(max-height:460px){
+  .vast-view .nora-viewer-actions{position:static}
+}

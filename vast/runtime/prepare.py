@@ -141,7 +141,7 @@ try:
             time.sleep(1)
     else:
         raise TimeoutError('Original E profile did not start')
-    missing = (ports.keys() | {'RIFEInterpolation'}) - catalog.keys()
+    missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing original E nodes: {missing}')
     for name, count in ports.items():
@@ -169,3 +169,74 @@ subprocess.run([sys.executable, '-c',
     'import layout_contract;layout_contract.ensure("original E CPU test")',
     '--cpu'], cwd=worker.COMFY, check=True)
 print('Original E H3 layout contract verified on CPU')
+
+# Compare actual pinned VHS reads in an isolated CPU process. No prompt or model.
+subprocess.run([sys.executable, '-c', r"""
+import subprocess, sys, tempfile, types
+from pathlib import Path
+from unittest.mock import patch
+import comfy.options
+comfy.options.enable_args_parsing()
+import nodes, server, folder_paths, torch
+# VHS imports a queue for batch continuation. No server is needed for video reads.
+server.PromptServer.instance = types.SimpleNamespace(prompt_queue=None)
+sys.path.insert(0, 'custom_nodes')
+import asyncio, execution
+import vanta_compact as compact
+from vanta_compact import VantaEVideo, VantaEWrite, VantaEJoin
+nodes.NODE_CLASS_MAPPINGS.update(VantaEVideo=VantaEVideo, VantaEWrite=VantaEWrite,
+                                 VantaEJoin=VantaEJoin, VantaRifeEncode=compact.VantaRifeEncode)
+pkg = types.ModuleType('vhs_check')
+pkg.__path__ = [str(Path('custom_nodes/VideoHelperSuite/videohelpersuite').resolve())]
+sys.modules[pkg.__name__] = pkg
+from vhs_check import load_video_nodes as vhs
+nodes.NODE_CLASS_MAPPINGS['VHS_LoadVideo'] = vhs.LoadVideoUpload
+with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
+    folder_paths.set_input_directory(tmp)
+    subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-f', 'lavfi', '-i',
+                    'testsrc2=size=96x128:rate=24:duration=3', '-c:v', 'libx264',
+                    '-threads', '1', '-pix_fmt', 'yuv420p', str(Path(tmp)/'guide.mp4')], check=True)
+    graph = {str(i): dict(class_type='VantaEVideo',
+             inputs=dict(video='guide.mp4', force_rate=24, format='None',
+                         custom_width=0, custom_height=0, select_every_nth=1,
+                         frame_load_cap=18, skip_first_frames=i*12)) for i in range(4)}
+    assert graph['0']['inputs'].keys() == VantaEVideo.INPUT_TYPES()['required'].keys()
+    expected = {k: vhs.LoadVideoUpload().load_video(**n['inputs'])[0] for k, n in graph.items()}
+    # Validate port types on the production ComfyUI code without queueing.
+    check_graph = {key: graph[key] for key in ('0', '1')}
+    for i in ('0', '1'):
+        check_graph['w'+i] = dict(class_type='VantaEWrite', inputs=dict(images=[i,0], count=18))
+    check_graph['join'] = dict(class_type='VantaEJoin',inputs=dict(left=['w0',0], right=['w1',0]))
+    check_graph['490'] = dict(class_type='VantaRifeEncode',inputs=dict(segments=['join',0], frames=36,
+                                     output_frames=90, audio=False, crf=12, model_name='flownet.pkl', batch_size=2))
+    valid = asyncio.run(execution.validate_prompt('local-validation', check_graph, None))
+    assert valid[0] and not valid[3], valid
+    folder_paths.set_temp_directory(tmp)
+    right, = VantaEWrite().write(expected['1'], 18)
+    left, = VantaEWrite().write(expected['0'], 18)
+    segments, = VantaEJoin().join(left, right)
+    parts = compact.resolve_parts(segments, 36)
+    ref = torch.cat([expected['0'], expected['1']])
+    for index, (block, take) in enumerate(compact.prefetch_blocks(parts, 36)):
+        assert torch.equal(ref[index*8:index*8+9], torch.from_numpy(block))
+    print('ComfyUI validated E ports and exact FP32 assembly across cuts')
+    progress = vhs.ProgressBar
+    def check(key):
+        result, = VantaEVideo().read(graph, key, **graph[key]['inputs'])
+        assert result.device.type == 'cpu' and torch.equal(result, expected[key])
+    check('3')
+    key, _, future = VantaEVideo._pending
+    assert key == '2' and torch.equal(future.result(timeout=15), expected['2'])
+    assert vhs.ProgressBar is progress
+    check('1')  # Unexpected order must not consume the wrong read.
+    assert VantaEVideo._pending[2] is future
+    with patch.object(vhs.LoadVideoUpload, 'load_video', side_effect=AssertionError('cache miss')):
+        check('2')
+    check('0')
+    assert VantaEVideo._pending is VantaEVideo._pool is VantaEVideo._prompt is None
+    with patch.object(VantaEVideo, '_background', side_effect=OSError('read failed')):
+        for key in ('3', '2', '1', '0'):
+            check(key)
+    assert VantaEVideo._pending is VantaEVideo._pool is VantaEVideo._prompt is None
+print('CPU lookahead matches native VHS, including reordered reads and fallback')
+""", '--cpu'], cwd=worker.COMFY, check=True, timeout=120)

@@ -835,12 +835,13 @@
     if(p.installMs && p.modelMs)rows.push(['Waktu persiapan','Program dan model disiapkan bersamaan. Waktunya tidak dijumlahkan.']);
     return rows;
   }
-  function usageRows(job) {
+  function usageRows(job,forecast) {
     const {resources:r,forecast:f}=job,rows=[];
     if(!marketJob(job) && f && !job.releasedAt){
       const basis={plan:'waktu tiap tahap',steps:'laju langkah H3',windows:'durasi segmen H3 yang selesai',rife:'laju RIFE',transfer:'laju unggahan'};
-      rows.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+(basis[f.basis]||'progres terbaru')]);
-      if(f.exceedsLease)rows.push(['Perkiraan lewat batas',Math.ceil((f.finishAt-job.deadline)/60000)+' menit. Sewa tetap berakhir sesuai batas kecuali Anda memperpanjangnya.']);
+      const estimates=forecast || rows;
+      estimates.push(['Perkiraan MP4 diterima',when(f.finishAt)+' · '+usd(f.total)+' total berdasarkan '+(basis[f.basis]||'progres terbaru')]);
+      if(f.exceedsLease)estimates.push(['Perkiraan lewat batas',Math.ceil((f.finishAt-job.deadline)/60000)+' menit. Sewa tetap berakhir sesuai batas kecuali Anda memperpanjangnya.']);
     }
     for(const [key,label] of Object.entries({pose:'Pose',h3:'H3',decode:'Dekode',rife:'RIFE'})){
       const samples=job.sampledMiB?.[key];
@@ -1012,12 +1013,75 @@
       historyStream.onmessage=readLiveHistory;
     }
   }
+  // Detail data for the gallery only. Keep the Create view and the flat history API intact.
+  function historyView(job){
+    const {output:o,spec:s,offer,charges,releasedAt}=job;
+    const fps=o?.fps || 60;
+    const duration=o?.frames>0?o.frames/fps:s.duration;
+    const width=o?.width || s.width,height=o?.height || s.height;
+    const video=[duration>0?number(duration)+' detik':'',width && height?width+' × '+height:'',fps+' FPS'].filter(Boolean);
+    const elapsed=ms=>!Number.isFinite(ms)?'Belum tersedia':ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000));
+    const released=releasedAt && job.instance;
+    const rejected=releasedAt && !job.instance;
+    const provisional=charges!=null && (!job.chargesAt || job.chargesAt-releasedAt<3600000);
+    const estimate=!rejected && Number.isFinite(job.estimatedRental);
+    const cost=charges!=null?[provisional?'Biaya sementara':'Tagihan Vast.ai',usd(charges)]:
+      estimate?['Estimasi biaya',usd(job.estimatedRental)]:['Biaya',rejected?'Tanpa sewa':'Belum tersedia'];
+    const [tariff,...hardware]=offerRows(offer);
+    const lease=[['Tagihan tercatat Vast.ai',billText(job)],tariff,
+      ['Durasi sewa',rejected?'Tidak ada sewa':elapsed(job.billedMs)],
+      ['Pelepasan GPU',released?when(releasedAt):rejected?'Tidak ada sewa':'Belum dikonfirmasi']];
+    if(seconds(offer)>0 && Number.isFinite(totalCost(offer)))lease.push(['Estimasi awal',
+      durationLabel(seconds(offer))+' · '+usd(totalCost(offer))+(hasFreeTransfer(job)?' · transfer gratis':' termasuk transfer')]);
+    if(marketJob(job))lease.push(['Durasi awal',job.maxMinutes+' menit']);
+    else if(job.maxBudget!=null)lease.push(['Anggaran',usd(job.maxBudget)],['Batas sewa',durationLabel(Math.floor(job.rentalWindowMs/1000))+
+      (job.hostDeadline?' · ketersediaan mesin':job.budgetDeadline?' · anggaran':' · waktu')]);
+    if(autoLease(job))lease.push(['Perpanjangan otomatis',job.extensions?job.extensions+' kali × 10 menit':releasedAt?'Tidak digunakan':'Belum digunakan']);
+    if(!releasedAt && job.deadline)lease.push([autoLease(job)?'Akhir periode sewa':'Batas pelepasan GPU',when(job.deadline)],
+      ['Sisa waktu',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']);
+    if(job.alert?.kind==='release' && job.releaseAttempts)lease.push(['Upaya pelepasan gagal',String(job.releaseAttempts)]);
+    const phases=Object.entries(job.phaseMs || {}).map(([name,ms])=>[phase[name] || name,elapsed(ms)]);
+    const files=[['Foto sumber',s.photoName],['Video referensi',s.videoName]];
+    if(o?.bytes>0)files.push(['Ukuran MP4',number(o.bytes/1e6)+' MB']);
+    if(o?.frames>0)files.push(['Jumlah frame',o.frames]);
+    if(typeof o?.audio==='boolean')files.push(['Audio',o.audio?'Ada':'Tanpa audio']);
+    const forecast=[],usage=usageRows(job,forecast);
+    const timing=segmentTime(job),last=job.lastRenderProgress;
+    if(timing)forecast.push(['Perkiraan waktu segmen',timing]);
+    if(last)forecast.push(['Progres terakhir','Segmen '+last.segment+'/'+last.segments+
+      (last.max?' · langkah '+last.value+'/'+last.max:'')+
+      (last.stepMs>0?' · '+number(last.stepMs/1000)+' detik per langkah':'')+' · '+stamp(last.at)]);
+    const machine=[['GPU',gpuName(offer)],...hardware,['ID mesin',job.instance?'#'+job.instance:rejected?'Tidak ada':'Menunggu konfirmasi']];
+    if(offer.vramClass)machine.push(['Kelas VRAM',offer.vramClass+' GB']);
+    if(job.lastContact)machine.push(['Kontak terakhir',when(job.lastContact)]);
+    const startup=preparationRows(job.startup?.preparation);
+    for(const e of job.startup?.log || [])startup.push([stamp(e.at),e.label]);
+    return {
+      gpu:released?'GPU dilepas':rejected?'GPU tidak disewa':job.state==='releasing'?'Menunggu pelepasan GPU':
+        job.instance?'GPU disewa':'Menunggu GPU',
+      video,hasOutput:!!o,cost,warning:job.alert?.message,
+      note:charges!=null?(job.chargeStatus && job.chargeStatus!=='reported'?'Tagihan terakhir belum diperbarui.':
+        provisional?'Vast.ai masih bisa menyesuaikan tagihan.':''):
+        releasedAt && !rejected?billText(job):estimate && !hasFreeTransfer(job)?'Estimasi belum termasuk biaya transfer.':'',
+      time:o && job.deliveredMs>0?['Waktu proses',elapsed(job.deliveredMs)]:
+        ['Durasi sewa',rejected?'Tanpa sewa':elapsed(job.billedMs)],
+      forecast,groups:[
+        ['lease','Biaya dan sewa',lease],
+        ['phases','Waktu per tahap',phases],
+        ['files',o?'Berkas sumber dan hasil':'Berkas sumber',files],
+        ['usage','Penggunaan CPU dan GPU',usage,job.resources?'Persentase GPU dan jumlah vCPU menunjukkan pemakaian pada saat pengukuran terakhir.':''],
+        ['machine','Spesifikasi mesin',machine],
+        ['startup','Catatan persiapan',startup]
+      ].filter(([, ,rows])=>rows.length)
+    };
+  }
   function historyItems(){
-    return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),startedAt:new Date(j.started).toISOString(),
+    return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
+      historyView:()=>historyView(j),historyTitle:currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{
-        stage:j.alert?.title || stageLabel(j),progress:j.progress,reportedAt:j.reportedAt || j.progress?.at || j.started
+        stage:j.alert?.title || stageLabel(j),progress:j.progress,frames:currentMotion(j) && j.state==='rife',reportedAt:j.reportedAt || j.progress?.at || j.started
       }:null,error:j.error,video:j.spec.videoName,resultUrl:j.output?.url,canCancel:canCancel(j),
       details:[['Tahap',stageLabel(j)],['Foto',j.spec.photoName],['Video',j.spec.videoName],
         ['Keluaran',j.spec.width && j.spec.height && j.spec.duration?

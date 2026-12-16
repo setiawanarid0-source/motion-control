@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from concurrent.futures import Future, ThreadPoolExecutor
 
 
 def frame_blocks(parts, expected):
@@ -45,13 +46,39 @@ def frame_blocks(parts, expected):
     yield block, filled*5//2
 
 
+def prefetch_blocks(parts, expected):
+    """Read at most one more 8+1 block while CUDA interpolates the current block."""
+    blocks = frame_blocks(parts, expected)
+    pool = None
+    try:
+        try:
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vanta-read')
+            pending = pool.submit(next, blocks, None)
+        except (RuntimeError, OSError):
+            # Thread limit reached. No block has been consumed yet.
+            yield from blocks
+            return
+        while (block := pending.result()) is not None:
+            pending = pool.submit(next, blocks, None)
+            yield block
+            del block
+    finally:
+        if pool:
+            pool.shutdown(wait=True, cancel_futures=True)
+        blocks.close()
+
+
 def encode_mp4(output, pixels, width, height, output_frames, duration, audio_file, crf):
     tmp = output.with_suffix('.partial.mp4')
     cmd = ['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
            '-s',f'{width}x{height}','-r','60','-i','pipe:0']
     if audio_file:
-        cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
-                '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
+        prepared = os.environ.get('VANTA_E_AAC')
+        if prepared and Path(prepared).is_file():
+            cmd += ['-i',prepared,'-map','0:v','-map','1:a:0','-c:a','copy']
+        else:
+            cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
+                    '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
     # Resize only for delivery, after interpolation. Preserve the unscaled
     # native pixels throughout tracking, conditioning, assembly and RIFE.
     export = os.environ.get('VANTA_RELAY_EXPORT')
@@ -92,7 +119,8 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
 def pixels(segments, frames, output_frames, model, batch_size, report):
     import torch
     written = 0
-    for chunk, take in frame_blocks(segments, frames):
+    read = prefetch_blocks if os.environ.get('VANTA_E_READAHEAD') == '1' else frame_blocks
+    for chunk, take in read(segments, frames):
         take = min(take, output_frames-written)
         with torch.amp.autocast('cuda'):
             result = model.interpolate_frames(torch.from_numpy(chunk), 24, 60, 1.0, batch_size=batch_size)
@@ -365,6 +393,158 @@ def _spool_segment(images, directory):
     return f.name
 
 
+class VantaEVideo:
+    """One job per process. Only the Comfy execution thread owns the lookahead."""
+    RETURN_TYPES = ('IMAGE',)
+    FUNCTION = 'read'
+    CATEGORY = 'Vanta'
+    _prompt = _pending = _pool = None
+    _disabled = False
+    _seen = set()
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        from nodes import NODE_CLASS_MAPPINGS as catalog
+        native = catalog['VHS_LoadVideo'].INPUT_TYPES()
+        return {'required': dict(native['required'], format=native['optional']['format']),
+                'hidden': {'prompt': 'PROMPT', 'unique_id': 'UNIQUE_ID'}}
+
+    @staticmethod
+    def _eligible(args):
+        cap, skip = args.get('frame_load_cap'), args.get('skip_first_frames')
+        return (type(cap) is int and 1 <= cap <= 124 and type(skip) is int and skip >= 0
+                and args == dict(video='guide.mp4', force_rate=24, format='None',
+                                 custom_width=0, custom_height=0, select_every_nth=1,
+                                 frame_load_cap=cap, skip_first_frames=skip))
+
+    @staticmethod
+    def _background(native, args):
+        # Isolate VHS progress. Its ordinary progress hook belongs to the
+        # current GPU node and also consumes Comfy's interrupt flag.
+        import importlib.util
+        import torch
+        module = sys.modules[native.__module__]
+        spec = importlib.util.spec_from_file_location(module.__package__ + '._vanta_reader', module.__file__)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        reader.ProgressBar = lambda total: None
+        with torch.inference_mode():
+            return reader.LoadVideoUpload().load_video(**args)[0]
+
+    @classmethod
+    def _clear(cls):
+        if cls._pool is not None:
+            cls._pool.shutdown(wait=True, cancel_futures=True)
+        cls._prompt = cls._pending = cls._pool = None
+        cls._seen.clear()
+        cls._disabled = False
+
+    def read(self, prompt, unique_id, **args):
+        from nodes import NODE_CLASS_MAPPINGS as catalog
+        cls = type(self)
+        if cls._prompt is not prompt:
+            cls._clear()
+            cls._prompt = prompt
+        try:
+            if not cls._eligible(args):
+                raise ValueError('Parameter segmen video E tidak sesuai.')
+            native = catalog['VHS_LoadVideo']
+            images = None
+            if cls._pending is not None and cls._pending[0] == unique_id:
+                _, expected, future = cls._pending
+                cls._pending = None
+                try:
+                    candidate = future.result()
+                    if expected == args:
+                        images = candidate
+                    del candidate
+                except Exception:
+                    cls._disabled = True  # Retry on the main thread, then stay synchronous.
+                del future
+            if images is None:
+                images = native().load_video(**args)[0]
+            cls._seen.add(unique_id)
+            remaining = [(key, node['inputs']) for key, node in prompt.items()
+                         if key not in cls._seen and node['class_type'] == 'VantaEVideo'
+                         and cls._eligible(node['inputs'])]
+            if not remaining:
+                cls._clear()
+            elif cls._pending is None and not cls._disabled:
+                key, inputs = max(remaining, key=lambda item: item[1]['skip_first_frames'])
+                try:
+                    if cls._pool is None:
+                        cls._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vanta-vhs')
+                    copied = dict(inputs)
+                    cls._pending = (key, copied, cls._pool.submit(cls._background, native, copied))
+                except (OSError, RuntimeError, MemoryError):
+                    cls._disabled = True
+            return (images,)
+        except BaseException:
+            cls._clear()
+            raise
+
+
+class VantaEWrite:
+    """One process per lease. Never queue another crop behind a pending write."""
+    RETURN_TYPES = ('VANTA_PARTS',)
+    FUNCTION = 'write'
+    CATEGORY = 'Vanta'
+    _pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='vanta-write')
+    _previous = None
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'images': ('IMAGE',), 'count': ('INT', {'min': 1})}}
+
+    def write(self, images, count):
+        import folder_paths
+        if count < 1 or len(images) != count or images.shape[-1] != 3:
+            raise ValueError('Jumlah atau format frame E tidak sesuai.')
+        _, h, w, _ = images.shape
+        directory = folder_paths.get_temp_directory()
+        cls = type(self)
+        if cls._previous is not None:
+            cls._previous.result()
+            cls._previous = None
+
+        def save():
+            return (_spool_segment(images, directory), count, h, w)
+
+        # Never dispatch CUDA operations off the Comfy execution thread.
+        if images.device.type == 'cpu':
+            try:
+                future = cls._pool.submit(save)
+                cls._previous = future
+                return ((future,),)
+            except (OSError, RuntimeError):
+                pass
+        future = Future()
+        future.set_result(save())
+        return ((future,),)
+
+
+class VantaEJoin:
+    RETURN_TYPES = ('VANTA_PARTS',)
+    FUNCTION = 'join'
+    CATEGORY = 'Vanta'
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'left': ('VANTA_PARTS',), 'right': ('VANTA_PARTS',)}}
+
+    def join(self, left, right):
+        # The original ImageBatch tree defines order, not completion time.
+        return (left + right,)
+
+
+def resolve_parts(segments, frames):
+    parts = tuple(task.result() for task in segments)
+    if (not parts or sum(p[1] for p in parts) != frames or any(p[1] < 1 for p in parts)
+            or len({p[0] for p in parts}) != len(parts) or len({p[2:] for p in parts}) != 1):
+        raise ValueError('Jumlah, urutan, atau ukuran segmen E tidak sesuai.')
+    return parts
+
+
 class VantaStoreSegment:
     @classmethod
     def INPUT_TYPES(cls):
@@ -416,6 +596,8 @@ class VantaRifeEncode:
         if isinstance(segments, DualRife):
             segments.finish(ProgressBar(output_frames).update_absolute)
             return result_ui(segments.output)
+        if isinstance(segments[0], Future):
+            segments = resolve_parts(segments, frames)
         rife = catalog['RIFEInterpolation']()
         if output_frames not in (frames*5//2, frames*5//2-1):
             raise ValueError('Jumlah frame MP4 tidak sesuai dengan referensi.')
@@ -463,6 +645,7 @@ NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
 
 
 if os.environ.get('VANTA_ORIGINAL_E') == '1':
+    NODE_CLASS_MAPPINGS.update(VantaEWrite=VantaEWrite, VantaEJoin=VantaEJoin, VantaEVideo=VantaEVideo)
     # Port 0 only. E's template uses decimal constants here. Never evaluate expressions.
     NODE_CLASS_MAPPINGS['MathExpression|pysssss'] = VantaOriginalESeed
 

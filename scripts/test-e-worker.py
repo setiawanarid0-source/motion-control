@@ -50,6 +50,101 @@ class JobTest(unittest.TestCase):
         self.assertIn('h3-relay', worker.memory_flags(job))
         self.assertNotIn('MathExpression|pysssss', catalog(job))
 
+    def test_execution_copy_keeps_the_native_recipe_and_crops(self):
+        plans = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', """
+            import {texturePlan} from './vast/original-e.js';
+            const plans=[];
+            for (const frames of [6,124,125,167,206,360,480,504,1440,2880,3592])
+                for (const hasAudio of [false,true]) plans.push(texturePlan({
+                    photoWidth:1080,photoHeight:1922,sourceWidth:1080,sourceHeight:1920,frames,hasAudio}));
+            console.log(JSON.stringify(plans));
+        """], cwd=ROOT))
+        nodes = catalog(manifest())
+        with patch.object(worker, 'cpu_limit', return_value=8), patch.object(worker, 'memory_limits', return_value=[64*1024**3]):
+            for job in plans:
+                spec = job['spec']
+                before = json.dumps(job)
+                graph = worker.hybrid_graph(job, nodes)
+                self.assertEqual(json.dumps(job), before)
+                self.assertIs(worker.hybrid_graph(job, {}), job['graph'])
+                self.assertIs(worker.hybrid_graph(dict(job, gpuCount=2), nodes), job['graph'])
+                with patch.object(worker, 'cpu_limit', return_value=1):
+                    self.assertIs(worker.hybrid_graph(job, nodes), job['graph'])
+                if spec['h3Segments'] == 1:
+                    self.assertEqual(graph, job['graph'])
+                    continue
+                def visit(link, old):
+                    key, slot = link
+                    node = graph[key]
+                    inp = node['inputs']
+                    if node['class_type'] == 'VantaEJoin':
+                        self.assertEqual(link, old)
+                        ref = job['graph'][key]['inputs']
+                        return visit(inp['left'], ref['image1']) + visit(inp['right'], ref['image2'])
+                    self.assertEqual(node['class_type'], 'VantaEWrite')
+                    self.assertEqual(inp['images'], old)
+                    self.assertEqual(graph[old[0]]['class_type'], 'ImageCrop')
+                    return [inp['count']]
+                args = graph['490']['inputs']
+                sizes = visit(args['segments'], job['graph']['vast_part_0']['inputs']['images'])
+                self.assertEqual((sum(sizes),len(sizes)), (spec['frames'],spec['h3Segments']))
+                self.assertEqual(dict(args, segments=['vast_part_0',0]), job['graph']['490']['inputs'])
+                for key, node in job['graph'].items():
+                    if key in ('490', 'vast_part_0'):
+                        continue
+                    if graph[key]['class_type'] == 'VantaEVideo':
+                        self.assertEqual(node, dict(graph[key], class_type='VHS_LoadVideo'))
+                    elif graph[key]['class_type'] != 'VantaEJoin':
+                        self.assertEqual(graph[key], node)
+                if spec['frames'] == 480:
+                    self.assertEqual(sizes, [124,119,119,118])
+                    self.assertEqual(sum(n['class_type']=='VantaEVideo' for n in graph.values()), 4)
+                    with patch.object(worker,'memory_limits',return_value=[128*1024**3, 32*1024**3]):
+                        low = worker.hybrid_graph(job, nodes)
+                        self.assertEqual(low['1000'], job['graph']['1000'])
+                    job['graph']['1000']['inputs']['force_rate'] = 20
+                    self.assertEqual(worker.hybrid_graph(job, nodes)['1000']['class_type'], 'VHS_LoadVideo')
+                    job['graph']['vast_part_0']['inputs']['start_frame'] = 1
+                    self.assertIs(worker.hybrid_graph(job, nodes), job['graph'])
+
+    def test_hybrid_env_is_local_to_single_gpu_e_and_respects_quota(self):
+        job = manifest()
+        job['spec'].update(hasAudio=True,frames=360)
+        keys = {'VANTA_E_READAHEAD','VANTA_E_AAC'}
+        with patch.dict(os.environ, dict.fromkeys(keys,'stale'), clear=True), \
+                patch.object(worker,'memory_limits',return_value=[64*1024**3]), \
+                patch.object(worker,'cpu_limit',return_value=8):
+            env = worker.render_env(job)
+            self.assertEqual(env['VANTA_E_READAHEAD'],'1')
+            self.assertTrue(env['VANTA_E_AAC'].endswith('.m4a'))
+            self.assertNotEqual(env['VANTA_E_AAC'], worker.render_env(job)['VANTA_E_AAC'])
+            self.assertFalse(keys & worker.render_env(dict(job,gpuCount=2)).keys())
+            with patch.object(worker,'cpu_limit',return_value=1):
+                self.assertFalse(keys & worker.render_env(job).keys())
+            job['spec']['hasAudio'] = False
+            self.assertNotIn('VANTA_E_AAC', worker.render_env(job))
+            job['spec']['originalE'] = False
+            self.assertFalse(keys & worker.render_env(job).keys())
+
+    def test_audio_preparation_starts_once_during_sampling(self):
+        events = [json.dumps(dict(type='executing',data=dict(prompt_id='e',node=k))) for k in ('1','2','3',None)]
+        graph = {'1':dict(class_type='VAEDecode'), '2':dict(class_type='SamplerCustomAdvanced'),
+                 '3':dict(class_type='SamplerCustomAdvanced')}
+        ws = Mock()
+        ws.recv.side_effect = events
+        proc = Mock()
+        proc.poll.return_value = None
+        done = {'e':{'status':{'status_str':'success'},'outputs':{'490':{'gifs':[dict(type='output',filename='ok.mp4')]}}}}
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, patch.object(worker,'COMFY',Path(tmp)), \
+                patch.dict(sys.modules,websocket=Mock()), patch.object(worker,'event'), patch.object(worker,'local',return_value=done):
+            (Path(tmp)/'output').mkdir()
+            output = Path(tmp)/'output/ok.mp4'
+            output.touch()
+            self.assertEqual(worker.await_output('e',graph,'test',proc,ws,
+                prepare_sound=lambda:calls.append(ws.recv.call_count)), output)
+            self.assertEqual(calls,[2])
+
     def test_only_decimal_int_seeds(self):
         seed = catalog(manifest())['MathExpression|pysssss']()
         self.assertEqual(seed.RETURN_TYPES, ('INT',))
@@ -162,6 +257,31 @@ class GuideTest(unittest.TestCase):
     def streams(self):
         return json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames', '-of', 'json',
                                      '-show_streams', self.path], capture_output=True).stdout)['streams']
+
+    def test_export_audio_matches_original_and_falls_back_when_unavailable(self):
+        from vast.compact_nodes import encode_mp4
+        self.fixture(sound=True)
+        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        root = self.path.parent
+        (root/'input').mkdir()
+        guide = self.path.replace(root/'input/guide.mp4')
+        ready = root/'isolated.m4a'
+        with patch.object(worker,'COMFY',root):
+            worker.prepare_export_audio(ready,24)
+            self.assertTrue(ready.is_file())
+            with patch.object(worker,'run',side_effect=subprocess.TimeoutExpired('ffmpeg', 90)):
+                worker.prepare_export_audio(root/'late.m4a',24)
+            self.assertFalse((root/'late.m4a').exists())
+        def packets(name, src):
+            path = root/name
+            with patch.dict(os.environ,{'VANTA_E_AAC':src,'VANTA_FFMPEG_THREADS':'1'}):
+                encode_mp4(path,[bytes(96*128*3)]*60,96,128,60,1,guide,12)
+            return subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_packets',
+                '-show_entries','packet=pts,dts,duration,data_hash','-show_data_hash','sha256','-of','json',str(path)])
+        ref = packets('baseline.mp4','')
+        self.assertIn(b'SHA256',ref)
+        self.assertEqual(ref,packets('staged.mp4',str(ready)))
+        self.assertEqual(ref,packets('fallback.mp4',str(root/'late.m4a')))
 
     def test_pad_short_audio(self):
         self.fixture(sound=True)

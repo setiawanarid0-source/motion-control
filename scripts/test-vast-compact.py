@@ -2,6 +2,9 @@
 import json
 import os
 import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import contextmanager, nullcontext
+from threading import Event
 from types import SimpleNamespace
 from unittest.mock import patch
 from pathlib import Path
@@ -13,7 +16,151 @@ import unittest
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from vast import compact_nodes as compact
 from vast.compact_nodes import frame_blocks, encode_mp4, DualRife, VantaStoreSegment
+
+
+class Frames(np.ndarray):
+    device = SimpleNamespace(type='cpu')
+
+    def detach(self): return self
+    def to(self, **kwargs): return self
+    def contiguous(self): return np.ascontiguousarray(self).view(Frames)
+    def numpy(self): return np.asarray(self)
+
+
+class HybridETest(unittest.TestCase):
+    @contextmanager
+    def writer(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {
+                'folder_paths': SimpleNamespace(get_temp_directory=lambda: tmp),
+                'torch': SimpleNamespace(float32=np.float32, inference_mode=nullcontext)}), \
+                ThreadPoolExecutor(max_workers=1) as pool, \
+                patch.object(compact.VantaEWrite, '_pool', pool), \
+                patch.object(compact.VantaEWrite, '_previous', None):
+            yield compact.VantaEWrite()
+
+    def test_writer_returns_before_disk_finishes_and_bounds_pending_work(self):
+        started, release, waiting = Event(), Event(), Event()
+        original = compact._spool_segment
+
+        def slow_disk(*args):
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError('writer did not return before disk completion')
+            return original(*args)
+
+        images = np.zeros((8, 3, 4, 3), dtype=np.float32).view(Frames)
+        with self.writer() as writer, patch.object(compact, '_spool_segment', slow_disk), \
+                ThreadPoolExecutor(max_workers=1) as caller:
+            try:
+                first, = writer.write(images, 8)
+                future, = first
+                self.assertIsInstance(future, Future)
+                self.assertTrue(started.wait(3))
+                self.assertFalse(future.done())
+                result = future.result
+
+                def await_previous(*args, **kwargs):
+                    waiting.set()
+                    return result(*args, **kwargs)
+
+                # Comfy creates independent instances. The next node must wait
+                # before submitting a second large tensor to the writer pool.
+                with patch.object(future, 'result', await_previous), \
+                        patch.object(writer._pool, 'submit', wraps=writer._pool.submit) as submit:
+                    producer = caller.submit(compact.VantaEWrite().write, images, 8)
+                    self.assertTrue(waiting.wait(3))
+                    submit.assert_not_called()
+            finally:
+                release.set()
+            second, = producer.result(timeout=5)
+            self.assertEqual(len(compact.resolve_parts(first + second, 16)), 2)
+
+    def test_reverse_arrival_preserves_all_pixels_and_rife_seams(self):
+        data = np.arange(360*5*8*3, dtype=np.float32).reshape(360,5,8,3).view(Frames)
+        images = data[:,1:4,2:6]  # Non-contiguous crops as returned by ImageCrop.
+        with self.writer() as writer:
+            last, = writer.write(images[243:], 117)
+            middle, = writer.write(images[124:243], 119)
+            first, = writer.write(images[:124], 124)
+            join = compact.VantaEJoin().join
+            right, = join(middle, last)
+            timeline, = join(first, right)
+            parts = compact.resolve_parts(timeline, 360)
+            self.assertIsInstance(parts, tuple)
+            self.assertEqual([part[1] for part in parts], [124,119,117])
+            actual = np.concatenate([np.fromfile(path, dtype=np.float32).reshape(n,h,w,3)
+                                     for path,n,h,w in parts])
+            np.testing.assert_array_equal(actual, images)
+            reference = list(frame_blocks(parts, 360))
+            ahead = list(compact.prefetch_blocks(parts, 360))
+            self.assertEqual([n for _,n in ahead], [n for _,n in reference])
+            self.assertEqual(sum(n for _,n in ahead), 900)
+            for (block,_), (target,_) in zip(ahead, reference):
+                np.testing.assert_array_equal(block, target)
+
+    def test_rejects_inconsistent_or_duplicate_segments(self):
+        images = np.zeros((8,3,4,3), dtype=np.float32).view(Frames)
+        with self.writer() as writer:
+            with self.assertRaises(ValueError):
+                writer.write(images, 7)
+            first, = writer.write(images, 8)
+            other, = writer.write(images[:,:,:2], 8)
+            for segments, count in [(first + first, 16), (first, 7), (first + other, 16)]:
+                with self.subTest(count=count, parts=segments), self.assertRaises(ValueError):
+                    compact.resolve_parts(segments, count)
+
+    def test_writer_failure_reaches_consumer(self):
+        images = np.zeros((8,3,4,3), dtype=np.float32).view(Frames)
+        with self.writer() as writer, patch.object(compact, '_spool_segment', side_effect=OSError('disk full')):
+            failed, = writer.write(images, 8)
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                compact.resolve_parts(failed, 8)
+            with self.assertRaisesRegex(OSError, 'disk full'):
+                compact.VantaEWrite().write(images, 8)
+
+    def test_writer_keeps_device_transfers_on_caller_and_recovers_if_threads_unavailable(self):
+        images = np.arange(8*3*4*3, dtype=np.float32).reshape(8,3,4,3).view(Frames)
+        with self.writer() as writer, patch.object(writer._pool, 'submit', side_effect=RuntimeError) as submit:
+            with patch.object(Frames, 'device', SimpleNamespace(type='cuda')):
+                device, = writer.write(images, 8)
+                submit.assert_not_called()
+            cpu, = writer.write(images, 8)
+            submit.assert_called_once()
+            for task in device + cpu:
+                self.assertTrue(task.done())
+                path, n, h, w = task.result()
+                np.testing.assert_array_equal(np.fromfile(path, dtype=np.float32).reshape(n,h,w,3), images)
+
+    def test_read_thread_unavailable_keeps_the_serial_iterator(self):
+        def source(*args):
+            yield 'first', 20
+            yield 'last', 10
+
+        with patch.object(compact, 'frame_blocks', source), \
+                patch.object(compact.ThreadPoolExecutor, 'submit', side_effect=RuntimeError):
+            self.assertEqual(list(compact.prefetch_blocks([], 12)), [('first', 20), ('last', 10)])
+
+    def test_next_block_reads_during_consumption_and_surfaces_errors(self):
+        started, release = Event(), Event()
+
+        def stream(parts, expected):
+            yield np.zeros((9,1,1,3), dtype=np.float32), 20
+            started.set()
+            if not release.wait(5):
+                raise TimeoutError('consumer stalled')
+            raise OSError('unreadable next block')
+
+        with patch.object(compact, 'frame_blocks', stream):
+            blocks = compact.prefetch_blocks((), 16)
+            try:
+                self.assertEqual(next(blocks)[1], 20)
+                self.assertTrue(started.wait(3))
+            finally:
+                release.set()
+            with self.assertRaisesRegex(OSError, 'unreadable next block'):
+                next(blocks)
 
 
 class StreamingTest(unittest.TestCase):
@@ -49,11 +196,6 @@ class StreamingTest(unittest.TestCase):
                 encode_mp4(output,[],1024,768,3,3/60,None,12)
 
     def test_writer_slices_decoded_frames_without_full_copy(self):
-        class Frames(np.ndarray):
-            def detach(self): return self
-            def to(self, **kwargs): return self
-            def contiguous(self): return np.ascontiguousarray(self).view(Frames)
-            def numpy(self): return np.asarray(self)
         with tempfile.TemporaryDirectory() as temp, patch.dict(sys.modules, {
                 'folder_paths': SimpleNamespace(get_temp_directory=lambda:temp),
                 'torch': SimpleNamespace(float32=np.float32)}):
