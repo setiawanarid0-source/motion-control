@@ -433,9 +433,38 @@ class VantaRifeEncode:
         return result_ui(output)
 
 
+class VantaOriginalESeed:
+    """The archived graph uses only the integer output of literal seed nodes."""
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'expression': ('STRING',)}}
+
+    RETURN_TYPES = ('INT',)
+    FUNCTION = 'seed'
+    CATEGORY = 'Vanta'
+
+    @classmethod
+    def VALIDATE_INPUTS(cls, expression):
+        if (isinstance(expression, str) and 0 < len(expression) <= 20 and
+                expression.isascii() and expression.isdecimal() and int(expression) <= 0xffffffffffffffff):
+            return True
+        return 'Seed E harus berupa bilangan bulat desimal tanpa tanda.'
+
+    def seed(self, expression):
+        valid = self.VALIDATE_INPUTS(expression)
+        if valid is not True:
+            raise ValueError(valid)
+        return (int(expression),)
+
+
 NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
                        'VantaPhotoRelaySource':VantaPhotoRelaySource,
                        'VantaAppendRelay':VantaAppendRelay,'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
+
+
+if os.environ.get('VANTA_ORIGINAL_E') == '1':
+    # Port 0 only. E's template uses decimal constants here. Never evaluate expressions.
+    NODE_CLASS_MAPPINGS['MathExpression|pysssss'] = VantaOriginalESeed
 
 
 if __package__ and Path(__file__).with_name('motion_nodes.py').is_file():

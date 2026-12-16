@@ -115,7 +115,7 @@ export function relayDelivery(graph,spec,smallGpu=false) {
       batch_size:smallGpu?1:rife.batch_size}}};
 }
 
-async function inspectVideo(path,photo,planner,photoFile) {
+async function inspectVideo(path,photo,planner) {
   const common=['-v','error','-protocol_whitelist','file'];
   const {stdout}=await run('ffprobe',[...common,'-show_streams','-show_format','-of','json',path],
     {timeout:60000,maxBuffer:1024*1024}).catch(()=>{throw Error('Video referensi tidak dapat dibaca.');});
@@ -131,15 +131,15 @@ async function inspectVideo(path,photo,planner,photoFile) {
   const rotated=Math.abs(Math.round(deg))%180===90;
   const inputs={photoWidth:photo.width,photoHeight:photo.height,hasAudio:src.hasAudio,
     sourceWidth:rotated?stream.height:stream.width*sar,sourceHeight:rotated?stream.width*sar:stream.height};
-  if(planner)return planner(inputs,path,photoFile);
   // Count decoded timestamps with the exact Relay fps policy, even for VFR.
   // No intermediate lossy file or photo-based resizing of the source video.
   const counted=await run('ffmpeg',[...common,'-nostdin','-threads','2','-i',path,'-map','0:v:0','-an',
     '-vf','setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round','-frames:v','3593',
     '-progress','pipe:1','-nostats','-f','null','-'],{timeout:180000,maxBuffer:1024*1024})
-    .catch(()=>{throw Error('Gagal memeriksa durasi video H3 Relay.');});
+    .catch(()=>{throw Error('Gagal memeriksa durasi video H3.');});
   const frames=Number([...counted.stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
   if(!Number.isSafeInteger(frames)||frames<6)throw Error('Perlu setidaknya 6 frame video pada 24 FPS.');
+  if(planner)return planner({...inputs,frames:Math.min(frames,src.totalFrames)});
   return relayPlan({...inputs,frames});
 }
 
@@ -150,7 +150,7 @@ export async function prepareMedia(video,image,planner) {
     const photo=await prepareH3Reference(image,join(dir,'reference.png'));
     if(![photo.color.width,photo.color.height].every(n=>n>=64&&n<=8192))
       throw Error('Dimensi foto karakter harus antara 64 dan 8192 piksel.');
-    return {...await inspectVideo(video.path,photo.color,planner,photo.file.path),photo:photo.file.path,video:video.path,release};
+    return {...await inspectVideo(video.path,photo.color,planner),photo:photo.file.path,video:video.path,release};
   } catch(error) {await release();throw error;}
 }
 
@@ -164,7 +164,7 @@ export async function restoreStagedMedia(src,media,planner){
     await media.download(src.video,path);
     await media.download(src.photo,image);
     const photo=await prepareH3Reference({path:image,size:src.photo.size},join(dir,'checked.png'));
-    const {graph,spec}=await inspectVideo(path,photo.color,planner,photo.file.path);
+    const {graph,spec}=await inspectVideo(path,photo.color,planner);
     const {inputBytes,photoName,videoName}=src.spec;
     return {graph,spec:{...spec,inputBytes,photoName,videoName}};
   }finally{await rm(dir,{recursive:true,force:true});}

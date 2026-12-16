@@ -391,10 +391,17 @@ def is_relay(manifest):
     return manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
 
 
+def original_e(manifest):
+    spec = manifest.get('spec', {})
+    return spec.get('directE') is True and spec.get('originalE') is True and not is_relay(manifest)
+
+
 def node_repos(manifest):
     # Keep the two H3 layout implementations out of one process.
     allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
-    if manifest.get('spec',{}).get('directE'):
+    # The previous direct version used its own reader. Original E consumes
+    # both VHS_LoadVideo and VHS_LoadAudioUpload from the pinned suite.
+    if manifest.get('spec', {}).get('directE') and not original_e(manifest):
         allowed.discard('VideoHelperSuite')
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
@@ -517,6 +524,63 @@ def install_packages(lock, paths):
     return 'fallback' if lock else 'standard'
 
 
+def prepare_e_guide(path, spec):
+    """Prepare the original 24 fps driver after authenticating the raw upload."""
+    width, height = spec['driverWidth'], spec['driverHeight']
+    w, h = spec['driverContentWidth'], spec['driverContentHeight']
+    frames, audio = spec['frames'], spec['hasAudio']
+    if (not all(type(n) is int and n > 0 for n in (width, height, w, h, frames))
+            or width % 32 or height % 32 or w > width or h > height or w % 2 or h % 2):
+        raise ValueError('Ukuran panduan video E tidak valid.')
+    duration = frames / 24
+
+    def probe(file):
+        fields = ('stream=codec_name,codec_type,pix_fmt,sample_aspect_ratio,width,height,r_frame_rate,'
+                  'avg_frame_rate,nb_frames,duration,start_time:stream_side_data=rotation:format=format_name')
+        raw = run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+                   '-show_entries', fields, '-of', 'json', file], capture_output=True, timeout=60)
+        data = json.loads(raw.stdout)
+        video = next(s for s in data['streams'] if s['codec_type'] == 'video')
+        sound = next((s for s in data['streams'] if s['codec_type'] == 'audio'), None)
+        rotated = any(s.get('rotation') for s in video.get('side_data_list', []))
+        ready = ('mp4' in data['format']['format_name'].split(',') and not rotated
+                 and video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
+                 and video.get('sample_aspect_ratio') == '1:1' and float(video.get('start_time', -1)) == 0
+                 and (video['width'], video['height']) == (width, height)
+                 and video.get('r_frame_rate') == video.get('avg_frame_rate') == '24/1'
+                 and video.get('nb_frames') == str(frames)
+                 and (sound is not None) == audio
+                 and (not audio or (sound.get('codec_name') == 'aac'
+                                    and float(sound.get('start_time', -1)) == 0
+                                    and abs(float(sound.get('duration', 0)) - duration) < 1/24)))
+        return ready, rotated or (video['width'], video['height']) != (w, h)
+
+    ready, resize = probe(path)
+    if ready and (w, h) == (width, height):
+        return
+    filters = ['setpts=PTS-STARTPTS', 'fps=fps=24:round=near:eof_action=round']
+    if resize:
+        filters.append(f'scale={w}:{h}:flags=lanczos')
+    filters.extend(['setsar=1', f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black'])
+    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
+           '-protocol_whitelist', 'file', '-threads', '2', '-i', path, '-map', '0:v:0',
+           '-vf', ','.join(filters)]
+    if audio:
+        # A short audio track must still provide a valid window at the last seam.
+        cmd += ['-map', '0:a:0', '-af', f'asetpts=PTS-STARTPTS,apad=whole_dur={duration},atrim=end={duration}',
+                '-c:a', 'aac', '-b:a', '192k']
+    out = path.with_name('guide-preparing.mp4')
+    try:
+        run([*cmd, '-frames:v', frames, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
+             '-maxrate', '24M', '-bufsize', '48M', '-pix_fmt', 'yuv420p', '-threads', '2',
+             '-movflags', '+faststart', out], timeout=max(300, duration * 12))
+        if not probe(out)[0]:
+            raise ValueError('Jumlah frame, ukuran atau audio panduan E berbeda dari rencana.')
+        out.replace(path)
+    finally:
+        out.unlink(missing_ok=True)
+
+
 def setup(manifest):
     event('setup')
     start_stage('packages')
@@ -568,13 +632,20 @@ def setup(manifest):
             with z.open(entry) as f, target.open('wb') as out:
                 shutil.copyfileobj(f, out)
 
+    def input_file(key, filename, tools):
+        path = COMFY / 'input' / filename
+        download(REMOTE + '/' + key, path, manifest[key]['sha256'], True)
+        if key == 'video' and original_e(manifest):
+            tools.result()  # Ensure ffmpeg is installed before using it.
+            prepare_e_guide(path, manifest['spec'])
+
     # Small authenticated inputs need not queue behind multi-GB weight files.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
-            jobs.append(inputs.submit(download, REMOTE + '/' + key, COMFY / 'input' / filename, manifest[key]['sha256'], True))
+            jobs.append(inputs.submit(input_file, key, filename, jobs[0]))
         models_pending = set(jobs[1:-2])
         for j in concurrent.futures.as_completed(jobs):
             try:
@@ -590,6 +661,7 @@ def setup(manifest):
                     pending.cancel()
                 stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
                          'persiapan RIFE' if j is jobs[1] else
+                         'persiapan video E' if j is jobs[-1] and original_e(manifest) else
                          'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
                 event('failed', f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.')
                 raise
@@ -624,10 +696,10 @@ def memory_flags(manifest):
         return []
     compact = manifest.get('compact16')
     flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
-    if is_relay(manifest):
-        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', 'h3-relay', 'ComfyUI-VFI', 'vanta_compact']
-    elif manifest.get('spec',{}).get('directE'):
-        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes', 'H3-Motion-Context', 'ComfyUI-VFI', 'vanta_compact']
+    if is_relay(manifest) or manifest.get('spec', {}).get('directE'):
+        # Keep the enabled classes and the repositories installed at startup in sync.
+        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes',
+                  *(Path(name).name for name in node_repos(manifest)), 'vanta_compact']
     # A container can see all host RAM in /proc even with a much lower limit.
     limits = []
     ram = manifest.get('hostRamGiB')
@@ -782,6 +854,9 @@ def render_env(manifest):
     env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
+    env.pop('VANTA_ORIGINAL_E', None)
+    if original_e(manifest):
+        env['VANTA_ORIGINAL_E'] = '1'
     if is_relay(manifest):
         spec = manifest['spec']
         if bool(spec.get('photoGrid')) != (manifest['graph'].get('prepare',{}).get('class_type')=='VantaPhotoRelaySource'):

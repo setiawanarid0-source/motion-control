@@ -6,10 +6,11 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
-  const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
+  const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
-  const marketJob=job=>job?.spec?.classMarket===true && currentMotion(job);
+  const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
   const autoLease=job=>marketJob(job) && job.autoExtend===true;
   const matchesMarket=job=>autoLease(job) && job.maxBudget==null && job.maxHour==null;
   const initialMinutes=()=>el('Minutes').value || el('Minutes').defaultValue;
@@ -18,7 +19,8 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>currentMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
+  const workflow=job=>currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
+    legacyMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
     motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':
     photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':
     textureE(job)?'Akatz · Turbo8 tekstur E · 60 FPS':isAkatz(job)?'Akatz E v3 · 60 FPS':'Vast.ai · Riwayat';
@@ -75,7 +77,8 @@
   let previewSize=null;
   function photoReady(file,width,height){
     if(sources().photo!==file || !width || !height)return;
-    const long=Math.min(1920,2*Math.round(540*Math.max(width,height)/Math.min(width,height)));
+    const short=Math.min(width,height),large=Math.max(width,height);
+    const long=large<=2*short?2*Math.round(large*(1080/short)/2):1920;
     previewSize={native1080:true,photoWidth:width,photoHeight:height,
       width:width>height?long:1080,height:width>height?1080:long};
     controls();
@@ -257,6 +260,14 @@
           elem('small','Unduh '+number(o.down)+' · unggah '+number(o.up)+' Mbps'));
         if(o.vramClass===16)
           info.append(elem('small','Render 1080p bisa gagal jika VRAM 16 GB tidak cukup.'));
+        // Keep every quote. A multi-segment ImageBatch can hold its input
+        // and output float32 tensors at once, in addition to model memory.
+        if(job.spec.originalE && job.spec.h3Segments>1){
+          const batchGiB=job.spec.width*job.spec.height*job.spec.frames*3*4*2/2**30;
+          if(!(o.ram>=batchGiB))info.append(elem('small',
+            (o.ram>0?'RAM berisiko kurang. ':'RAM mesin tidak tercantum. ')+
+            'Penggabungan frame saja bisa memakai sekitar '+number(batchGiB)+' GiB RAM.'));
+        }
         row.append(radio,info);
         list.append(row);
       }
@@ -288,7 +299,7 @@
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
         ['Subjek','Foto · gerak, mimik dan kamera langsung dari video'],
-        ['Panduan foto',job.spec.guideFrames?.length?'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):
+        ['Panduan foto',job.spec.originalE?'Satu foto utuh yang sama di setiap segmen':job.spec.guideFrames?.length?'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):
           'Awal · foto tetap menjadi referensi di setiap segmen'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ['Foto',job.spec.photoName],['Video',job.spec.videoName],...offerRows(o).slice(1),
