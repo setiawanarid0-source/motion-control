@@ -984,6 +984,11 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(manifest.graph[1005].inputs['ref_images.ref_image_1'],['32',0]);
   assert.deepEqual(manifest.graph[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
   assert.equal(manifest.spec.originalE,true);
+  assert.equal(manifest.spec.visualProfile,'e-visual-1');
+  assert.equal((await call(remote+'/e_visual.py')).status,403);
+  const visual=await call(remote+'/e_visual.py',{headers:auth});
+  assert.equal(visual.status,200);
+  assert.equal(await visual.text(),fs.readFileSync('vast/e_visual.py','utf8'));
   assert.deepEqual(manifest.spec.guideFrames,[]);
   assert.equal(manifest.graph.timeline,undefined);
   assert.equal(manifest.graph[1000].class_type,'VHS_LoadVideo');

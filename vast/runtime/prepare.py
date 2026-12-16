@@ -37,6 +37,7 @@ node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
 node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
 shutil.copy('motion_nodes.py', node / 'motion_nodes.py')
+shutil.copy('e_visual.py', node / 'e_visual.py')
 lock = json.loads(Path('deps.json').read_text())
 wheels = worker.prepared_wheels(lock)
 if not wheels or worker.install_packages(lock, wheels) != 'prepared':
@@ -123,7 +124,7 @@ print('ComfyUI CPU startup succeeded, required nodes present')
 
 # Start the original E profile separately. A Relay-only catalog can pass even
 # when VHS, the seed adapter or the pinned context implementation is missing.
-original = {'graph': {}, 'spec': {'originalE': True, 'directE': True}, 'memoryProfile': True}
+original = {'graph': {}, 'spec': {'originalE': True, 'directE': True, 'visualProfile': 'e-visual-1'}, 'memoryProfile': True}
 load_sources(original)
 (worker.COMFY / 'custom_nodes/vanta_compact/motion_nodes.py').unlink(missing_ok=True)
 ports = json.loads(Path('e-ports.json').read_text())
@@ -141,9 +142,14 @@ try:
             time.sleep(1)
     else:
         raise TimeoutError('Original E profile did not start')
-    missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin'}) - catalog.keys()
+    missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin',
+                              'MiniMaxH3JoinMatch', 'VantaEGuide', 'VantaEPhoto'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing original E nodes: {missing}')
+    match = catalog['MiniMaxH3JoinMatch']['input']
+    assert 'manual' in match['required']['tuning'][0], match
+    assert match['optional']['context_latent'][0] == 'LATENT'
+    assert catalog['MiniMaxH3MotionContext']['output'][1] == 'INT'
     for name, count in ports.items():
         if len(catalog[name]['output']) < count:
             raise RuntimeError(f'Original E needs {count} outputs on {name}')
@@ -172,7 +178,7 @@ print('Original E H3 layout contract verified on CPU')
 
 # Compare actual pinned VHS reads in an isolated CPU process. No prompt or model.
 subprocess.run([sys.executable, '-c', r"""
-import subprocess, sys, tempfile, types
+import os, subprocess, sys, tempfile, types
 from pathlib import Path
 from unittest.mock import patch
 import comfy.options
@@ -182,7 +188,11 @@ import nodes, server, folder_paths, torch
 server.PromptServer.instance = types.SimpleNamespace(prompt_queue=None)
 sys.path.insert(0, 'custom_nodes')
 import asyncio, execution
+os.environ['VANTA_E_VISUAL'] = '1'
 import vanta_compact as compact
+from vanta_compact import VantaEGuide, VantaEPhoto
+del os.environ['VANTA_E_VISUAL']
+nodes.NODE_CLASS_MAPPINGS.update(VantaEGuide=VantaEGuide, VantaEPhoto=VantaEPhoto)
 from vanta_compact import VantaEVideo, VantaEWrite, VantaEJoin
 nodes.NODE_CLASS_MAPPINGS.update(VantaEVideo=VantaEVideo, VantaEWrite=VantaEWrite,
                                  VantaEJoin=VantaEJoin, VantaRifeEncode=compact.VantaRifeEncode)
@@ -238,5 +248,45 @@ with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
         for key in ('3', '2', '1', '0'):
             check(key)
     assert VantaEVideo._pending is VantaEVideo._pool is VantaEVideo._prompt is None
+    # New quotes also process the synchronous, uncapped reader.
+    os.environ['VANTA_E_VISUAL'] = '1'
+    reader = VantaEGuide()
+    full = dict(graph['0']['inputs'], frame_load_cap=0)
+    whole, = reader.read(**full)
+    assert whole.shape == (72, 128, 96, 3) and torch.isfinite(whole).all()
+    for key in ('3', '2', '1', '0'):
+        args = graph[key]['inputs']
+        buffered, = VantaEVideo().read(graph, key, **args)
+        direct, = reader.read(**args)
+        assert torch.equal(buffered, direct)
+    check_graph['0'] = dict(class_type='VantaEGuide', inputs=full)
+    check_graph['photo'] = dict(class_type='VantaEPhoto', inputs=dict(image=['0', 0]))
+    check_graph['w0']['inputs']['images'] = ['photo', 0]
+    valid = asyncio.run(execution.validate_prompt('local-visual', check_graph, None))
+    assert valid[0] and not valid[3], valid
+    from vanta_compact.e_visual import photo_detail
+    photo = torch.rand(1, 796, 64, 3)*.06 + .45
+    saved = photo.clone()
+    out, = VantaEPhoto().prepare(photo)
+    control = torch.from_numpy(photo_detail(saved[0].numpy()*255.) / 255.)
+    torch.testing.assert_close(out[0], control, rtol=0, atol=1e-6)
+    assert torch.equal(photo, saved) and 0 < (out-photo).abs().max() <= 2.001/255
+    sys.path.insert(0, 'custom_nodes/H3-Motion-Context')
+    from join_match import MiniMaxH3JoinMatch
+    from comfy.nested_tensor import NestedTensor
+    prev = torch.linspace(-1,1,16).reshape(1,1,1,4,4).expand(1,24,37,4,4).clone()
+    audio = torch.rand(1,32,2,207)
+    def correct(current):
+        result, = MiniMaxH3JoinMatch().apply(
+            samples={'samples': NestedTensor((current, audio))},
+            context_latent={'samples': NestedTensor((prev, audio*0))},
+            strength=.65, context_length=5, tuning='manual', min_excess=1.5,
+            match_spread=True, min_excess_spread=1.5, match_detail=True, min_excess_detail=1.5)
+        frames, sound = result['samples'].unbind()
+        assert torch.equal(sound, audio)
+        return frames
+    torch.testing.assert_close(correct(prev+.04), prev+.014, rtol=1e-5, atol=1e-5)
+    assert torch.equal(correct(prev), prev)
+    print('Verified visual E CPU controls, native VHS, photo stripes and H3 AV continuity')
 print('CPU lookahead matches native VHS, including reordered reads and fallback')
 """, '--cpu'], cwd=worker.COMFY, check=True, timeout=120)

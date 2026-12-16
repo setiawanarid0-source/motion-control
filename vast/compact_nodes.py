@@ -478,6 +478,8 @@ class VantaEVideo:
                     cls._pending = (key, copied, cls._pool.submit(cls._background, native, copied))
                 except (OSError, RuntimeError, MemoryError):
                     cls._disabled = True
+            if os.environ.get('VANTA_E_VISUAL') == '1':
+                images = protect_guide(images, args['skip_first_frames'])
             return (images,)
         except BaseException:
             cls._clear()
@@ -648,6 +650,11 @@ if os.environ.get('VANTA_ORIGINAL_E') == '1':
     NODE_CLASS_MAPPINGS.update(VantaEWrite=VantaEWrite, VantaEJoin=VantaEJoin, VantaEVideo=VantaEVideo)
     # Port 0 only. E's template uses decimal constants here. Never evaluate expressions.
     NODE_CLASS_MAPPINGS['MathExpression|pysssss'] = VantaOriginalESeed
+
+
+if __package__ and os.environ.get('VANTA_E_VISUAL') == '1':
+    from .e_visual import VantaEPhoto, VantaEGuide, protect_guide
+    NODE_CLASS_MAPPINGS.update(VantaEPhoto=VantaEPhoto, VantaEGuide=VantaEGuide)
 
 
 if __package__ and Path(__file__).with_name('motion_nodes.py').is_file():
