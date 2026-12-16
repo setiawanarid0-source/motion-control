@@ -35,12 +35,12 @@ def compare_sources():
             tracked = set(subprocess.check_output(['git', 'ls-files', '-z'], cwd=source).decode().strip('\0').split('\0'))
             print('COMPARE', name, len(files), 'absent', sorted(tracked-files)[:6], 'extra', sorted(files-tracked)[:6])
 
-compare_sources()
 
 # Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
 graph = json.loads(Path('H3-Character-Swap-Relay-V2.api.json').read_text())
 manifest = {'graph': graph}
 worker.prepare_tools(manifest)
+compare_sources()
 for repo in worker.node_repos(manifest):
     worker.clone(repo)
 node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
