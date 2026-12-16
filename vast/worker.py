@@ -524,6 +524,36 @@ def install_packages(lock, paths):
     return 'fallback' if lock else 'standard'
 
 
+class GuideError(RuntimeError):
+    """Owner-safe diagnosis. Never include commands, filenames, stderr or credentials."""
+
+
+def guide_command(stage, args, **kwargs):
+    try:
+        return run(args, capture_output=True, **kwargs)
+    except subprocess.CalledProcessError as exc:
+        log = (exc.stderr or b'')[-16384:].lower()
+        reason = 'perintah gagal'
+        for text, category in (
+                (b'no space left', 'ruang disk tidak cukup'),
+                (b'unknown encoder', 'encoder tidak tersedia'),
+                (b'no such filter', 'filter tidak tersedia'),
+                (b'option not found', 'opsi tidak didukung'),
+                (b'unrecognized option', 'opsi tidak didukung'),
+                (b'invalid data found', 'format media tidak terbaca'),
+                (b'resource temporarily unavailable', 'sumber daya proses terbatas'),
+                (b'cannot allocate memory', 'alokasi memori gagal'),
+                (b'error while loading shared libraries', 'pustaka media tidak tersedia')):
+            if text in log:
+                reason = category
+                break
+        raise GuideError(f'{stage} gagal ({Path(args[0]).name}, kode {exc.returncode}, {reason}).') from None
+    except subprocess.TimeoutExpired:
+        raise GuideError(f'{stage} melewati batas waktu.') from None
+    except OSError:
+        raise GuideError(f'{stage} gagal menjalankan alat media.') from None
+
+
 def prepare_e_guide(path, spec):
     """Prepare the original 24 fps driver after authenticating the raw upload."""
     width, height = spec['driverWidth'], spec['driverHeight']
@@ -535,14 +565,18 @@ def prepare_e_guide(path, spec):
     duration = frames / 24
 
     def probe(file):
-        fields = ('stream=codec_name,codec_type,pix_fmt,sample_aspect_ratio,width,height,r_frame_rate,'
-                  'avg_frame_rate,nb_frames,duration,start_time:stream_side_data=rotation:format=format_name')
-        raw = run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
-                   '-show_entries', fields, '-of', 'json', file], capture_output=True, timeout=60)
+        # The pinned Ubuntu image has ffprobe 4.4, which rejects the
+        # stream_side_data section selector used by newer FFmpeg builds.
+        # Read the same fields from the complete stream records instead.
+        stage = 'Pembacaan video sumber' if file == path else 'Pemeriksaan hasil persiapan video'
+        raw = guide_command(stage, ['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+                                    '-show_streams', '-show_format', '-of', 'json', file], timeout=60)
         data = json.loads(raw.stdout)
         video = next(s for s in data['streams'] if s['codec_type'] == 'video')
         sound = next((s for s in data['streams'] if s['codec_type'] == 'audio'), None)
-        rotated = any(s.get('rotation') for s in video.get('side_data_list', []))
+        rotations = [video.get('tags', {}).get('rotate', 0)]
+        rotations.extend(item.get('rotation', 0) for item in video.get('side_data_list', []))
+        rotated = any(str(value).strip() not in ('', '0', '0.0') for value in rotations)
         ready = ('mp4' in data['format']['format_name'].split(',') and not rotated
                  and video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
                  and video.get('sample_aspect_ratio') == '1:1' and float(video.get('start_time', -1)) == 0
@@ -569,7 +603,7 @@ def prepare_e_guide(path, spec):
         filters.append(f'scale={w}:{h}:flags=lanczos')
     filters.extend(['setsar=1', f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black'])
     cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-           '-protocol_whitelist', 'file', '-threads', '2', '-i', path, '-map', '0:v:0',
+           '-protocol_whitelist', 'file', '-filter_threads', '1', '-threads', '2', '-i', path, '-map', '0:v:0',
            '-vf', ','.join(filters)]
     if audio:
         # A short audio track must still provide a valid window at the last seam.
@@ -577,9 +611,10 @@ def prepare_e_guide(path, spec):
                 '-c:a', 'aac', '-b:a', '192k']
     out = path.with_name('guide-preparing.mp4')
     try:
-        run([*cmd, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
-             '-maxrate', '24M', '-bufsize', '48M', '-pix_fmt', 'yuv420p', '-threads', '2',
-             '-movflags', '+faststart', out], timeout=max(300, duration * 12))
+        guide_command('Konversi video E ke 24 FPS', [
+            *cmd, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
+            '-maxrate', '24M', '-bufsize', '48M', '-pix_fmt', 'yuv420p', '-threads', '2',
+            '-movflags', '+faststart', out], timeout=max(300, duration * 12))
         probe(out)
         out.replace(path)
     finally:
@@ -668,7 +703,8 @@ def setup(manifest):
                          'persiapan RIFE' if j is jobs[1] else
                          'persiapan video E' if j is jobs[-1] and original_e(manifest) else
                          'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
-                event('failed', f'Gagal saat {stage} ({type(exc).__name__}). Vanta meminta pelepasan GPU.')
+                message = str(exc) if isinstance(exc, GuideError) else f'Gagal saat {stage} ({type(exc).__name__}).'
+                event('failed', message + ' Vanta meminta pelepasan GPU.')
                 raise
 
 

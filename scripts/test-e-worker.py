@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -150,6 +151,45 @@ class GuideTest(unittest.TestCase):
         self.assertRaises(ValueError, worker.prepare_e_guide, self.path, {**self.spec, 'frames': 25})
         self.assertEqual(self.path.read_bytes(), source)
         self.assertFalse(self.path.with_name('guide-preparing.mp4').exists())
+
+    def test_legacy_probe_and_audio_first_phone_input(self):
+        worker.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.04',
+                    '-f', 'lavfi', '-i', 'testsrc2=size=94x122:rate=60:duration=1.01666',
+                    '-map', '0:a', '-map', '1:v', '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', self.path])
+        with patch.object(worker, 'run', wraps=worker.run) as run:
+            worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        probes = [call.args[0] for call in run.call_args_list if call.args[0][0] == 'ffprobe']
+        self.assertEqual(len(probes), 2)
+        for cmd in probes:
+            self.assertIn('-show_streams', cmd)
+            self.assertIn('-show_format', cmd)
+            self.assertNotIn('-show_entries', cmd)
+            self.assertEqual(cmd[cmd.index('-protocol_whitelist') + 1], 'file')
+        video, audio = self.streams()
+        self.assertEqual((video['nb_read_frames'], audio['codec_name']), ('24', 'aac'))
+
+    def test_failed_media_command_names_the_step_but_never_leaks_stderr(self):
+        self.fixture()
+        original = self.path.read_bytes()
+        real_run = worker.run
+        for fail_at, detail in [(1, 'Pembacaan video sumber'), (2, 'Konversi video E'), (3, 'Pemeriksaan hasil')]:
+            count = 0
+
+            def broken(args, **kwargs):
+                nonlocal count
+                count += 1
+                if count == fail_at:
+                    raise subprocess.CalledProcessError(1, args, stderr=b'Unknown encoder PRIVATE_TOKEN')
+                return real_run(args, **kwargs)
+
+            with patch.object(worker, 'run', side_effect=broken), self.assertRaises(worker.GuideError) as error:
+                worker.prepare_e_guide(self.path, self.spec)
+            self.assertIn(detail, str(error.exception))
+            self.assertIn('kode 1', str(error.exception))
+            self.assertNotIn('PRIVATE_TOKEN', str(error.exception))
+            self.assertNotIn(str(self.path), str(error.exception))
+            self.assertEqual(original, self.path.read_bytes())
+            self.assertFalse(self.path.with_name('guide-preparing.mp4').exists())
 
 
 if __name__ == '__main__':
