@@ -11,6 +11,7 @@ const messages = {
   fetch:'Permintaan program render diterima, menunggu konfirmasi dari mesin',
   setup:'Program terhubung, menyiapkan lingkungan',
   packages:'Memasang dependensi dan menyiapkan model',
+  'apt-retry':'Mengambil ulang daftar paket dari arsip resmi Ubuntu',
   source:'Mengambil kode ComfyUI',
   nodes:'Menyiapkan node ComfyUI',
   archive:'Mengambil arsip cadangan dan memeriksa versinya',
@@ -37,7 +38,7 @@ const messages = {
   weights:'Unduhan atau verifikasi model gagal',
   hardware:'Pemeriksaan jumlah GPU atau CUDA gagal'
 };
-export const workerStages = new Set(['packages','source','nodes','archive','python','cuda','models','comfy','ready']);
+export const workerStages = new Set(['packages','apt-retry','source','nodes','archive','python','cuda','models','comfy','ready']);
 export const bootFailures = new Set(['bootstrap','runtime','dependency','weights','hardware']);
 export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
 export function machineState(instance) {

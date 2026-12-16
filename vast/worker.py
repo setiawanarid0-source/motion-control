@@ -5,6 +5,7 @@ import importlib.metadata
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -506,14 +507,73 @@ def node_repos(manifest):
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
 
+SYSTEM_TOOLS = ('git', 'ffmpeg', 'ffprobe', 'gcc', 'g++')
+UBUNTU_KEYRING = Path('/usr/share/keyrings/ubuntu-archive-keyring.gpg')
+
+
+def ubuntu_suite():
+    # Never substitute another distribution or guess the suite from the host.
+    try:
+        release = platform.freedesktop_os_release()
+    except OSError:
+        return None
+    suite = release.get('VERSION_CODENAME')
+    if (release.get('ID') == 'ubuntu' and suite in ('jammy', 'noble')
+            and platform.machine() == 'x86_64' and UBUNTU_KEYRING.is_file()):
+        return suite
+    return None
+
+
+def install_system_tools(recover):
+    apt = ['apt-get', '-o', 'Acquire::Retries=2', '-o', 'Acquire::http::Timeout=20',
+           '-o', 'Acquire::https::Timeout=20']
+    install = ['install', '-y', '-qq', '--no-install-recommends',
+               'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++']
+    try:
+        # Reserve time for one recovery without increasing the 420 s update budget.
+        run([*apt, 'update', '-qq'], timeout=180 if recover else 420, stderr=subprocess.PIPE)
+    except (OSError, subprocess.SubprocessError) as exc:
+        reason = install_reason(exc)
+        retryable = (isinstance(exc, subprocess.TimeoutExpired) or
+                     isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 100)
+        suite = ubuntu_suite() if recover and retryable and 'disk penuh' not in reason else None
+        if not suite:
+            raise InstallError(f'Pembaruan daftar paket sistem gagal ({reason}).') from None
+    else:
+        # Do not repeat a partially completed dpkg transaction.
+        install_command('Pemasangan alat sistem', [*apt, *install], 480)
+        return
+
+    start_stage('apt-retry')
+    # A broken extra repository must not block the Ubuntu tools. Use the same
+    # private source and fresh list directory for both APT calls. No global edits.
+    try:
+        with tempfile.TemporaryDirectory(prefix='vanta-apt-', dir='/tmp') as folder:
+            root = Path(folder)
+            lists, parts, source = root / 'lists', root / 'parts', root / 'ubuntu.list'
+            lists.mkdir()
+            parts.mkdir()
+            source.write_text(''.join(
+                f'deb [arch=amd64 signed-by={UBUNTU_KEYRING}] https://{host}.ubuntu.com/ubuntu '
+                f'{suite}{suffix} main universe\n'
+                for host, suffix in [('archive', ''), ('archive', '-updates'), ('security', '-security')]))
+            # _apt needs traversal. These are only public index files.
+            root.chmod(0o755)
+            isolated = [*apt, '-o', f'Dir::Etc::sourcelist={source}', '-o', f'Dir::Etc::sourceparts={parts}',
+                        '-o', f'Dir::State::lists={lists}', '-o', 'Dir::Cache::pkgcache=',
+                        '-o', 'Dir::Cache::srcpkgcache=', '-o', 'APT::Update::Error-Mode=any']
+            install_command('Pembaruan daftar paket dari Ubuntu', [*isolated, 'update', '-qq'], 240)
+            install_command('Pemasangan alat dari Ubuntu', [*isolated, *install, '--no-remove'], 480)
+    except OSError as exc:
+        raise InstallError(f'Persiapan daftar paket Ubuntu gagal ({install_reason(exc)}).') from None
+    if not all(shutil.which(p) for p in SYSTEM_TOOLS):
+        raise InstallError('Alat sistem belum lengkap setelah pemasangan dari Ubuntu.')
+
+
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
-    if not all(shutil.which(p) for p in ['git', 'ffmpeg', 'ffprobe', 'gcc', 'g++']):
-        apt = ['apt-get', '-o', 'Acquire::Retries=2', '-o', 'Acquire::http::Timeout=20',
-               '-o', 'Acquire::https::Timeout=20']
-        install_command('Pembaruan daftar paket sistem', [*apt, 'update', '-qq'], 420)
-        install_command('Pemasangan alat sistem', [*apt, 'install', '-y', '-qq', '--no-install-recommends',
-                         'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++'], 480)
+    if not all(shutil.which(p) for p in SYSTEM_TOOLS):
+        install_system_tools(original_e(manifest))
     start_stage('source')
     clone('ComfyUI')
     start_stage('nodes')
