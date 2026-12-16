@@ -44,6 +44,13 @@ def check_e_guide():
                     '-pix_fmt', 'yuv420p', '-preset', 'ultrafast', '-threads', '2', path], timeout=60)
         spec = dict(driverWidth=384, driverHeight=640, driverContentWidth=360,
                     driverContentHeight=640, frames=480, hasAudio=True)
+        # Run the legacy selector on the same synthetic input for comparison.
+        # The supported behavior below is mandatory regardless of tool version.
+        legacy = subprocess.run(['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
+                                 '-show_entries', 'stream_side_data=rotation', '-of', 'json', path],
+                                capture_output=True, text=True, timeout=15)
+        if legacy.returncode:
+            print('Legacy rotation selector unavailable:', legacy.stderr.strip()[:180])
         worker.prepare_e_guide(path, spec)
         streams = json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames',
                                         '-show_streams', '-of', 'json', path], capture_output=True).stdout)['streams']
