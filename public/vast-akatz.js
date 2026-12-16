@@ -812,15 +812,27 @@
       (margin>0?'Sisa sewa setelah itu sekitar '+number(margin)+' menit untuk '+after+'.':
        'Perkiraan sudah melewati batas sewa sebelum '+after+'.');
   }
-  function billText(job) {
-    const previous=job.charges!=null ? usd(job.charges)+' · '+when(job.chargesAt) : '';
-    if(previous && (!job.chargeStatus || job.chargeStatus==='reported'))
-      return previous+(job.chargesAt-job.releasedAt<3600000?' · Laporan awal, jumlah masih bisa berubah.':'');
-    if(!job.releasedAt)return 'Tersedia setelah GPU dilepas';
-    if(!job.instance)return 'Tidak ada mesin yang disewa';
-    const status=job.chargeStatus==='denied'?'Vast.ai menolak akses ke tagihan.':
-      job.chargeStatus==='unavailable'?'Tagihan belum bisa dibaca. Coba perbarui lagi.':'Menunggu laporan Vast.ai';
-    return (previous?previous+' · ':'')+status+(job.chargeCheckedAt?' · Dicek '+stamp(job.chargeCheckedAt):'');
+  // A release ends the lease. Only a provider report replaces the time-based estimate.
+  function rentalCost(job) {
+    const {releasedAt,instance,charges,chargesAt,chargeStatus,estimatedRental}=job;
+    if(releasedAt && !instance)
+      return {cost:['Biaya sewa','Tanpa sewa'],bill:'Tidak ada mesin yang disewa.',note:''};
+    const issue=chargeStatus==='denied'?'Vast.ai menolak akses ke tagihan.':
+      chargeStatus==='unavailable'?'Tagihan tidak dapat dimuat. Coba lagi.':'';
+    if(Number.isFinite(charges)){
+      const amount=usd(charges);
+      const update=chargesAt?' · Diperbarui '+when(chargesAt):'';
+      const stale=issue || (chargeStatus==='pending'?'Belum ada pembaruan dari Vast.ai.':'');
+      return {cost:[releasedAt?'Biaya sewa':'Biaya sejauh ini',amount],
+        bill:amount+update+(stale?' · '+stale:''),
+        note:stale?'Menampilkan tagihan terakhir dari Vast.ai.':''};
+    }
+    const bill=releasedAt?issue || 'Menunggu tagihan dari Vast.ai.':'Tersedia setelah GPU dilepas.';
+    const estimated=Number.isFinite(estimatedRental) && job.state!=='unconfirmed';
+    const cost=estimated?[releasedAt?'Estimasi biaya sewa':'Estimasi biaya saat ini',usd(estimatedRental)]:
+      ['Biaya sewa','Belum tersedia'];
+    const transfer=estimated && !hasFreeTransfer(job)?'Estimasi belum termasuk biaya transfer.':'';
+    return {cost,bill,estimated,note:[releasedAt?bill:'',transfer].filter(Boolean).join(' ')};
   }
   function preparationRows(p) {
     if(!p)return [];
@@ -860,7 +872,8 @@
   function jobRows(job) {
     const timing=segmentTime(job);
     const last=job.lastRenderProgress;
-    return [...(job.releasedAt?[['Tagihan tercatat Vast.ai',billText(job)]]:[]),
+    const {cost,bill,estimated}=rentalCost(job);
+    return [...(job.releasedAt?[['Tagihan Vast.ai',bill]]:[]),
       ['GPU',gpuName(job.offer)],...offerRows(job.offer),['Instance',job.instance?'#'+job.instance:'Menunggu konfirmasi'],
       ...(job.offer.vramClass?[['Kelas VRAM',job.offer.vramClass+' GB']]:[]),
       ...(seconds(job.offer)>0 && Number.isFinite(totalCost(job.offer))?
@@ -879,10 +892,10 @@
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
       ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[(phase[stage]||stage)+' · aktual',
         ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000))]),
-      ...(Number.isFinite(job.estimatedRental) && job.charges==null?[['Estimasi sejauh ini pada tarif penuh',usd(job.estimatedRental)+(hasFreeTransfer(job)?'':' sebelum transfer')]]:[]),
+      ...(estimated?[[cost[0],cost[1]+(hasFreeTransfer(job)?'':' · belum termasuk biaya transfer')]]:[]),
       ...(job.startup?.log?.length?[['Riwayat persiapan',job.startup.log.map(e=>stamp(e.at)+' · '+e.label).join('\n')]]:[]),
       ...preparationRows(job.startup?.preparation),
-      ...(!job.releasedAt?[['Tagihan tercatat Vast.ai',billText(job)]]:[]),
+      ...(!job.releasedAt?[['Tagihan Vast.ai',bill]]:[]),
       ...(job.lastContact?[['Kontak terakhir',when(job.lastContact)]]:[]),
       ...(job.alert?[['Peringatan sewa',job.alert.message]]:[]),
       ...(job.alert?.kind==='release' && job.releaseAttempts?[['Upaya pelepasan gagal',String(job.releaseAttempts)]]:[]),
@@ -899,13 +912,13 @@
     const job=(focus && jobs.find(j=>j.id===focus && isAkatz(j))) || jobs.find(isAkatz);
     el('Task').hidden=!selected || !job;
     if(!selected || !job){if(!selected)el('Job').querySelector('video')?.pause();return;}
-    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.resources?.at,job.forecast?.basis,job.instance,job.releasedAt,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.leaseNotice?.reason,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
+    const key=[job.id,job.state,job.startup?.at,job.startup?.checkedAt,JSON.stringify(job.startup?.preparation),job.alert?.kind,job.releaseAttempts,job.lastContact,job.resources?.at,job.forecast?.basis,job.instance,job.releasedAt,job.charges,job.chargeStatus,job.chargesAt,job.chargeCheckedAt,job.output?.url,job.error,job.deadline,job.leaseNotice?.reason,job.progress?.at,Math.floor(job.billedMs/60000)].join('|');
     if(lastCard===key)return;
     el('TaskTitle').textContent='VAST.AI · '+workflow(job);
     const host=el('Job'),open=host.dataset.job===job.id && host.querySelector('details')?.open;
     const oldPlayer=host.dataset.job===job.id?host.querySelector('video'):null;
-    const billingTitle=job.releasedAt && job.charges!=null
-      ?'Tagihan tercatat Vast.ai · '+usd(job.charges):'Komputasi dan biaya';
+    const billingTitle=job.releasedAt && job.instance && Number.isFinite(job.charges)
+      ?'Biaya sewa · '+usd(job.charges):'Komputasi dan biaya';
     // A later billing report must not detach an already playing MP4.
     if(oldPlayer && job.output && job.releasedAt && host.dataset.released==='yes' &&
         oldPlayer.getAttribute('src')===job.output.url){
@@ -1015,7 +1028,7 @@
   }
   // Detail data for the gallery only. Keep the Create view and the flat history API intact.
   function historyView(job){
-    const {output:o,spec:s,offer,charges,releasedAt}=job;
+    const {output:o,spec:s,offer,releasedAt}=job;
     const fps=o?.fps || 60;
     const duration=o?.frames>0?o.frames/fps:s.duration;
     const width=o?.width || s.width,height=o?.height || s.height;
@@ -1023,12 +1036,9 @@
     const elapsed=ms=>!Number.isFinite(ms)?'Belum tersedia':ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000));
     const released=releasedAt && job.instance;
     const rejected=releasedAt && !job.instance;
-    const provisional=charges!=null && (!job.chargesAt || job.chargesAt-releasedAt<3600000);
-    const estimate=!rejected && Number.isFinite(job.estimatedRental);
-    const cost=charges!=null?[provisional?'Biaya sementara':'Tagihan Vast.ai',usd(charges)]:
-      estimate?['Estimasi biaya',usd(job.estimatedRental)]:['Biaya',rejected?'Tanpa sewa':'Belum tersedia'];
+    const {cost,bill,note}=rentalCost(job);
     const [tariff,...hardware]=offerRows(offer);
-    const lease=[['Tagihan tercatat Vast.ai',billText(job)],tariff,
+    const lease=[['Tagihan Vast.ai',bill],tariff,
       ['Durasi sewa',rejected?'Tidak ada sewa':elapsed(job.billedMs)],
       ['Pelepasan GPU',released?when(releasedAt):rejected?'Tidak ada sewa':'Belum dikonfirmasi']];
     if(seconds(offer)>0 && Number.isFinite(totalCost(offer)))lease.push(['Estimasi awal',
@@ -1059,10 +1069,7 @@
     return {
       gpu:released?'GPU dilepas':rejected?'GPU tidak disewa':job.state==='releasing'?'Menunggu pelepasan GPU':
         job.instance?'GPU disewa':'Menunggu GPU',
-      video,hasOutput:!!o,cost,warning:job.alert?.message,
-      note:charges!=null?(job.chargeStatus && job.chargeStatus!=='reported'?'Tagihan terakhir belum diperbarui.':
-        provisional?'Vast.ai masih bisa menyesuaikan tagihan.':''):
-        releasedAt && !rejected?billText(job):estimate && !hasFreeTransfer(job)?'Estimasi belum termasuk biaya transfer.':'',
+      video,hasOutput:!!o,cost,note,warning:job.alert?.message,
       time:o && job.deliveredMs>0?['Waktu proses',elapsed(job.deliveredMs)]:
         ['Durasi sewa',rejected?'Tanpa sewa':elapsed(job.billedMs)],
       forecast,groups:[
@@ -1077,7 +1084,8 @@
   }
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
-      historyView:()=>historyView(j),historyTitle:currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
+      historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
+      historyTitle:currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{

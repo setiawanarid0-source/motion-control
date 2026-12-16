@@ -547,7 +547,11 @@ try{
   const historyMeta=page.locator('#noraViewerMeta');
   const leaseInfo=historyMeta.locator('[data-vh="lease"]');
   assert.equal(await historyMeta.locator('details[open]').count(),0);
-  assert.match(await historyMeta.locator('.vh-summary').innerText(),/Estimasi biaya/);
+  const summary=historyMeta.locator('.vh-summary');
+  const checkBill=page.locator('#noraViewerActions').getByRole('button',{name:'Cek tagihan',exact:true});
+  assert.match(await summary.innerText(),/Estimasi biaya saat ini/);
+  assert.ok(await page.locator('#noraViewerActions').getByText('Perbarui status',{exact:true}).isVisible());
+  assert.equal(await checkBill.count(),0);
   await leaseInfo.locator('summary').click();
   assert.ok(await leaseInfo.evaluate(el=>el.open));
   assert.equal(historyFeeds.size,1);
@@ -576,6 +580,8 @@ try{
   assert.match(await issue.innerText(),/Biaya mungkin masih berjalan/);
   assert.ok(await issue.getByText('Hentikan sewa').isHidden());
   assert.match(await tile.innerText(),/Pelepasan GPU belum dikonfirmasi/);
+  assert.match(await summary.innerText(),/Estimasi biaya saat ini/);
+  assert.equal(await checkBill.count(),0);
   jobs[0].alert=null;
   const result='/api/vast/jobs/offer-2/video';
   Object.assign(jobs[0],{state:'done',releasedAt:Date.now(),chargeStatus:'pending',deliveredMs:301000,phaseMs:{transfer:2680},
@@ -586,8 +592,9 @@ try{
   assert.equal(await tile.count(),0);
   assert.equal(await issue.count(),0);
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
-  assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
-  assert.match(await page.locator('#noraViewerMeta').innerText(),/Menunggu laporan Vast\.ai/);
+  assert.match(await leaseInfo.innerText(),/Tagihan Vast\.ai/i);
+  assert.match(await summary.innerText(),/Estimasi biaya sewa.*Menunggu tagihan dari Vast\.ai/s);
+  assert.doesNotMatch(await summary.innerText(),/saat ini|Biaya sementara/i);
   assert.ok(await leaseInfo.evaluate(el=>el.open));
   assert.match(await page.locator('#noraViewerStatus').innerText(),/GPU dilepas/);
   assert.match(await historyMeta.locator('.vh-video').innerText(),/21 detik.*1080 × 1920.*60 FPS/s);
@@ -596,13 +603,26 @@ try{
   assert.match(await page.locator('#noraViewerMeta').innerText(),/5 menit 1 detik/);
   const beforeRefresh=rentals.length;
   const player=await page.locator('#noraViewerMedia video').elementHandle();
-  await page.getByRole('button',{name:'Perbarui status dan biaya'}).click();
+  await checkBill.click();
   await page.locator('#noraViewerMeta').getByText(/0,150 ·/).waitFor({timeout:3500});
-  assert.match(await page.locator('#noraViewerMeta').innerText(),/Laporan awal/);
-  assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/Estimasi sejauh ini pada tarif penuh/);
+  assert.match(await summary.innerText(),/Biaya sewa.*0,150/s);
+  assert.match(await leaseInfo.innerText(),/0,150 · Diperbarui/);
+  assert.doesNotMatch(await historyMeta.innerText(),/Biaya sementara|Laporan awal|masih bisa menyesuaikan|Estimasi biaya|Menunggu tagihan/i);
   Object.assign(jobs[0],{charges:.321,chargesAt:Date.now()+300000});announceHistory();
   await page.locator('#noraViewerMeta').getByText(/0,321 ·/).waitFor({timeout:3500});
-  assert.match(await historyMeta.locator('.vh-summary').innerText(),/Biaya sementara.*0,321/s);
+  assert.match(await summary.innerText(),/Biaya sewa.*0,321/s);
+  assert.equal(await summary.locator('.vh-note').count(),0);
+  // A failed refresh keeps the previous charge. A new zero is a valid charge even without a date.
+  const latestBill={charges:jobs[0].charges,chargesAt:jobs[0].chargesAt,chargeStatus:jobs[0].chargeStatus};
+  jobs[0].chargeStatus='unavailable';
+  await page.evaluate(()=>window.vantaVast.refresh());
+  assert.match(await summary.innerText(),/0,321.*tagihan terakhir/s);
+  Object.assign(jobs[0],{charges:0,chargesAt:null,chargeStatus:'reported'});
+  await page.evaluate(()=>window.vantaVast.refresh());
+  assert.match(await summary.innerText(),/Biaya sewa.*0,000/s);
+  assert.doesNotMatch(await leaseInfo.innerText(),/Invalid Date|Diperbarui|NaN/);
+  Object.assign(jobs[0],latestBill);
+  await page.evaluate(()=>window.vantaVast.refresh());
   assert.equal(await historyMeta.locator('details[open]').count(),2);
   assert.equal(rentals.length,beforeRefresh);
   assert.ok(await player.evaluate(el=>el.isConnected));
@@ -642,7 +662,7 @@ try{
   jobs.pop();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
-  await page.locator('#vastJob summary').filter({hasText:/Tagihan tercatat Vast.ai.*0,321/}).waitFor();
+  await page.locator('#vastJob summary').filter({hasText:/Biaya sewa.*0,321/}).waitFor();
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   const priorGenerateRequests=generationRequests;
   await scanMarket();
