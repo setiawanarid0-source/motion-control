@@ -252,7 +252,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
     const plan=await planFor(src);
-    const spec={...plan.spec,classMarket:true},graph=plan.graph;
+    // Freeze the treatment on the quote. Staged files, existing leases and
+    // the authenticated base graph stay valid across a deployment.
+    const spec={...plan.spec,classMarket:true,visualProfile:'e-visual-1'},graph=plan.graph;
     textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,null,maxMinutes);
@@ -288,7 +290,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
-      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,state:j.state,version:j.quoteVersion,
+      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,visualProfile:j.spec?.visualProfile,state:j.state,version:j.quoteVersion,
         started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
       res.status(j.started?202:200).json({...jobs.publicJob(j),existingRental:j.id!==selected.id});
     } catch(error) {
@@ -357,6 +359,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(j.state==='releasing')updateLease(j);
   });
   worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
+  worker.get('/:id/e_visual.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./e_visual.py',import.meta.url))));
   worker.get('/:id/motion_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./motion_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
@@ -378,6 +381,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob,progress=req.body?.progress;
     jobs.event(j,req.body?.stage,String(req.body?.detail || ''),progress);
+    if(j.spec?.visualProfile==='e-visual-1' && req.body?.stage==='render' && progress?.visualNodes){
+      const {photo,guide,joins}=progress.visualNodes;
+      if([photo,guide,joins].every(n=>Number.isSafeInteger(n) && n>=0 && n<=64))
+        console.info('Vanta Akatz visual graph',JSON.stringify({job:j.id.slice(0,8),
+          profile:j.spec.visualProfile,photo,guide,joins}));
+    }
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
     if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});
   });

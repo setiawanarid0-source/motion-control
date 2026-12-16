@@ -492,6 +492,10 @@ def original_e(manifest):
     return spec.get('directE') is True and spec.get('originalE') is True and not is_relay(manifest)
 
 
+def visual_e(manifest):
+    return original_e(manifest) and manifest['spec'].get('visualProfile') == 'e-visual-1'
+
+
 def node_repos(manifest):
     # Keep the two H3 layout implementations out of one process.
     allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
@@ -536,6 +540,8 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     if manifest.get('memoryProfile'):
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
+        if visual_e(manifest):
+            download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
@@ -1085,6 +1091,125 @@ def hybrid_graph(manifest, catalog):
         return graph
 
 
+def match_e_joins(graph, catalog):
+    """Match pinned H3 continuations on the execution copy, before AV separation."""
+    kind = 'MiniMaxH3JoinMatch'
+    # Manual guards avoid classifying a padded final window as a static shot.
+    tuning = dict(strength=0.65, tuning='manual', min_excess=1.5, match_spread=True,
+                  min_excess_spread=1.5, match_detail=True, min_excess_detail=1.5)
+    result = graph.copy()
+    seen = set()
+
+    def inputs(link, expected, port=0):
+        key, slot = link
+        if slot != port or graph[key]['class_type'] != expected:
+            raise ValueError('unexpected E link')
+        return graph[key]['inputs']
+
+    def crops(link):
+        # Original ImageBatch tree or its hybrid disk equivalent, in output order.
+        key, slot = link
+        if key in seen or slot != 0:
+            raise ValueError('unexpected E branch')
+        seen.add(key)
+        node = graph[key]
+        op, args = node['class_type'], node['inputs']
+        if op in ('VantaStoreSegment', 'VantaEWrite'):
+            yield from crops(args['images'])
+        elif op in ('ImageBatch', 'VantaEJoin'):
+            for name in (('image1', 'image2') if op == 'ImageBatch' else ('left', 'right')):
+                yield from crops(args[name])
+        else:
+            yield inputs(inputs(link, 'ImageCrop')['image'], 'ImageFromBatch')
+
+    def wire(key, **changes):
+        result[key] = dict(graph[key], inputs={**graph[key]['inputs'], **changes})
+
+    try:
+        schema = catalog[kind]['input']
+        required = schema['required']
+        if (set(required) != set(tuning) | {'samples', 'context_length'}
+                or required['samples'][0] != 'LATENT' or required['context_length'][0] != 'INT'
+                or schema['optional']['context_latent'][0] != 'LATENT'
+                or 'manual' not in required['tuning'][0]
+                or any(required[k][0] != ('BOOLEAN' if isinstance(v, bool) else 'FLOAT')
+                       for k, v in tuning.items() if k != 'tuning')
+                or catalog[kind]['output'][0] != 'LATENT'
+                or catalog['MiniMaxH3MotionContext']['output'][1] != 'INT'):
+            return graph
+        output = inputs(['490', 0], 'VantaRifeEncode')
+        remaining = output['frames']
+        previous = matched = None
+        size = None
+        for trim in crops(output['segments']):
+            split = inputs(trim['image'], 'VAEDecode')['samples']
+            samples = inputs(split, 'LTXVSeparateAVLatent')['av_latent']
+            sampler = inputs(samples, 'SamplerCustomAdvanced')
+            ref = inputs(sampler['latent_image'], 'MiniMaxH3ReferenceToVideo', 1)
+            size = size or (ref['width'], ref['height'])
+            skip = 5 if previous else 0
+            kept = trim['length']
+            if (ref['length'] != 124 or size != (ref['width'], ref['height'])
+                    or trim['batch_index'] != skip or not 0 < kept == min(124 - skip, remaining)):
+                return graph
+            remaining -= kept
+            if previous:
+                ctx = inputs(sampler['guider'], 'CFGGuider')['positive']
+                if graph[ctx[0]]['class_type'] == 'MiniMaxH3AddGuide':
+                    ctx = inputs(ctx, 'MiniMaxH3AddGuide')['positive']
+                pin = inputs(ctx, 'MiniMaxH3MotionContext')
+                if (pin['hold'] != 'pinned' or pin['geiru_drop'] is not False or pin['context_length'] != '5'
+                        or pin['context_latent'] != previous or pin['latent'] != sampler['latent_image']):
+                    return graph
+                if matched != previous:
+                    wire(ctx[0], context_latent=matched)
+                # H3 samples 124 frames even on padded tails. Join Match measures
+                # steps 6 and 11 (through local frame 38), so require all 39.
+                if kept + skip >= 39:
+                    key = 'e_match_' + samples[0]
+                    if key in result:
+                        return graph
+                    result[key] = dict(class_type=kind, inputs=dict(tuning, samples=samples,
+                                       context_latent=matched, context_length=[ctx[0], 1]))
+                    matched = [key, 0]
+                    wire(split[0], av_latent=matched)
+            else:
+                matched = samples
+            previous = samples
+        return result if not remaining and len(result) > len(graph) else graph
+    except (KeyError, IndexError, ValueError, TypeError):
+        return graph
+
+
+def visual_graph(manifest, graph, catalog):
+    # Operate only on the verified execution copy. No changes to source files,
+    # caption input, original E seed nodes, time slices, audio or RIFE.
+    if not visual_e(manifest) or not {'VantaEPhoto', 'VantaEGuide'} <= catalog.keys():
+        return graph
+    updated = graph.copy()
+    for key, node in graph.items():
+        if node['class_type'] == 'VHS_LoadVideo':
+            # Reads without prefetch (also the single, uncapped loader).
+            updated[key] = dict(node, class_type='VantaEGuide')
+        if node['class_type'] == 'ImagePadForOutpaint':
+            # Work in the actual reference/anchor grid, before neutral padding.
+            image = node['inputs']['image']
+            if graph[image[0]]['class_type'] not in ('LoadImage', 'ImageScale'):
+                continue
+            label = 'e_photo_' + key
+            updated[label] = dict(class_type='VantaEPhoto', inputs=dict(image=image))
+            updated[key] = dict(node, inputs=dict(node['inputs'], image=[label, 0]))
+    return match_e_joins(updated, catalog)
+
+
+def visual_counts(graph):
+    """Only aggregate execution-graph counts, never media, prompts or user data."""
+    kinds = [node['class_type'] for node in graph.values()]
+    return {'photo': kinds.count('VantaEPhoto'),
+            'guide': kinds.count('VantaEGuide') + kinds.count('VantaEVideo'),
+            'joins': kinds.count('MiniMaxH3JoinMatch')}
+
+
 def prepare_export_audio(ready, frames):
     """Optional export-only AAC pass during H3. Publish atomically or let FFmpeg encode as before."""
     partial = ready.with_suffix('.partial.m4a')
@@ -1112,6 +1237,9 @@ def render_env(manifest):
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
     env.pop('VANTA_ORIGINAL_E', None)
+    env.pop('VANTA_E_VISUAL', None)
+    if visual_e(manifest):
+        env['VANTA_E_VISUAL'] = '1'
     env.pop('VANTA_E_READAHEAD', None)
     env.pop('VANTA_E_AAC', None)
     if original_e(manifest):
@@ -1174,8 +1302,12 @@ def render(manifest):
         if missing:
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
         graph = hybrid_graph(manifest, catalog)
+        graph = visual_graph(manifest, graph, catalog)
         start_stage('ready')
-        event('render')
+        if visual_e(manifest):
+            event('render', progress={'visualNodes': visual_counts(graph)})
+        else:
+            event('render')
         client = str(uuid.uuid4())
         # Subscribe before enqueueing so even a fast transition to RIFE is observed.
         import websocket
