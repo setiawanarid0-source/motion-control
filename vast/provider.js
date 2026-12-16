@@ -248,14 +248,6 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   if(spec.openJutsu){
     const available=selected.filter(o=>fitsBudget(o,maxMinutes,maxBudget));
     if(available.length)return ojChoices(available,scan);
-    if(scan && !scan.incomplete && !scan.otherRates && provider.transferSummary){
-      // If Vast returned asks but all failed local checks, only compare counts.
-      // Never resurrect a rejected listing from another response.
-      try{
-        const other=await provider.transferSummary(spec,maxHour,excludedId,maxMinutes);
-        if(other.checked)scan.otherRates=other;
-      }catch{ /* The primary search result stands on its own. */ }
-    }
     return {availability:{checked:selected.length,scan,incomplete:!!scan?.incomplete,
       market:marketSnapshot(selected,true)},alternatives:[]};
   }
@@ -423,8 +415,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:oj?{eq:1}:{in:[1,2]},
       cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB,...(oj?{lte:n.maxVramMB}:{})},
       ...(n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
-      ...(oj?{inet_down:{gte:n.down},inet_up:{gte:n.up},
-        disk_bw:{gte:n.diskBW},external:{eq:true}}:{}),
+      ...(oj?{inet_down:{gte:n.down},inet_up:{gte:n.up},external:{eq:true}}:{}),
       compute_cap:{gte:n.computeCap??890},cuda_max_good:{gte:n.cuda??13.0},
       disk_space:{gte:n.diskGB},reliability:{gte:n.reliability??.97},allocated_storage:n.diskGB,
       duration:{gte:minutes*60},limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
@@ -503,30 +494,6 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
       const bands=target?[body.gpu_ram]:ojBands();
       const short=maxBudget>0 && maxHour*minutes/60>maxBudget;
       ({queries,batches,audit}=await inventoryPages(body,ojListings,minutes,{bands,short}));
-      if(!target && !audit.incomplete && batches.every(page=>page.value.length===0)){
-        // Reuse the existing comparison request when Vast returns no asks at all.
-        // If it contains a zero-rate ask, process the whole page through the same
-        // validation and duplicate checks. A conflicting price or rate still blocks it.
-        const comparison={...listingFilters(spec,maxHour,minutes),limit:64};
-        audit.requests++;
-        try{
-          const rows=await ojListings(comparison);
-          audit.otherRates=transferCounts(rows,maxHour,null,minutes);
-          if(rows.some(hasZeroRates)){
-            queries.push(comparison);
-            batches.push({status:'fulfilled',value:rows});
-            if(rows.length>=comparison.limit){
-              audit.incomplete=true;
-              audit.full++;
-              audit.capped++;
-            }
-          }
-        }catch(error){
-          audit.incomplete=true;
-          audit.failed++;
-          audit.throttled=error.providerStatus===429;
-        }
-      }
     }else if(spec.native1080 && !target && maxBudget>0){
       ({queries,batches,audit}=await inventoryPages(body,listings,minutes));
     }else{
@@ -537,9 +504,8 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     const invalid=new Set();
     let malformed=0;
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
-    for (const [index,batch] of batches.entries()) {
-      if (batch.status!=='fulfilled') continue;
-      for (let row of batch.value) {
+    function collectOffers(rows,query) {
+      for (let row of rows) {
         if(spec.openJutsu){
           // Canonical decimal IDs from a JSON gateway must deduplicate with
           // numeric IDs. A malformed row counts as received, never as rentable.
@@ -563,7 +529,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
           continue;
         }
         if(blocked.has(row.id))continue;
-        const short=queries[index].duration.lt!=null;
+        const short=query.duration.lt!=null;
         const offer = offerInfo(row,spec,short || audit?0:minutes,now);
         if(spec.openJutsu){
           // The same ask may appear in a parent and a partition. A changed
@@ -580,6 +546,32 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         if(short && (!offer?.availableUntil || offer.availableUntil<=now))continue;
         if (fitsLimits(offer,maxHour) && (!target || String(offer.machineId)===String(target.machineId)))
           offers.set(offer.id,offer);
+      }
+    }
+    for(const [index,batch] of batches.entries()){
+      if(batch.status==='fulfilled')collectOffers(batch.value,queries[index]);
+    }
+    if(spec.openJutsu && !target && !offers.size && !audit.incomplete){
+      // Use the same comparison whenever the primary search yields no usable
+      // offers. Keep the original blocklist and verify all prices locally.
+      const comparison={...listingFilters(spec,maxHour,minutes),limit:64};
+      audit.requests++;
+      let rows;
+      try{
+        rows=await ojListings(comparison);
+      }catch(error){
+        audit.incomplete=true;
+        audit.failed++;
+        audit.throttled=error.providerStatus===429;
+      }
+      if(rows){
+        audit.otherRates=transferCounts(rows,maxHour,null,minutes);
+        if(rows.length>=comparison.limit){
+          audit.incomplete=true;
+          audit.full++;
+          audit.capped++;
+        }
+        if(rows.some(hasZeroRates))collectOffers(rows,comparison);
       }
     }
     if((spec.openJutsu || spec.motionBytes) && target && blocked.has(target.id))
@@ -600,7 +592,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
           if(offers.has(id))continue;
           if(rates.has(id))rejected.transfer++;
           else if(invalid.has(id))rejected.invalid++;
-          else if(!(row.disk_space>=n.diskGB && row.disk_bw>=n.diskBW))rejected.disk++;
+          else if(!(row.disk_space>=n.diskGB))rejected.disk++;
           else if(!vramClass(Number(row.gpu_ram),row.gpu_name))rejected.hardware++;
           else if(!ojRamFits(row,n))rejected.ram++;
           else if(!(row.inet_down>=n.down && row.inet_up>=n.up)){

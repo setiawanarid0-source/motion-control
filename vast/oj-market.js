@@ -4,7 +4,7 @@
 export const ojMinimum = Object.freeze({
   // The former 96 GB bin began at 96,000 MiB, including cards below 96 * 1024.
   vramGiB:16, vramMB:15800, maxVramMB:96000-1,
-  ramGiB:64, diskGB:140, down:500, up:500, diskBW:400,
+  ramGiB:64, diskGB:140, down:500, up:500,
   // Admit Ampere and newer. Driver support for the CUDA 13 worker image
   // is independent of the card's compute capability (Vast uses SM x 100).
   reliability:.95, computeCap:800, cuda:13, activationGiB:17, provisional:true
@@ -51,7 +51,7 @@ export function fitsOJ(o,n=ojMinimum){
     o.vramClass!=null && o.vramClass===vramClass(o.vram*1024,o.name) &&
     atLeast(o.vram*1024,n.vramMB) && o.vram*1024<=n.maxVramMB &&
     atLeast(o.ram,n.ramGiB) &&
-    atLeast(o.disk,n.diskGB) && atLeast(o.diskBW,n.diskBW) &&
+    atLeast(o.disk,n.diskGB) &&
     atLeast(o.down,n.down) && atLeast(o.up,n.up) &&
     atLeast(o.computeCap,n.computeCap) && atLeast(o.cuda,n.cuda) &&
     atLeast(o.reliability,n.reliability) && o.reliability<=1;
@@ -69,7 +69,7 @@ export function fitsOJQuote(o,n=ojMinimum){
 function byHour(a,b){
   return a.hour-b.hour || b.reliability-a.reliability ||
     (b.memoryBandwidth||0)-(a.memoryBandwidth||0) || (b.dlperf||0)-(a.dlperf||0) ||
-    b.diskBW-a.diskBW || b.down-a.down || b.up-a.up || a.id-b.id;
+    b.down-a.down || b.up-a.up || a.id-b.id;
 }
 export function ojChoices(rows,scan){
   const groups=new Map();
