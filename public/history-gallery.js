@@ -163,7 +163,8 @@
     if(t.provider==='vast'){
       const video=mediaOf(p,t);
       if(video)all.push('<a class="nora-action primary" href="'+safeText(video)+'?download=1" download>Unduh MP4</a>');
-      all.push('<button type="button" class="nora-action" data-nora-action="refresh">Perbarui status dan biaya</button>');
+      const refreshLabel=t.canCheckBill?'Cek tagihan':'Perbarui status';
+      all.push('<button type="button" class="nora-action" data-nora-action="refresh">'+refreshLabel+'</button>');
       if(t.canCancel)all.push('<button type="button" class="nora-action danger" data-nora-action="cancel">Hentikan sewa</button>');
       return all.join('');
     }
