@@ -1,4 +1,4 @@
-import {ojMinimum,fitsOJQuote} from './oj-market.js';
+import {gpuMinimum,fitsGpuQuote} from './gpu-market.js';
 
 // Photo sizes are post-EXIF. Only the temporary H3 border is disposable.
 export function photoLayout(width,height){
@@ -27,15 +27,21 @@ export function photoRequirements(spec){
   const {nativeWidth:w,nativeHeight:h,frames,peakFrames}=spec;
   const pixels=w*h,mp=pixels/1e6,step=Math.min(1,peakFrames/124);
   const motion=!!spec.motionBytes;
-  if(spec.openJutsu){
-    if(spec.unprobed || ![w,h,spec.sourceWidth,spec.sourceHeight,frames,spec.h3Segments]
-      .every(x=>Number.isSafeInteger(x)&&x>0))return {...ojMinimum};
-    const cache=spec.sourceWidth*spec.sourceHeight*3*(frames+16);
-    const checkpoints=pixels*frames*4+spec.h3Segments*128*1024**2;
-    const diskGB=82+Math.ceil((cache+checkpoints+(spec.inputBytes||0))/1e9);
-    // The 140 GB allocation already includes headroom over a two-minute
-    // Full HD source. Report larger measured needs without resizing a lease.
-    return {...ojMinimum,diskGB:Math.max(ojMinimum.diskGB,diskGB)};
+  if(spec.classMarket===true){
+    // Direct E stores a single RGB8 driver at its fitted size plus one
+    // cropped float32 RGB output spool. RIFE streams to the encoder.
+    // Keep the Akatz model/runtime reserve and the market floor. Size a
+    // long clip once so search, recheck and rent all price the same disk.
+    const {width,height,driverWidth,driverHeight}=spec;
+    // A read-only inventory check has no clip. Actual jobs validate all
+    // dimensions against the saved Akatz graph before querying the market.
+    if(!spec.directE || ![width,height,driverWidth,driverHeight,frames]
+      .every(n=>Number.isSafeInteger(n) && n>0))return {...gpuMinimum};
+    const guide=driverWidth*driverHeight*3;
+    const output=width*height*12;
+    const diskGB=74+Math.ceil(((guide+output)*frames+
+      (spec.motionBytes||0)+(spec.inputBytes||0))/1e9);
+    return {...gpuMinimum,diskGB:Math.max(gpuMinimum.diskGB,diskGB)};
   }
   if(spec.native1080){
     // Use Relay's normal offload policy. The sampler workspace is a placement
@@ -70,7 +76,7 @@ export function photoRequirements(spec){
   return {activationGiB,vramGiB,vramMB,ramGiB,diskGB};
 }
 export function fitsPhotoHardware(offer,spec){
-  if(spec.openJutsu)return fitsOJQuote(offer,photoRequirements(spec));
+  if(spec.classMarket===true)return fitsGpuQuote(offer,photoRequirements(spec));
   if(!spec.photoGrid)return true;
   const req=photoRequirements(spec);
   return !!offer && Number.isFinite(offer.vram)&&offer.vram*1024>=req.vramMB &&

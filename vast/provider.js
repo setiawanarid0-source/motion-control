@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {inventoryPages} from './inventory.js';
-import {fitsOJ,fitsOJQuote,ojBands,ojChoices,ojReleaseSeconds,vramClass} from './oj-market.js';
+import {fitsGpu,fitsGpuQuote,gpuBands,gpuChoices,gpuReleaseSeconds,vramClass} from './gpu-market.js';
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
@@ -15,17 +15,17 @@ export function validLeaseMinutes(minutes, now=Date.now()) {
   return Number.isSafeInteger(minutes) && minutes>0 && Number.isFinite(new Date(now+minutes*60000).getTime());
 }
 export const PRICING_POLICY = 'hourly-free-transfer';
-// OpenJutsu uses the owner's selected offer as the price authorization.
+// The VRAM-class search uses the owner's selected offer as the price authorization.
 // The legacy hourly default applies only to other workflows. Infinity never
 // enters a saved quote or a Vast request body.
 export function hourlyLimit(maxHour,maxBudget,spec) {
-  return maxHour ?? (spec?.openJutsu || maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
+  return maxHour ?? (spec?.classMarket===true || maxBudget>0 ? Infinity : DEFAULT_MAX_HOUR);
 }
 export function rentalWindowMs(offer,maxMinutes,maxBudget,now=Date.now()) {
   const requested=maxMinutes*60000;
   if(maxBudget==null)return requested;
-  if(offer.openJutsu){
-    const funded=Math.floor(maxBudget*3600000/offer.hour)-ojReleaseSeconds*1000;
+  if(offer.classMarket===true){
+    const funded=Math.floor(maxBudget*3600000/offer.hour)-gpuReleaseSeconds*1000;
     return Math.max(0,Math.min(requested,funded));
   }
   // Request release early enough for the provider to close the lease.
@@ -40,7 +40,7 @@ function beforeCutoff(offer,maxMinutes,maxBudget) {
   return maxBudget==null?seconds<=maxMinutes*60:seconds>0 && seconds<maxMinutes*60;
 }
 export function fitsBudget(offer,maxMinutes,maxBudget,now=Date.now()) {
-  if(offer.openJutsu){
+  if(offer.classMarket===true){
     // No predicted completion time. Check that the host can cover the actual
     // authorized window and that there is money left after the release margin.
     if(!validLeaseMinutes(maxMinutes,now) || !(offer.hour>0 && Number.isFinite(offer.hour)) ||
@@ -70,7 +70,7 @@ function freeTransfer(offer) {
 
 export function fitsLimits(offer, maxHour) {
   return freeTransfer(offer) && [1,2].includes(offer.gpuCount ?? 1) && offer.cpuArch === 'amd64' &&
-    (!offer.openJutsu || fitsOJ(offer)) &&
+    (!offer.classMarket || fitsGpu(offer)) &&
     Number.isFinite(offer.hour) && offer.hour > 0 && offer.hour <= maxHour;
 }
 
@@ -245,9 +245,9 @@ export async function findGpuOptions(provider, spec, maxHour, maxMinutes, exclud
   };
   const search = async cap => eligible(await provider.search(spec,cap,undefined,maxMinutes,maxBudget),cap);
   const selected=checkedRows ? eligible(checkedRows,maxHour) : await search(maxHour);
-  if(spec.openJutsu){
+  if(spec.classMarket===true){
     const available=selected.filter(o=>fitsBudget(o,maxMinutes,maxBudget));
-    if(available.length)return ojChoices(available,scan);
+    if(available.length)return gpuChoices(available,scan);
     return {availability:{checked:selected.length,scan,incomplete:!!scan?.incomplete,
       market:marketSnapshot(selected,true)},alternatives:[]};
   }
@@ -292,7 +292,7 @@ const IMAGE = 'pytorch/pytorch:2.9.1-cuda13.0-cudnn9-runtime';
 const nonnegative = x => x != null && Number.isFinite(Number(x)) && Number(x) >= 0;
 
 export function needs(spec) {
-  if(spec.openJutsu || spec.photoGrid)return photoRequirements(spec);
+  if(spec.classMarket===true || spec.photoGrid)return photoRequirements(spec);
   // Native frames are spooled to disk. Interpolated frames go straight to FFmpeg.
   const frameBytes=(spec.nativeWidth??spec.width)*(spec.nativeHeight??spec.height)*12;
   // The official Relay sampling node requests a 17 GiB activation workspace.
@@ -335,44 +335,45 @@ function availableUntil(row, now) {
 
 export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
   if (!o || typeof o!=='object')return null;
+  const market=spec.classMarket===true;
   const until=availableUntil(o,now);
   if (!hasZeroRates(o) || !(until>=now+minutes*60000)) return null;
   // totalHour already covers every card and the requested disk for this offer.
   const gpuCount=Number(o.num_gpus);
   const n = needs(spec), hour = rentalRate(o);
   const coreCount=o.cpu_cores_effective ?? o.cpu_cores;
-  if(spec.openJutsu && (rateValue(o.num_gpus)!==1 || o.is_vm_deverified===true ||
+  if(market && (rateValue(o.num_gpus)!==1 || o.is_vm_deverified===true ||
       !(o.verified===true || o.verification==='verified') ||
       [o.reliability,o.reliability2].some(v=>v!=null && !(rateValue(v)>=n.reliability && rateValue(v)<=1))))return null;
-  if((spec.openJutsu || spec.motionBytes) && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
+  if((market || spec.motionBytes) && (o.rented===true || o.rentable===false || o.verified===false || o.is_bid===true ||
       (o.verification!=null && o.verification!=='verified') ||
-      (!spec.openJutsu && (o.reliability2??o.reliability)!=null && !(Number(o.reliability2??o.reliability)>=.97)) ||
+      (!market && (o.reliability2??o.reliability)!=null && !(Number(o.reliability2??o.reliability)>=.97)) ||
       !(Number(o.inet_down)>0) ||
-      (!spec.openJutsu && !(Number(coreCount)>0)) || !String(o.gpu_name??'').trim()))return null;
+      (!market && !(Number(coreCount)>0)) || !String(o.gpu_name??'').trim()))return null;
   if (!['amd64','x86_64'].includes(String(o.cpu_arch).toLowerCase()) || /\bGB10\b/i.test(o.gpu_name) ||
       !Number.isSafeInteger(o.id) || !o.machine_id || ![1,2].includes(gpuCount) ||
       Number(o.gpu_ram) < n.vramMB || Number(o.disk_space) < n.diskGB ||
-      (!spec.openJutsu && n.ramGiB && !(Number.isFinite(Number(o.cpu_ram)) && Number(o.cpu_ram)>=n.ramGiB*1024)) ||
-      (!spec.openJutsu && !nonnegative(coreCount)) ||
+      (!market && n.ramGiB && !(Number.isFinite(Number(o.cpu_ram)) && Number(o.cpu_ram)>=n.ramGiB*1024)) ||
+      (!market && !nonnegative(coreCount)) ||
       ![o.gpu_ram,o.disk_space,o.inet_down].every(nonnegative) ||
       !(hour > 0) || !Number.isFinite(hour)) return null;
-  // For OpenJutsu, RAM and CPU counts are optional hardware details.
-  const memory=spec.openJutsu?rateValue(o.cpu_ram):Number(o.cpu_ram), cores=Number(coreCount);
+  // For VRAM classes, RAM and CPU counts are optional hardware details.
+  const memory=market?rateValue(o.cpu_ram):Number(o.cpu_ram), cores=Number(coreCount);
   const offer = {
-    ...(spec.openJutsu?{openJutsu:true,vramClass:vramClass(Number(o.gpu_ram),o.gpu_name),verified:true,
+    ...(market?{classMarket:true,vramClass:vramClass(Number(o.gpu_ram),o.gpu_name),verified:true,
       gpuArch:String(o.gpu_arch).toLowerCase(),cuda:Number(o.cuda_max_good),computeCap:Number(o.compute_cap),
-      releaseSeconds:ojReleaseSeconds}:{}),
+      releaseSeconds:gpuReleaseSeconds}:{}),
     ...(Number.isFinite(until)?{availableUntil:until}:{}),
     id:o.id, gpuCount, memoryProfile:MEMORY_PROFILE, compact16:Number(o.gpu_ram)<nominal24, cpuArch:'amd64',
     machineId:o.machine_id, name:o.gpu_name, vram:Number(o.gpu_ram)/1024,
     ram:Number.isFinite(memory) && memory>0 ? memory/1024 : null,
-    cores:spec.openJutsu && !(Number.isFinite(cores) && cores>0)?null:cores,
+    cores:market && !(Number.isFinite(cores) && cores>0)?null:cores,
     cpu:o.cpu_name || '', disk:n.diskGB, diskBW:nonnegative(o.disk_bw)&&Number(o.disk_bw)>0?Number(o.disk_bw):null, dlperf:Number(o.dlperf)||null,
     memoryBandwidth:Number(o.gpu_mem_bw)||null, region:o.geolocation || o.country_code || '',
     ingress:0, egress:0, transferEstimate:0, down:Number(o.inet_down), up:Number(o.inet_up)||null,
     reliability:Number(o.reliability2 ?? o.reliability)||null, hour, storageHour:o.search?.diskHour!=null?Number(o.search.diskHour):null
   };
-  return spec.openJutsu && !fitsOJ(offer,n)?null:offer;
+  return market && !fitsGpu(offer,n)?null:offer;
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], waitForSlot=delay) {
@@ -406,11 +407,11 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
   }
   function listingFilters(spec,maxHour,minutes) {
     const n = needs(spec);
-    const oj=spec.openJutsu;
-    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:oj?{eq:1}:{in:[1,2]},
-      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB,...(oj?{lte:n.maxVramMB}:{})},
-      ...(!oj && n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
-      ...(oj?{inet_down:{gte:n.down},inet_up:{gte:n.up},external:{eq:true}}:{}),
+    const market=spec.classMarket===true;
+    return {type:'on-demand',verified:{eq:true},rentable:{eq:true},rented:{eq:false},num_gpus:market?{eq:1}:{in:[1,2]},
+      cpu_arch:{eq:'amd64'},gpu_arch:{eq:'nvidia'},gpu_ram:{gte:n.vramMB,...(market?{lte:n.maxVramMB}:{})},
+      ...(!market && n.ramGiB?{cpu_ram:{gte:n.ramGiB*1024}}:{}),
+      ...(market?{inet_down:{gte:n.down},inet_up:{gte:n.up},external:{eq:true}}:{}),
       compute_cap:{gte:n.computeCap??890},cuda_max_good:{gte:n.cuda??13.0},
       disk_space:{gte:n.diskGB},reliability:{gte:n.reliability??.97},allocated_storage:n.diskGB,
       duration:{gte:minutes*60},limit:100,order:[['dph_total','asc']],...(Number.isFinite(maxHour)?{dph_total:{lte:maxHour}}:{})};
@@ -435,13 +436,13 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
   }
   async function transferSummary(spec,maxHour,excludedId,minutes=DEFAULT_MINUTES) {
     const query=listingFilters(spec,maxHour,minutes);
-    const rows=spec.openJutsu?await ojListings({...query,limit:64}):await listings(query);
+    const rows=spec.classMarket===true?await gpuListings({...query,limit:64}):await listings(query);
     return transferCounts(rows,maxHour,excludedId,minutes);
   }
-  // Space out all OpenJutsu reads for this account, including a second
+  // Space out all class market reads for this account, including a second
   // tab, stale-offer recovery and the final price recheck. Never replay rent.
   let pendingLookup=Promise.resolve(),nextLookup=0;
-  function ojListings(query){
+  function gpuListings(query){
     const task=pendingLookup.then(async()=>{
       const wait=nextLookup-Date.now();
       if(wait>0)await waitForSlot(wait);
@@ -456,23 +457,24 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     return task;
   }
   async function search(spec, maxHour, target, minutes=DEFAULT_MINUTES, maxBudget) {
-    maxHour ??= spec.openJutsu?Infinity:DEFAULT_MAX_HOUR;
+    const market=spec.classMarket===true;
+    maxHour ??= market?Infinity:DEFAULT_MAX_HOUR;
     const body={...listingFilters(spec,maxHour,minutes),inet_down_cost:{eq:0},inet_up_cost:{eq:0}};
     // A listing ID addresses the rental endpoint. Re-query inventory by the host and GPU count.
     if(target){
       body.machine_id={eq:target.machineId};
-      if(spec.openJutsu && (target.gpuCount!==1 || !vramClass(target.vram*1024,target.name)))return [];
+      if(market && (target.gpuCount!==1 || !vramClass(target.vram*1024,target.name)))return [];
       body.num_gpus={eq:target.gpuCount ?? 1};
     }
     // A single page sorted by hourly price can exclude faster cards within the hourly limit.
     let queries=[body];
-    if(!spec.openJutsu && !target)for(const count of [1,2]){
+    if(!market && !target)for(const count of [1,2]){
       queries.push({...body,num_gpus:{eq:count},order:[['dlperf','desc'],['gpu_mem_bw','desc']]});
     }
     // Network-heavy cold starts can favor hosts absent from the price and compute pages.
-    if(!spec.openJutsu && !target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
+    if(!market && !target)queries.push({...body,order:[['inet_down','desc'],['dlperf','desc']]});
     // Look beyond the price and DLPerf pages for high-throughput machines.
-    if(!spec.openJutsu && spec.motionBytes && maxBudget>0){
+    if(!market && spec.motionBytes && maxBudget>0){
       if(!target){
         queries.push({...body,order:[['gpu_mem_bw','desc'],['inet_down','desc'],['disk_bw','desc']]});
         // Include verified external hosts. Performance per dollar is only a
@@ -483,12 +485,12 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
       queries.push({...body,duration:{gte:1,lt:minutes*60},order:[['gpu_mem_bw','desc'],['inet_down','desc']]});
     }
     let batches,audit;
-    if(spec.openJutsu){
+    if(market){
       // Preserve the upper bound on every page, including targeted rechecks.
       // Short listings count only when their stated uptime covers the budget-limited lease.
-      const bands=target?[body.gpu_ram]:ojBands();
+      const bands=target?[body.gpu_ram]:gpuBands();
       const short=maxBudget>0 && maxHour*minutes/60>maxBudget;
-      ({queries,batches,audit}=await inventoryPages(body,ojListings,minutes,{bands,short}));
+      ({queries,batches,audit}=await inventoryPages(body,gpuListings,minutes,{bands,short}));
     }else if(spec.native1080 && !target && maxBudget>0){
       ({queries,batches,audit}=await inventoryPages(body,listings,minutes));
     }else{
@@ -501,7 +503,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     if (batches.every(batch=>batch.status==='rejected')) throw batches[0].reason;
     function collectOffers(rows,query) {
       for (let row of rows) {
-        if(spec.openJutsu){
+        if(market){
           // Canonical decimal IDs from a JSON gateway must deduplicate with
           // numeric IDs. A malformed row counts as received, never as rentable.
           const id=row?.id;
@@ -518,7 +520,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         }
         if(!hasZeroRates(row) || !Number.isFinite(price) ||
             (offers.has(row.id) && offers.get(row.id).hour!==price)){
-          if(spec.openJutsu && hasZeroRates(row))invalid.add(row.id);
+          if(market && hasZeroRates(row))invalid.add(row.id);
           blocked.add(row.id);
           offers.delete(row.id);
           continue;
@@ -526,7 +528,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         if(blocked.has(row.id))continue;
         const short=query.duration.lt!=null;
         const offer = offerInfo(row,spec,short || audit?0:minutes,now);
-        if(spec.openJutsu){
+        if(market){
           // The same ask may appear in a parent and a partition. A changed
           // GPU or a failed minimum invalidates the ask on every page.
           const prior=offers.get(row.id);
@@ -546,14 +548,14 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     for(const [index,batch] of batches.entries()){
       if(batch.status==='fulfilled')collectOffers(batch.value,queries[index]);
     }
-    if(spec.openJutsu && !target && !offers.size && !audit.incomplete){
+    if(market && !target && !offers.size && !audit.incomplete){
       // Use the same comparison whenever the primary search yields no usable
       // offers. Keep the original blocklist and verify all prices locally.
       const comparison={...listingFilters(spec,maxHour,minutes),limit:64};
       audit.requests++;
       let rows;
       try{
-        rows=await ojListings(comparison);
+        rows=await gpuListings(comparison);
       }catch(error){
         audit.incomplete=true;
         audit.failed++;
@@ -569,8 +571,8 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
         if(rows.some(hasZeroRates))collectOffers(rows,comparison);
       }
     }
-    if((spec.openJutsu || spec.motionBytes) && target && blocked.has(target.id))
-      throw Object.assign(Error(spec.openJutsu?'Spesifikasi atau tarif mesin OpenJutsu berubah.':
+    if((market || spec.motionBytes) && target && blocked.has(target.id))
+      throw Object.assign(Error(market?'Spesifikasi atau tarif mesin berubah.':
         'Tarif mesin, disk, atau transfer gratis tidak bisa dikonfirmasi.'),{providerIssue:'quoteChanged',status:409});
     const failed=batches.find((batch,i)=>batch.status==='rejected' && queries[i].duration.lt==null);
     if(!offers.size && failed && !audit)throw failed.reason;
@@ -578,7 +580,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     if(audit){
       const free=[...seen.keys()].filter(id=>!rates.has(id));
       const low=free.filter(id=>below.has(id)&&!offers.has(id)).length;
-      if(spec.openJutsu){
+      if(market){
         // Count each distinct listing once, using only a primary reason.
         // In particular a rejected page is not an empty marketplace.
         const rejected={invalid:malformed,transfer:0,hardware:0,network:0,disk:0,availability:0};
@@ -598,7 +600,7 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
             if(direction && (!closest || Math.min(down,up)>closest[closest.direction]))
               closest={vramClass:vramClass(Number(row.gpu_ram),row.gpu_name),down,up,direction,required:n[direction]};
           }
-          else if(!(availableUntil(row,now)>=now+rentalWindowMs({openJutsu:true,hour:rentalRate(row)},minutes,maxBudget,now)))rejected.availability++;
+          else if(!(availableUntil(row,now)>=now+rentalWindowMs({classMarket:true,hour:rentalRate(row)},minutes,maxBudget,now)))rejected.availability++;
           else rejected.hardware++;
         }
         result.audit={...audit,received:seen.size+malformed,free:free.length,low,compatible:result.length,
@@ -615,8 +617,9 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     }
     return result;
   }
-  async function rent(offer, label, callback, token) {
-    if(offer?.openJutsu && !fitsOJQuote(offer))throw Error('Spesifikasi GPU OpenJutsu berubah. Cari GPU lagi.');
+  async function rent(offer, label, callback, token, spec) {
+    if((spec?.classMarket===true || offer?.classMarket) && !fitsGpuQuote(offer,spec ? needs(spec) : undefined))
+      throw Error('Spesifikasi GPU berubah. Cari GPU lagi.');
     if (!freeTransfer(offer)) throw Error('Tarif transfer gratis belum dikonfirmasi untuk GPU ini.');
     if(!Number.isFinite(offer.hour) || offer.hour<=0 || !(offer.disk>0) ||
        (offer.storageHour!=null && !(offer.storageHour>=0 && offer.storageHour<=offer.hour)))

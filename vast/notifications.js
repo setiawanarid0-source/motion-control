@@ -1,12 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import webpush from 'web-push';
-import {bad} from './jobs.js';
-import {ojJob} from './oj-metrics.js';
+import {bad,currentMarket} from './jobs.js';
 
 const providers=['fcm.googleapis.com','push.services.mozilla.com','push.apple.com','notify.windows.com'];
 const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender Akatz',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
-const phase=job=>job.state==='render' && ojJob(job)?'Merender OpenJutsu':phases[job.state];
 
 // Only send the current counters. Leave filenames, prompts, tokens and telemetry on the server.
 function leaseProgress(job){
@@ -23,7 +21,7 @@ function leaseProgress(job){
 
 function leasePayload(job,notice,leadMinutes,expiresAt){
   const {kind,deadline,minutes,extraRental:extra}=notice;
-  const stage=phase(job),progress=leaseProgress(job);
+  const stage=phases[job.state],progress=leaseProgress(job);
   const parts=[stage];
   if(progress.segment)parts.push('segmen '+progress.segment+'/'+progress.segments);
   if(progress.unit==='files')parts.push(progress.value+'/'+progress.max+' berkas siap');
@@ -39,7 +37,7 @@ function leasePayload(job,notice,leadMinutes,expiresAt){
     (kind==='renewed'?'':'Sewa otomatis bertambah '+minutes+' menit jika tugas belum selesai. ')+cost;
   const message=parts.join(' · ')+'. Batas pukul '+until+' WIB. '+detail;
   // Older service workers also treat warnings as informational, with no decision actions.
-  return JSON.stringify({jobId:job.id,workflow:'openjutsu',lease:kind,warning:'lease-'+kind,
+  return JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',lease:kind,warning:'lease-'+kind,
     title,message,stage,progress,minutes,extra,deadline,leadMinutes,expiresAt});
 }
 
@@ -79,12 +77,12 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
   async function notify(job, offer) {
     if (!origin || !offer) return;
     const transfer=job.state==='transfer', marker=job.id+(transfer?'|mp4':'');
-    const payload=JSON.stringify({jobId:job.id,workflow:ojJob(job)?'openjutsu':undefined,transfer,stage:phase(job),progress:job.progress,
+    const payload=JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',transfer,stage:phases[job.state],progress:job.progress,
       deadline:offer.deadline,minutes:offer.minutes,extra:offer.extraRental,total:offer.projectedTotal});
     return dispatch(marker,offer.deadline,payload);
   }
   async function notifyLease(job,notice){
-    if(!origin || !state.devices.length || !ojJob(job) || job.autoExtend!==true || !notice || job.releasedAt || job.verified ||
+    if(!origin || !state.devices.length || !currentMarket(job.spec) || job.autoExtend!==true || !notice || job.releasedAt || job.verified ||
         !phases[job.state] || !['reminder','renewed','blocked'].includes(notice.kind) ||
         !Number.isSafeInteger(notice.deadline) || notice.deadline!==job.deadline)return;
     const {kind,deadline}=notice;
@@ -99,7 +97,7 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
     const marker=job.id+'|'+alert.kind+'|'+alert.at;
     // Delivery on a release failure must work even after the original deadline.
     const expires=alert.kind==='release'?alert.at+86400000:job.deadline;
-    const payload=JSON.stringify({jobId:job.id,workflow:ojJob(job)?'openjutsu':undefined,warning:alert.kind,title:alert.title,
+    const payload=JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',warning:alert.kind,title:alert.title,
       message:alert.message,instance:job.instance,deadline:expires});
     return dispatch(marker,expires,payload,120);
   }

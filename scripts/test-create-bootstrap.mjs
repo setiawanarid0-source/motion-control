@@ -35,12 +35,13 @@ function makeElement(dataset={}){
 }
 const nav=['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']
   .map(view=>makeElement({view}));
-const workflow=['vastOpenJutsu','vastAkatzE3','rife60','motionflyHD','current','minimaxH3','minimaxH3Akatz','minimaxH3AkatzV3','runninghubE60']
+const workflow=['vastAkatzE3','rife60','motionflyHD','current','minimaxH3','minimaxH3AkatzV3','runninghubE60','minimaxH3Akatz']
   .map(id=>makeElement({workflow:id}));
 const modes=['standard','plus'].map(mode=>makeElement({mode}));
 for(const key of ['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']){
   assert.ok(html.includes('data-view="'+key+'"'),'Nav route must exist: '+key);
 }
+assert.deepEqual([...html.matchAll(/data-workflow="([^"]+)"/g)].map(m=>m[1]),workflow.map(x=>x.dataset.workflow));
 for(const key of workflow.map(x=>x.dataset.workflow)){
   assert.ok(html.includes('data-workflow="'+key+'"'),'Workflow option must exist: '+key);
 }
@@ -107,10 +108,6 @@ assert.ok(requested.includes('image-history'),'Image history navigation is bound
 nodes.get('#menuBtn').onclick();
 assert.equal(nodes.get('#sidebar').classList.contains('open'),true);
 
-workflow.find(x=>x.dataset.workflow==='vastOpenJutsu').onclick();
-assert.equal(nodes.get('#vastControls').hidden,false);
-assert.equal(nodes.get('#runningHubControls').hidden,true);
-assert.match(nodes.get('#videoFormats').textContent,/512 MB/);
 workflow.find(x=>x.dataset.workflow==='vastAkatzE3').onclick();
 assert.match(nodes.get('#videoFormats').textContent,/100 MB/);
 assert.equal(nodes.get('#vastControls').hidden,false);

@@ -4,21 +4,21 @@ const pageSize=100, extraPages=6;
 const by=(key,dir='desc')=>[[key,dir],['inet_down','desc']];
 const splitKeys=['dph_total','inet_down','gpu_mem_bw','disk_bw','cpu_cores_effective','gpu_ram'];
 
-function split(query,rows,oj){
-  if(oj){
+function split(query,rows,market){
+  if(market){
     // A full, price-sorted 32 GB (or 40 GB, etc.) page can otherwise
     // hide every higher class. Visit the unseen VRAM range first, even
     // when every price and every bandwidth on the current page ties.
     const range=query.gpu_ram;
     const largest=Math.max(...rows.map(r=>Number(r?.gpu_ram)||0));
-    const next=oj.bands.find(b=>b.gte>Math.max(largest,range.gte) && b.gte<=range.lte);
+    const next=market.bands.find(b=>b.gte>Math.max(largest,range.gte) && b.gte<=range.lte);
     if(next)return [{...query,gpu_ram:{...range,gte:next.gte}},
       {...query,gpu_ram:{...range,lte:next.gte-1}}];
   }
   for(const key of splitKeys){
-    // Never partition OpenJutsu by optional fields. Missing values would
+    // Never partition VRAM classes by optional fields. Missing values would
     // disappear from both halves of a full page.
-    if(oj && (key==='cpu_cores_effective' || key==='disk_bw'))continue;
+    if(market && (key==='cpu_cores_effective' || key==='disk_bw'))continue;
     const values=rows.map(r=>Number(r?.[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
     if(values.length<2 || values[0]===values.at(-1))continue;
     // Strictly disjoint ranges. Splitting only by price loses whole clusters
@@ -38,9 +38,9 @@ function split(query,rows,oj){
 
 // Prove coverage on the primary partition only. The extra orderings also
 // find candidates when Vast limits a page or throttles an individual query.
-export async function inventoryPages(body,listings,minutes,oj=null){
+export async function inventoryPages(body,listings,minutes,market=null){
   // The deployed /bundles endpoint may truncate at 64 even for limit=100.
-  const limit=oj?64:pageSize;
+  const limit=market?64:pageSize;
   const base={...body,limit};
   const batch=[], queue=[];
   let failed=0, full=0, unresolved=0;
@@ -56,28 +56,28 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       if(result.value.length<limit)continue;
       full++;
       if(!partition)continue;
-      const pair=split(query,result.value,oj);
+      const pair=split(query,result.value,market);
       if(pair)queue.push(...pair);
       else unresolved++;
     }
   }
   const throttled=()=>batch.some(b=>b.result.reason?.providerStatus===429);
-  if(oj){
+  if(market){
     // A single request covers all VRAM classes even when Vast only accepts
     // the first lookup. Only partition a full page, never burst per class.
     await collect([base],true);
-    if(full && oj.bands.length>1){
+    if(full && market.bands.length>1){
       queue.length=0;
       unresolved=0;
       // Keep the new 16 GB tier separate from 24 GB and the larger cards.
       // A page full of cheap 16 GB listings must not displace the old tiers.
       // Never spend an extra page on the gap between 16 and 24 GB.
-      const [small,standard,larger]=oj.bands;
+      const [small,standard,larger]=market.bands;
       queue.push({...base,gpu_ram:standard});
       if(larger)queue.push({...base,gpu_ram:{gte:larger.gte,lte:base.gpu_ram.lte}});
       queue.push({...base,gpu_ram:small});
     }
-    if(oj.short && !failed)await collect([{...base,duration:{gte:1,lt:minutes*60}}],true);
+    if(market.short && !failed)await collect([{...base,duration:{gte:1,lt:minutes*60}}],true);
   }else{
     const wide={...base};
     delete wide.gpu_ram;
@@ -90,7 +90,7 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       {...base,duration:{gte:1,lt:minutes*60},order:by('gpu_mem_bw')}
     ],true);
   }
-  if(!oj && (failed || full) && !throttled()){
+  if(!market && (failed || full) && !throttled()){
     await collect([
       {...base,num_gpus:{eq:1},order:by('dlperf')},
       ...(base.num_gpus?.eq===1?[]:[{...base,num_gpus:{eq:2},order:by('dlperf')}]),
@@ -98,15 +98,15 @@ export async function inventoryPages(body,listings,minutes,oj=null){
       {...base,order:[['inet_down','desc'],['disk_bw','desc']]}
     ]);
   }
-  const width=oj?1:2;
+  const width=market?1:2;
   // Keep the usual first request cheap. On saturated ranges allow enough
   // partitions to reach the largest class even if lower ones are full.
-  const maxPages=oj?Math.max(extraPages,2*oj.bands.length):extraPages;
+  const maxPages=market?Math.max(extraPages,2*market.bands.length):extraPages;
   for(let n=0;queue.length&&n<maxPages;n+=width){
     if(throttled())break;
     await collect(queue.splice(0,width),true);
   }
   const capped=unresolved+queue.length;
   return {queries:batch.map(b=>b.query),batches:batch.map(b=>b.result),
-    audit:{requests:batch.length,failed,full,capped,...(oj?{throttled:throttled()}:{}),incomplete:Boolean(failed||capped)}};
+    audit:{requests:batch.length,failed,full,capped,...(market?{throttled:throttled()}:{}),incomplete:Boolean(failed||capped)}};
 }

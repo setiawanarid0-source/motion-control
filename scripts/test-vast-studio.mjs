@@ -798,9 +798,19 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   ff('-f','lavfi','-i','testsrc2=size=1080x1080:rate=60','-frames:v','15','-c:v','libx264','-preset','ultrafast','-threads','1',final);
   await assert.rejects(verifyOutput(video,spec));await assert.rejects(verifyOutput(final,{...spec,hasAudio:true}));
   const blobs=new Map();let stored,token,creates=0,deletes=0;const stages=[];
-  const fixtureOffer={...offer,hour:.40};
-  const pair={...fixtureOffer,id:45,machineId:67,gpuCount:2,hour:.48};
-  const provider={search:async()=>[fixtureOffer,pair],rent:async(o,_label,_url,t)=>{assert.equal(o.id,45);creates++;token=t;return 123;},
+  const fixtureOffer=(id,ram,hour)=>offerInfo({...listing,id,machine_id:id+100,
+    gpu_arch:'nvidia',gpu_ram:ram,cpu_ram:54*1024,inet_down:500,inet_up:500,
+    compute_cap:800,cuda_max_good:13,verification:'verified',reliability:.95,dph_total:hour},
+    {...spec,classMarket:true});
+  const lower=fixtureOffer(42,16376,.40),selected=fixtureOffer(45,24564,.48);
+  let inventory=[];
+  const scans=[];
+  const provider={search:async(s,cap,target,minutes,budget)=>{
+      assert.equal(s.classMarket,true);assert.equal(s.revision,revision);
+      assert.equal(cap,Infinity);assert.equal(budget,undefined);
+      scans.push({target:target?.id,minutes});
+      return inventory;
+    },rent:async(o,_label,_url,t)=>{assert.equal(o.id,45);creates++;token=t;return 123;},
     destroy:async()=>{assert.ok(stored);deletes++;stages.push('released');},listLabel:async()=>[],charges:async()=>null};
   const media={ready:true,putFile:async(key,file)=>{const b=fs.readFileSync(file);blobs.set(key,b);return {key,sha256:hash(b),size:b.length};},
     open:async key=>({body:Readable.from([blobs.get(key)]),contentLength:blobs.get(key).length})};
@@ -820,38 +830,38 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(receipt.duration,.25);
   assert.deepEqual(await (await call('/o/sources/'+receipt.id)).json(),receipt);
   assert.equal((await call('/o/sources/'+randomUUID())).status,410);
-  const budgetQuote=(maxBudget,maxHour=null,maxMinutes=35)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({sourceId:receipt.id,maxBudget,maxHour,maxMinutes,includeAlternatives:true})});
-  for(const invalid of [null,'',0,-1,[],[1],true,'0,0001','1e3','inf','1,2.3'])
-    assert.equal((await budgetQuote(invalid)).status,400);
-  const automatic=await (await budgetQuote('0,45')).json();
-  assert.equal(automatic.maxBudget,.45);assert.equal(automatic.maxHour,null);
-  assert.deepEqual(automatic.choices.map(o=>o.id),[42,45]);
-  assert.deepEqual((await (await budgetQuote(.45,'0,40')).json()).choices.map(o=>o.id),[42]);
-  for(const args of [[.01],[.45,null,1],[.45,.2]]){
-    const rejected=await (await budgetQuote(...args)).json();
-    assert.equal(rejected.state,'no_match');assert.equal(rejected.offer,undefined);
-    assert.equal(rejected.maxBudget,args[0]);assert.deepEqual(rejected.alternatives,[]);
-  }
-  assert.equal(creates,0);assert.equal(blobs.size,2);
-  const again=async(maxHour,sourceId=receipt.id,includeAlternatives=false,maxMinutes)=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({sourceId,maxHour,maxMinutes,includeAlternatives})});
-  for(const value of [0,-1,'',null,true,[],1.5,'1e2','abc',Number.MAX_SAFE_INTEGER])
-    assert.equal((await again(.4,receipt.id,false,value)).status,400);
-  assert.equal((await (await again(.4,receipt.id,false,120)).json()).maxMinutes,120);
-  const empty=await again(.35,receipt.id,true);
+  const terms={workflow:'akatz',classMarket:true,autoExtend:true};
+  const again=(patch={})=>call('/o/quotes',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({...terms,sourceId:receipt.id,maxMinutes:60,includeAlternatives:true,...patch})});
+  // Old clients and their caps must never be silently reinterpreted as an uncapped search.
+  for(const patch of [{workflow:undefined},{autoExtend:false},{classMarket:false},{maxBudget:.45},{maxHour:.40}])
+    assert.equal((await again(patch)).status,409,JSON.stringify(patch));
+  assert.equal((await again({workflow:'retired'})).status,400);
+  assert.equal((await again({sourceId:randomUUID()})).status,410);
+  const archived=studio.jobs.createSource({id:randomUUID(),spec:{revision:'retired-workflow.1'},graph:{}});
+  assert.equal((await call('/o/sources/'+archived.id)).status,410);
+  assert.equal((await again({sourceId:archived.id})).status,410);
+  for(const maxMinutes of [0,-1,'',null,true,[],1.5,'1e2','abc',Number.MAX_SAFE_INTEGER])
+    assert.equal((await again({maxMinutes})).status,400);
+  assert.equal(scans.length,0);
+  const empty=await again();
   assert.equal(empty.status,200);const options=await empty.json();
-  assert.equal(options.state,'no_match');assert.equal(options.alternatives[0].maxHour,.40);
-  assert.equal(options.alternatives[0].maxMinutes,60);assert.equal(creates,0);
-  assert.equal((await (await again('')).json()).maxHour,.40);
-  for(const invalid of [0,-1,'0,5.0','Infinity','1e2'])assert.equal((await again(invalid)).status,400);
-  assert.equal((await again(.5)).status,201);assert.equal((await again(1,randomUUID())).status,410);
-  const r=await again('0,50',receipt.id,false,'90');const q=await r.json();assert.equal(q.maxMinutes,90);assert.equal(r.status,201,JSON.stringify(q));
-  assert.equal(q.maxHour,.50);assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
-  assert.equal(blobs.size,2);assert.equal((await again(.40)).status,201);assert.equal(blobs.size,2);
+  assert.equal(options.state,'no_match');assert.deepEqual(options.alternatives,[]);
+  inventory=[lower,selected,fixtureOffer(46,24564,.44)];
+  const before=await (await again({maxMinutes:120})).json();
+  assert.equal(before.maxMinutes,120);assert.deepEqual(before.choices.map(o=>o.id),[42,46]);
+  inventory=[lower,selected,fixtureOffer(47,24564,.49)];
+  const r=await again();const q=await r.json();
+  assert.equal(r.status,201,JSON.stringify(q));assert.notEqual(q.id,before.id);
+  assert.deepEqual(scans.map(s=>s.minutes),[60,120,60]);
+  assert.equal(q.maxMinutes,60);assert.equal(q.autoExtend,true);
+  assert.equal(q.maxHour,null);assert.equal(q.maxBudget,undefined);
+  assert.equal(q.sourceId,receipt.id);assert.equal(q.mediaExpires,receipt.expires);
+  assert.equal(blobs.size,2);
   assert.equal(q.spec.revision,revision);
-  assert.equal(q.spec.h3ModelFrames,124);
-  assert.equal(q.offer.estimate.modelFrames,124);
+  assert.equal(q.spec.h3ModelFrames,124);assert.equal(q.spec.classMarket,true);
+  assert.deepEqual(q.choices.map(o=>[o.id,o.vramClass,o.comparison.eligible,o.classMarket]),[[42,16,1,true],[45,24,2,true]]);
+  assert.equal(q.offer.estimate,undefined);
   assert.equal(q.spec.frames,6);assert.equal(q.spec.outputFrames,15);assert.equal(creates,0);assert.ok(!('tokenHash' in q));
   // A quoted E v3 graph must not run under a new label or its shorter estimate.
   const staged=studio.jobs.source(receipt.id);
@@ -867,15 +877,19 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     assert.ok([staged.video.key,staged.photo.key].includes(file.key));downloads++;
     fs.writeFileSync(destination,blobs.get(file.key));
   };
-  const refreshed=await (await again(.50,stale.id)).json();
+  const refreshed=await (await again({sourceId:stale.id})).json();
   assert.equal(downloads,2);
   assert.equal(creates,0);assert.equal(blobs.size,2);
   assert.deepEqual(refreshed.spec,q.spec);
   assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),studio.jobs.graph(staged));
   assert.deepEqual(studio.jobs.graph(stale),legacyGraph);
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
-  const order=()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({offerId:45})});
+  const order=(patch={})=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({...terms,offerId:45,quoteVersion:q.quoteVersion,...patch})});
+  for(const patch of [{autoExtend:false},{classMarket:false},{offerId:undefined},{offerId:47},{quoteVersion:undefined},{quoteVersion:2}])
+    assert.equal((await order(patch)).status,409,JSON.stringify(patch));
+  assert.equal(creates,0);
+  assert.equal(scans.filter(s=>s.target).length,0);
   // Staged receipts and the credit are re-checked immediately before rental.
   let invalid=true;
   media.verify=async file=>{
@@ -887,18 +901,18 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   let halted=await order();
   assert.equal(halted.status,409);assert.match((await halted.json()).error,/memverifikasi foto dan video/);
   assert.equal(creates,0);invalid=false;
-  provider.accountCredit=async()=>({amount:.001});
+  provider.accountCredit=async()=>({amount:0});
   halted=await order();
   assert.equal(halted.status,409);assert.match((await halted.json()).error,/Saldo Vast.ai/);
   assert.equal(creates,0);
   provider.accountCredit=async()=>{throw Object.assign(Error('restricted'),{providerStatus:403});};
   assert.deepEqual(q.choices.map(o=>o.id),[42,45]);
-  await Promise.all([0,1].map(()=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
-    body:JSON.stringify({offerId:45})})));assert.equal(creates,1);
-  const other=await (await again(.5)).json();
+  const orders=await Promise.all([order(),order()]);
+  assert.deepEqual(orders.map(r=>r.status),[202,202]);assert.equal(creates,1);
+  const other=await (await again()).json();
   const dup=await (await call('/o/jobs/'+other.id+'/generate',{method:'POST',
-    headers:{...heads,'Content-Type':'application/json'},body:JSON.stringify({offerId:45})})).json();
-  assert.equal(dup.rentalWindowMs,90*60000);assert.equal(dup.maxMinutes,90);
+    headers:{...heads,'Content-Type':'application/json'},body:JSON.stringify({...terms,offerId:45,quoteVersion:other.quoteVersion})})).json();
+  assert.equal(dup.rentalWindowMs,60*60000);assert.equal(dup.maxMinutes,60);
   assert.equal(dup.id,q.id);assert.equal(dup.existingRental,true);assert.equal(creates,1);
   assert.equal((await call(remote+'/manifest')).status,403);
   const auth={Authorization:'Bearer '+token};
@@ -921,7 +935,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
     const {jobs:running}=await (await call('/o/jobs')).json();
     const active=running.find(j=>j.id===q.id);assert.equal(active.progress.value,3);assert.ok(active.reportedAt>=active.started);
   }finally{controller.abort();await reader.cancel().catch(()=>{});}
-  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,2);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
+  const manifest=await (await call(remote+'/manifest',{headers:auth})).json();assert.equal(manifest.gpuCount,1);assert.equal(manifest.graph['490'].class_type,'VantaRifeEncode');assert.equal(manifest.graph['490'].inputs.output_frames,15);
   assert.equal(manifest.revision,revision);
   assert.equal(manifest.spec.motionBytes,photoEncoderBytes);
   assert.equal(manifest.spec.samBytes,undefined);
@@ -945,7 +959,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph[7].inputs.lora_name));
   assert.equal(manifest.models.some(m=>/sam3|pose|controlnet/i.test(m.path)),false);
   assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),true);
-  assert.equal(manifest.hostRamGiB,pair.ram);
+  assert.equal(manifest.hostRamGiB,selected.ram);
   assert.ok(manifest.packages.wheels.length>0);
   for(const [url,sha] of manifest.packages.wheels){
     assert.equal(new URL(url).hostname,'files.pythonhosted.org');assert.match(sha,/^[a-f0-9]{64}$/);
@@ -963,6 +977,62 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const billed=await (await call(baseJob+'/charges',{method:'POST',headers:heads})).json();
   assert.equal(billed.charges,.15);assert.equal(billed.chargeStatus,'reported');
   assert.deepEqual(billed.output,finished.output);assert.equal(creates,1);assert.equal(deletes,1);
+});
+
+test('an existing Akatz upload can select 16 GB, renew a changed price and keep the original 1080p graph',async t=>{
+  const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
+    frames:360,hasAudio:true});
+  const storage={ready:true,verify:async file=>file};
+  const rentals=[];
+  let token,hour=.53;
+  const provider={
+    search:async current=>[offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5080',gpu_ram:16376,
+      cpu_ram:undefined,cpu_cores_effective:undefined,inet_up:500,compute_cap:1200,cuda_max_good:13,
+      verification:'verified',reliability:.95,dph_total:hour},current)],
+    rent:async(o,_label,_url,bearer)=>{rentals.push([o.id,o.hour,o.disk,o.ram]);token=bearer;return 123;}
+  };
+  const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},
+    media:storage,results:storage,provider,encrypt:String,decrypt:String,watch:false});
+  // Simulate a source uploaded before the new selection screen was installed.
+  const sourceId=randomUUID();
+  const original={...spec};delete original.classMarket;
+  const source=studio.jobs.createSource({id:sourceId,spec:original,graph,
+    photo:{sha256:hash('photo'),size:5},video:{sha256:hash('video'),size:5}});
+  const app=express();app.use(express.json());app.use('/w',studio.worker);app.use('/o',studio.owner);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port;
+  const terms={workflow:'akatz',classMarket:true,autoExtend:true};
+  const post=(route,patch)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
+    body:JSON.stringify({...terms,...patch})});
+  const quote=await post('quotes',{sourceId});
+  const first=await quote.json();
+  assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
+  assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
+  assert.equal(source.spec.classMarket,undefined);
+  assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
+  const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,...patch});
+  for(const refreshOnly of [true,false]){
+    for(const patch of [{maxHour:.40},{maxBudget:.30},{autoExtend:undefined},{autoExtend:'true'}])
+      assert.equal((await order({...patch,refreshOnly})).status,409,JSON.stringify(patch));
+  }
+  const old=studio.jobs.get(first.id);
+  studio.jobs.save(old,{autoExtend:undefined});
+  for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
+  studio.jobs.save(old,{autoExtend:true});
+  hour=.55;
+  const response=await order();
+  const fresh=await response.json();
+  assert.equal(response.status,200,JSON.stringify(fresh));
+  assert.equal(fresh.quoteVersion,first.quoteVersion+1);assert.equal(fresh.offer.hour,.55);
+  assert.equal((await order()).status,409);assert.deepEqual(rentals,[]);
+  const accepted=await order({quoteVersion:fresh.quoteVersion});
+  assert.equal(accepted.status,202,await accepted.text());
+  assert.deepEqual(rentals,[[42,.55,140,null]]);
+  const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
+  assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
+  assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
+  assert.deepEqual(manifest.graph,textureDelivery(graph,spec,true));
+  assert.deepEqual(studio.jobs.graph(source),graph);
 });
 
 test('cost decisions preserve the running job, require an explicit current approval and survive restart',async t=>{
@@ -1008,14 +1078,14 @@ test('opted-in devices receive the actionable quote once per deadline, with retr
   await service.notify(job,d);assert.equal(log.length,3);
 });
 
-test('OpenJutsu lease pushes use real progress and deduplicate across polls, phase changes and restarts',async t=>{
+test('Akatz lease pushes use real progress and deduplicate across polls, phase changes and restarts',async t=>{
   const {createRentalNotifications}=await import('../vast/notifications.js');
   let now=Date.now();
   t.mock.method(Date,'now',()=>now);
   const dir=root(t),sent=[];
   const restore=()=>createRentalNotifications(dir,'https://vanta.example',async(_sub,body)=>sent.push(JSON.parse(body)));
   let service=restore();
-  const job={id:randomUUID(),autoExtend:true,instance:23,spec:{openJutsu:true,videoName:'private-file.mp4'},
+  const job={id:randomUUID(),autoExtend:true,instance:23,spec:{classMarket:true,revision,videoName:'private-file.mp4'},
     deadline:Date.now()+600000,state:'render',progress:{segment:2,segments:3,value:5,max:8,at:Date.now()}};
   const reminder={kind:'reminder',leadMinutes:10,deadline:job.deadline,minutes:10,extraRental:.0713};
   await service.notifyLease(job,reminder);
@@ -1048,9 +1118,9 @@ test('OpenJutsu lease pushes use real progress and deduplicate across polls, pha
   assert.match(sent.at(-1).message,/Waktu mesin terbatas/);
   assert.deepEqual(sent.map(d=>d.lease),['reminder','renewed','renewed','blocked']);
   for(const d of sent){
-    assert.equal(d.jobId,job.id);assert.equal(d.workflow,'openjutsu');
+    assert.equal(d.jobId,job.id);assert.equal(d.workflow,'vastAkatzE3');
     assert.equal(d.warning,'lease-'+d.lease);
-    assert.doesNotMatch(JSON.stringify(d),/private-file|Akatz/);
+    assert.doesNotMatch(JSON.stringify(d),/private-file/);
     if(d.lease!=='blocked'){
       assert.match(d.title+' '+d.message,/10 menit/);
       assert.match(d.message,/US\$0,0713/);
@@ -1075,7 +1145,7 @@ test('OpenJutsu lease pushes use real progress and deduplicate across polls, pha
   await service.warn(legacy,{kind:'progress',at:now,title:'test',message:'test'});
   assert.equal(sent.length,8);
   for(const payload of sent.slice(-2)){
-    assert.equal(payload.workflow,'openjutsu');
+    assert.equal(payload.workflow,'vastAkatzE3');
     assert.equal(payload.lease,undefined);
   }
 });
@@ -1101,12 +1171,12 @@ test('device notification shows progress and cost; only an explicit action on a 
   await click('extend');assert.deepEqual(JSON.parse(requests[0].options.body),{action:'extend',deadline:data.deadline});
   ok=false;await click('stop');assert.equal(opened.length,2);
   data.deadline=Date.now()-1;await click('extend');assert.equal(requests.length,2);assert.equal(opened.length,3);
-  Object.assign(data,{workflow:'openjutsu',deadline:Date.now()+600000});
+  Object.assign(data,{workflow:'vastAkatzE3',deadline:Date.now()+600000});
   await click('');
-  const target='https://vanta.example/?workflow=openjutsu&decision='+data.jobId;
+  const target='https://vanta.example/?workflow=vastAkatzE3&decision='+data.jobId;
   assert.equal(opened.at(-1),target);
   for(const lease of ['reminder','renewed','blocked']){
-    Object.assign(data,{lease,warning:'lease-'+lease,title:'OpenJutsu',message:'Segmen 2/3 · langkah 5/8'});
+    Object.assign(data,{lease,warning:'lease-'+lease,title:'Akatz',message:'Segmen 2/3 · langkah 5/8'});
     handlers.push({data:{json:()=>data},waitUntil});await done;
     const {options}=notices.at(-1);
     assert.equal(options.actions?.length??0,0);
@@ -3080,4 +3150,28 @@ test('direct E rejects any foreign node, changed port, caption, grid or timeline
   const {graph:wide}=texturePlan({...directInputs,photoWidth:4096,photoHeight:1024});
   assert.deepEqual([wide[33].inputs.width,wide[33].inputs.height],[1920,480]);
   assert.equal(wide[32].inputs.top+wide[32].inputs.bottom,1088-480);
+});
+
+test('removing a retired graph preserves MP4s, history, live leases and Akatz graphs on restart',t=>{
+  const dir=root(t), options={dir,provider:{}};
+  const jobs=createVastJobs(options);
+  const retired={revision:'openjutsu-advanced-standard.1+vast-rife60.2'};
+  const old=jobs.createQuote({...quote(),spec:retired});
+  const pending=jobs.createQuote({...quote(),spec:retired});
+  const current=jobs.createQuote({...quote(),spec:{revision}});
+  const video=path.join(dir,old.id,'output.mp4');
+  const marker=path.join(dir,'.oj-availability-15800-500-500-140-800-13-0.95-v3');
+  fs.writeFileSync(marker,'');
+  fs.writeFileSync(video,'keep');
+  jobs.save(pending,{started:Date.now(),state:'boot'});
+  jobs.save(old,{started:Date.now()-70000,releasedAt:Date.now(),state:'done'});
+  for(let i=0;i<2;i++){
+    const next=createVastJobs(options);
+    assert.equal(fs.existsSync(marker),false);
+    assert.equal(fs.existsSync(path.join(dir,old.id,'graph.json')),false);
+    assert.equal(next.get(old.id).state,'done');
+    assert.equal(fs.readFileSync(video,'utf8'),'keep');
+    assert.deepEqual(next.graph(pending),{});
+    assert.deepEqual(next.graph(current),{});
+  }
 });

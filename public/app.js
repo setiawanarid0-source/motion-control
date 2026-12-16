@@ -307,15 +307,11 @@ function renderVideoPreview(file){
   state.videoDuration=0;
   p.classList.toggle('active',!!file);
   if(!file){p.innerHTML='';updateEstimates();return;}
-  // OpenJutsu stages the untouched file. Only the rented worker inspects it.
-  const oj=state.workflow==='vastOpenJutsu';
-  const preview=oj?'<span class="vast-oj-video">Video dipilih</span>':
-    `<video src="${URL.createObjectURL(file)}" muted playsinline preload="metadata"></video>`;
+  const preview=`<video src="${URL.createObjectURL(file)}" muted playsinline preload="metadata"></video>`;
   p.innerHTML=preview+`<div class="media-overlay"><div><strong>${escapeHtml(file.name)}</strong><small id="videoFileMeta">${fileSize(file.size)}</small></div><button class="remove-media" aria-label="Hapus video" data-remove="video">×</button></div>`;
-  if(oj)return;
   const v=p.querySelector('video');
   v.onloadedmetadata=()=>{
-    if(state.video!==file || !v.isConnected || state.workflow==='vastOpenJutsu')return;
+    if(state.video!==file || !v.isConnected)return;
     state.videoDuration=v.duration||0;
     window.vantaVast?.videoReady(file,state.videoDuration);
     $('#videoFileMeta').textContent=`${fileSize(file.size)} · ${fmtTime(v.duration)}`;
@@ -337,7 +333,7 @@ function updateGenerate(){
   // upload/submission is exclusive. Accepted tasks continue in History.
   const ready=Boolean((state.workflow==='rife60'||state.image)&&state.video&&hasReadyRunningHubAccount()&&
     !state.submission);
-  $('#generateBtn').disabled=!ready || ['vastAkatzE3','vastOpenJutsu'].includes(state.workflow)||(state.workflow==='runninghubE60'&&!!state.savingCanvas);
+  $('#generateBtn').disabled=!ready || state.workflow==='vastAkatzE3'||(state.workflow==='runninghubE60'&&!!state.savingCanvas);
   if(!state.submission)$('#generateBtn').querySelector('span:first-child').textContent=
     state.workflow==='rife60'?'Interpolasi 60 FPS':state.workflow==='runninghubE60'?'Generate di RunningHub · 60 FPS':'Generate motion';
 }
@@ -636,7 +632,7 @@ async function resumeSubmission(){
   if(id)trackSubmission(id);
 }
 async function generate(){
-  if(['vastAkatzE3','vastOpenJutsu'].includes(state.workflow))return;
+  if(state.workflow==='vastAkatzE3')return;
   if((state.workflow!=='rife60'&&!state.image)||!state.video||state.submission)return;
   if(!hasReadyRunningHubAccount()){
     toast('Akun RunningHub belum siap. Periksa status akun di Pool.',true);
@@ -1331,24 +1327,18 @@ function initDropzone(label,input,kind){label.addEventListener('dragover',e=>{e.
 $$('.nav-item').forEach(b=>b.onclick=()=>switchView(b.dataset.view));$('#menuBtn').onclick=()=>$('#sidebar').classList.toggle('open');
 $$('.workflow-card').forEach(b=>b.onclick=()=>{
   $$('.workflow-card').forEach(x=>{x.classList.remove('selected');x.setAttribute('aria-pressed',String(x===b));});
-  const wasOj=state.workflow==='vastOpenJutsu';
   b.classList.add('selected'); state.workflow=b.dataset.workflow;
-  const oj=state.workflow==='vastOpenJutsu';
-  const vast=oj || state.workflow==='vastAkatzE3';
+  const vast=state.workflow==='vastAkatzE3';
   $('#runningHubControls').hidden=vast;
   $('#runningHubResult').hidden=vast;
   $('#vastControls').hidden=!vast;
-  window.vantaVast?.select(vast,oj);
-  if(state.video && wasOj!==oj){
-    renderVideoPreview(state.video);
-    bindMediaRemoval();
-  }
-  $('#videoFormats').textContent='MP4, MOV, WEBM · maks. '+(oj?'512':'100')+' MB';
+  window.vantaVast?.select(vast);
+  $('#videoFormats').textContent='MP4, MOV, WEBM · maks. 100 MB';
   const videoOnly=state.workflow==='rife60';
   $('#imageDrop').classList.toggle('hidden',videoOnly);
   // One-video mode fills the media panel rather than leaving a blank image column.
   $('#videoDrop').style.gridColumn=videoOnly?'1 / -1':'';
-  $('#mediaRequirements').textContent=oj?'Satu foto dan video 0,25–120 detik':videoOnly?'Cukup satu video dengan FPS ≤60 · gambar tidak diperlukan':'Kedua file wajib diisi';
+  $('#mediaRequirements').textContent=videoOnly?'Cukup satu video dengan FPS ≤60 · gambar tidak diperlukan':'Kedua file wajib diisi';
   $('#videoDrop').querySelector('strong').textContent=videoOnly?'Source Video (≤60 FPS)':'Video Reference';
   $('#rifeNotice').classList.toggle('hidden',!videoOnly);
   $('#h3Notice').classList.toggle('hidden',state.workflow!=='minimaxH3');
@@ -1427,7 +1417,7 @@ window.vantaVast?.bindSources(()=>({photo:state.image,video:state.video}));
 $('#vastOpenPool').onclick=()=>switchView('vast-accounts');
 $('#vastOpenWorkflow').onclick=()=>{
   switchView('create');
-  if(!['vastAkatzE3','vastOpenJutsu'].includes(state.workflow))$('[data-workflow="vastAkatzE3"]').click();
+  if(state.workflow!=='vastAkatzE3')$('[data-workflow="vastAkatzE3"]').click();
 };
 const launchParams=new URLSearchParams(location.search);
 if(launchParams.get('view')==='history'){
@@ -1436,8 +1426,6 @@ if(launchParams.get('view')==='history'){
   switchView('vast-accounts');
 }else if(launchParams.get('workflow')==='runninghub-e60'){
   $('[data-workflow="runninghubE60"]').click();
-}else if(['openjutsu','vastOpenJutsu'].includes(launchParams.get('workflow'))){
-  $('[data-workflow="vastOpenJutsu"]').click();
 }else if(['akatz-relay','vastAkatzE3'].includes(launchParams.get('workflow'))){
   $('[data-workflow="vastAkatzE3"]').click();
 }

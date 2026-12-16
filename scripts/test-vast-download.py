@@ -1,4 +1,4 @@
-"""Exercise the worker offline. Media integration tests use the local FFmpeg, Pillow and NumPy."""
+"""Exercise the production downloader without network or third-party dependencies."""
 import hashlib
 import os
 import sys
@@ -181,42 +181,20 @@ class RenderProcessTest(unittest.TestCase):
             self.assertNotIn('VANTA_RELAY_EXPORT',env)
             self.assertNotIn('VANTA_PHOTO_CROP',env)
 
-    def test_openjutsu_uses_advanced_loop_and_only_reads_the_verified_export(self):
-        bundle = Path(__file__).resolve().parents[1] / 'vast/openjutsu'
-        files = {k:(bundle/k).read_text() for k in ['__init__.py', 'engine.py', 'media.py', 'advanced.api.json']}
-        manifest = {'spec':{'revision':'openjutsu-advanced-standard.1+vast-rife60.1'},
-                    'openjutsu':{'repos':worker.json.loads((bundle/'sources.json').read_text()), 'files':files},
-                    'gpuCount':1,'memoryProfile':'disk','graph':worker.json.loads(files['advanced.api.json'])}
-        manifest['openjutsu']['repos'] = {key:manifest['openjutsu']['repos'][key] for key in ['swap','loop','prompt','kj','vfi']}
-        with patch.object(worker,'COMFY',self.work/'ComfyUI'):
-            worker.install_oj(manifest)
-            self.assertEqual((worker.COMFY/'custom_nodes/openjutsu_rife60/media.py').read_text(), files['media.py'])
-            flags=worker.memory_flags(manifest)
-            for dep in ['ComfyUI-VFI','openjutsu_rife60','comfyui-h3-oneclick-swap','ComfyUI-MiniMaxH3-Context-Loop']:
-                self.assertIn(dep,flags)
-            self.assertNotIn('h3-relay',flags)
-            self.assertNotIn('vanta_compact',flags)
-            Path(worker.render_env(manifest)['VANTA_OJ_PLAN']).write_text('3')
-            final=worker.COMFY/'output/OpenJutsu60/final.mp4'
-            final.parent.mkdir(parents=True)
-            final.write_bytes(b'fixture')
-            proc,ws=Mock(),Mock()
-            proc.poll.return_value=None
-            def packet(kind,node,**kw):
-                return worker.json.dumps({'type':kind,'data':dict(prompt_id='oj',node=node,**kw)})
-            ws.recv.side_effect=[packet('executing','73'),packet('executing','81.0.0.73',display_node='73'),
-                                 packet('progress','81.0.0.73',value=6,max=6),packet('executing','84'),
-                                 packet('progress','84',value=7200,max=7200),packet('executing',None)]
-            output={'type':'output','subfolder':'OpenJutsu60','filename':'final.mp4'}
-            success={'oj':{'status':{'status_str':'success'},'outputs':{'84':{'images':[output]}}}}
-            with patch.dict(sys.modules,{'websocket':Mock(WebSocketTimeoutException=TimeoutError,WebSocketException=ConnectionError)}), \
-                    patch.object(worker.time,'monotonic',side_effect=range(10,500,10)), \
-                    patch.object(worker,'local',side_effect=[{},success]),patch.object(worker,'event') as emit:
-                self.assertEqual(worker.await_output('oj',manifest['graph'],'client',proc,ws,relay_segments=2),final)
-            self.assertEqual([c.args[0] for c in emit.call_args_list],['render','render','render','rife','rife'])
-            second=emit.call_args_list[2].kwargs['progress']
-            self.assertEqual((second['segment'],second['segments'],second['value']),(2,3,6))
-            self.assertEqual(emit.call_args_list[-1].kwargs['progress']['value'],7200)
+    def test_direct_e_market_uses_existing_profiles_without_host_ram_or_core_counts(self):
+        for compact, reserve in [(True, '2'), (False, '1')]:
+            with self.subTest(compact=compact):
+                manifest = {'spec': {'directE': True, 'classMarket': True, 'native1080': True},
+                            'memoryProfile': 'disk', 'compact16': compact, 'gpuCount': 1,
+                            'hostRamGiB': None, 'cpuCores': None}
+                flags = worker.memory_flags(manifest)
+                self.assertEqual(flags[flags.index('--reserve-vram') + 1], reserve)
+                self.assertIn('vanta_compact', flags)
+                self.assertIn('H3-Motion-Context', flags)
+                self.assertIn('ComfyUI-VFI', flags)
+                env = worker.render_env(manifest)
+                self.assertNotIn('VANTA_RIFE_GPU', env)
+                self.assertGreaterEqual(int(env['VANTA_FFMPEG_THREADS']), 1)
 
     def test_relay_loops_use_scoped_nodes_and_distinct_progress(self):
         graph = {'sample': {'class_type':'SamplerCustomAdvanced'},'plan':{'class_type':'H3RelayWindowPlan'}}
@@ -269,194 +247,6 @@ class RenderProcessTest(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, 'kode 7, node 1011.*VRAM') as error:
                 worker.await_output('test', {'1011':{'class_type':'SamplerCustomAdvanced'}}, 'client', proc, ws)
             self.assertNotIn('SECRET', str(error.exception))
-
-
-class OpenJutsuWorkerTest(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.work = Path(tmp.name)
-        self.folder = self.work / 'ComfyUI/input'
-        self.folder.mkdir(parents=True)
-        self.manifest = {'spec': {'revision': worker.OJ_CURRENT, 'openJutsu': True, 'resolution': '1080p'},
-                         'gpuCount': 1, 'photo': {'sha256': 'a'}, 'video': {'sha256': 'b'},
-                         'models': [{'url': 'unused', 'path': 'unused', 'sha256': 'c'}]}
-        for key, val in [('WORK', self.work), ('COMFY', self.folder.parent), ('_stats', {}),
-                         ('_oj', None), ('_resources', None)]:
-            p = patch.object(worker, key, val)
-            p.start()
-            self.addCleanup(p.stop)
-        worker._oj = worker.OjMeasurements()
-
-    def test_cuda_failure_stops_before_reference_or_model_downloads(self):
-        for failure, message in (
-                (worker.subprocess.CalledProcessError(10, 'probe'), 'tidak tersedia'),
-                (worker.subprocess.CalledProcessError(11, 'probe'), 'Compute Capability 8.0'),
-                (worker.subprocess.CalledProcessError(12, 'probe'), 'komputasi CUDA'),
-                (worker.subprocess.TimeoutExpired('probe', 60), '60 detik')):
-            with self.subTest(message=message), patch.object(worker, 'download') as download, \
-                    patch.object(worker, 'ensure_tools') as install, patch.object(worker, 'event'), \
-                    patch.object(worker, 'start_stage') as start, patch.object(worker, 'run', side_effect=failure):
-                with self.assertRaisesRegex(RuntimeError, message):
-                    worker.setup(self.manifest)
-                start.assert_called_once_with('cuda')
-                self.assertEqual(worker._oj.stage, 'hardware')
-                install.assert_not_called()
-                download.assert_not_called()
-
-    def test_bad_input_prevents_public_downloads(self):
-        with patch.object(worker, 'download') as download, patch.object(worker, 'ensure_tools'), \
-                patch.object(worker, 'run'), patch.object(worker, 'inspect_oj', side_effect=ValueError('bad video')), \
-                patch.object(worker, 'start_stage'), patch.object(worker, 'event'):
-            with self.assertRaisesRegex(ValueError, 'bad video'):
-                worker.setup(self.manifest)
-        self.assertEqual([(c.args[1].name,c.args[3]) for c in download.call_args_list],
-                         [('photo.png',True),('guide.mp4',True)])
-        worker._oj.failed('bad video')
-        values = worker._oj.snapshot()['ojMetrics']
-        self.assertEqual(values['failureCode'], 'validation')
-        self.assertTrue(values['inputMs'] > 0 and values['probeMs'] > 0)
-        self.assertNotIn('modelMs', values)
-
-    def test_sampler_observations_are_cumulative_and_reconnect_is_partial(self):
-        obs = worker._oj
-        with patch.object(worker.time,'monotonic', side_effect=[2,5,6,7,9,12]):
-            obs.executing('SAM3_VideoTrack')
-            obs.executing('SamplerCustomAdvanced')
-            obs.step(1)
-            obs.step(2)
-            obs.executing('SamplerCustomAdvanced')
-            obs.gap()
-            obs.executing('OJRife60Export')
-        obs.observe_resources({'ramMiB':4200,'freeDiskMiB':1000,'gpus':[{'use':90,'usedMiB':20000}]})
-        obs.observe_resources({'ramMiB':4000,'freeDiskMiB':800,'gpus':[{'use':80,'usedMiB':22500}]})
-        worker._stats['bytes'] = 25_000_000
-        obs.model_start = 1
-        obs.update(modelMs=2000)
-        with patch.object(http, 'post') as post:
-            worker.event('failed', 'CUDA out of memory')
-        values = post.call_args.kwargs['json']['ojMetrics']
-        self.assertEqual(values, obs.snapshot()['ojMetrics'])
-        self.assertEqual(values['failureCode'], 'vram')
-        self.assertEqual((values['samSegmentsMs'],values['h3SegmentsMs'],values['h3StepsMs']),
-                         ([3000],[4000],[1000,1000]))
-        self.assertTrue(values['samplesPartial'])
-        self.assertEqual((values['peakRamMiB'],values['diskUsedMiB'],values['peakVramMiB'],
-                          values['peakGpuPercent'],values['downloadMbps']),(4200,200,22500,90,100))
-
-    def test_plan_confirmation_is_required_before_transfer(self):
-        output = self.work / 'render.mp4'
-        output.write_bytes(b'fixture')
-        with patch.object(worker,'fetch_manifest',return_value=self.manifest), patch.object(worker,'setup'), \
-                patch.object(worker,'device_report',return_value={}), patch.object(worker,'sample_memory'), \
-                patch.object(worker,'render',return_value=output),patch.object(http,'post'), \
-                patch.object(worker,'deliver') as deliver:
-            with self.assertRaisesRegex(RuntimeError, 'Rencana OpenJutsu'):
-                worker.run_job()
-            deliver.assert_not_called()
-        self.assertFalse((self.work / 'final.mp4').exists())
-        worker._oj.report_path.write_text('{"ojInput":{"frames":12,"h3Segments":1}}')
-        with patch.object(http,'post',side_effect=[Reply(503,[]), Reply(204,[])]) as post, \
-                patch.object(worker.time,'sleep'):
-            worker.confirm_oj_input()
-            self.assertEqual(post.call_count,2)
-            self.assertEqual(post.call_args.kwargs['json']['ojInput']['frames'],12)
-            self.assertTrue(post.call_args.kwargs['json']['ojMetrics']['samplesPartial'])
-        with patch.object(http,'post',return_value=Reply(400,[])) as post:
-            with self.assertRaises(RuntimeError):
-                worker.confirm_oj_input()
-            self.assertEqual(post.call_count,1)
-
-    def test_header_limits_audio_rotation_and_disk(self):
-        guide = self.folder / 'guide.mp4'
-        guide.write_bytes(b'mov')
-        def inspect(duration='120', size=(1920,1080), free=150*10**9):
-            video = dict(codec_type='video',width=size[0],height=size[1],side_data_list=[{'rotation':90}],
-                         avg_frame_rate='30000/1001')
-            header = {'streams':[video, {'codec_type':'audio'}],'format':{'duration':duration}}
-            with patch.object(worker,'photo_dimensions',return_value=(96,64)), \
-                    patch.object(worker.shutil,'disk_usage',return_value=Mock(free=free)), \
-                    patch.object(worker.subprocess,'run',return_value=Mock(stdout=worker.json.dumps(header))) as run:
-                worker.inspect_oj(self.manifest)
-                cmd = run.call_args.args[0]
-                self.assertNotIn('-count_frames',cmd)
-                self.assertEqual(cmd[cmd.index('-f') + 1], 'matroska' if guide.read_bytes()[:4] == bytes.fromhex('1a45dfa3') else 'mov')
-        inspect()
-        guide.write_bytes(bytes.fromhex('1a45dfa3'))
-        inspect()
-        m = worker._oj.snapshot()['ojMetrics']
-        self.assertEqual((m['duration'],m['sourceWidth'],m['sourceHeight'],m['hasAudio']),(120,1080,1920,True))
-        self.assertNotIn('sourceFrames',m)
-        self.assertAlmostEqual(m['sourceFps'],30000/1001)
-        for duration in ('120.0001','0.2499'):
-            with self.assertRaisesRegex(ValueError,'Durasi'):
-                inspect(duration)
-        with self.assertRaisesRegex(ValueError,'Dimensi'):
-            inspect(size=(64,63))
-        with self.assertRaisesRegex(ValueError,'Rasio'):
-            inspect(size=(4096,64))
-        with self.assertRaisesRegex(ValueError,'disk'):
-            inspect(size=(3840,2160))
-
-    def test_webm_uses_video_duration_instead_of_audio_padding(self):
-        (self.folder / 'guide.mp4').write_bytes(bytes.fromhex('1a45dfa3'))
-        track = dict(codec_type='video', width=96, height=64, start_time='0.007',
-                     tags={'DURATION':'00:02:00.007000000', 'private':'not copied'})
-        header = {'streams':[{'codec_type':'audio'}, track], 'format':{'duration':'120.015'}}
-        with patch.object(worker, 'photo_dimensions', return_value=(96,64)), \
-                patch.object(worker.shutil, 'disk_usage', return_value=Mock(free=140*10**9)), \
-                patch.object(worker.subprocess, 'run', side_effect=lambda *a, **kw: Mock(stdout=worker.json.dumps(header))):
-            worker.inspect_oj(self.manifest)
-            probe = worker.json.loads((self.work / 'oj-probe.json').read_text())
-            self.assertEqual(probe['streams'][1]['duration'], '120')
-            self.assertNotIn('private', str(probe))
-            self.assertEqual(worker._oj.snapshot()['ojMetrics']['duration'], 120)
-            for tag in ('00:02:00.008000000', 'not a duration'):
-                track['tags']['DURATION'] = tag
-                with self.assertRaisesRegex(ValueError, 'Durasi'):
-                    worker.inspect_oj(self.manifest)
-
-    @unittest.skipUnless(all(worker.shutil.which(n) for n in ('ffmpeg', 'ffprobe')) and
-                         all(worker.importlib.util.find_spec(n) for n in ('numpy','PIL')),
-                         'requires FFmpeg, Pillow and NumPy')
-    def test_media_preflight_single_decode_and_60fps_export_without_gpu(self):
-        from PIL import Image
-        from vast.openjutsu import engine, media
-        photo, guide = self.folder / 'photo.png', self.folder / 'guide.mp4'
-        exif = Image.Exif()
-        exif[274] = 6
-        Image.new('RGB',(96,64)).save(photo,'JPEG',exif=exif)
-        self.assertEqual(worker.photo_dimensions(photo),(64,96))
-        worker.run(['ffmpeg','-nostdin','-v','error','-f','lavfi','-i','color=red:size=96x64:rate=24',
-                    '-t','0.5','-threads','1',guide])
-        with patch.object(worker.shutil,'disk_usage',return_value=Mock(free=150*10**9)):
-            worker.inspect_oj(self.manifest)
-        env = worker.render_env(self.manifest)
-        header = worker.json.loads(Path(env['VANTA_OJ_PROBE']).read_text())
-        with patch.object(media.sp,'check_output',side_effect=AssertionError('redundant probe')):
-            src = media.Source(guide,self.work,metadata=header)
-        self.addCleanup(src.close)
-        self.assertEqual((src.count,src.target,src.info.audio),(12,30,False))
-        self.assertEqual(src.pcm().shape,(1,2,src.samples))
-        photo_tensor = Mock(shape=(1,96,64,3))
-        photo_tensor.detach().cpu().contiguous().numpy().tobytes.return_value = b'photo'
-        planner = Mock()
-        planner.return_value.build.return_value = ('{"shots":[{"length":22}]}',1632,1088,'id','','','')
-        with patch.dict(os.environ,env),patch.object(engine,'catalog',return_value={'H3AdvancedSwapPlan':planner}):
-            engine._publish(decodeMs=100)
-            engine.OJPlan120().build(src,photo_tensor,roles='')
-        snapshot = worker._oj.snapshot()
-        self.assertEqual(snapshot['ojMetrics']['decodeMs'],100)
-        self.assertEqual(snapshot['ojInput'],dict(sourceWidth=96,sourceHeight=64,photoWidth=64,photoHeight=96,
-                          sourceFps=24,sourceFrames=12,duration=.5,hasAudio=False,frames=12,outputFrames=30,
-                          width=1632,height=1088,h3Segments=1,h3ModelFrames=22,h3Padding=10,peakFrames=22))
-        timing = {}
-        final = media.export(src,guide,self.work / 'output.mp4',lambda a,b,t:a,timings=timing)
-        self.assertEqual((final.rate,final.count,final.audio),(60,30,False))
-        self.assertGreaterEqual(timing['exportMs'],timing['rifeMs'] + timing['encodeMs'])
-        Image.new('RGB',(63,64)).save(photo)
-        with self.assertRaisesRegex(ValueError,'foto'):
-            worker.inspect_oj(self.manifest)
 
 
 class DownloadTest(unittest.TestCase):

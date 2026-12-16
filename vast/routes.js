@@ -8,22 +8,19 @@ import { pipeline } from 'node:stream/promises';
 import { confirmed, createDelivery, canReceiveOutput } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MAX_HOUR, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
-import { bad, createVastJobs, RETENTION } from './jobs.js';
+import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
+import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
+import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import { ojMinimum } from './oj-market.js';
 import {textureDelivery} from './texture-e.js';
-import {ojRevision,priorOJ,isOJ,ojRecipe,ojSettings,ojDelivery,ojManifest,prepareOJ} from './openjutsu.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
 
 const packages = JSON.parse(fs.readFileSync(new URL('./runtime/deps.json',import.meta.url),'utf8'));
 const workerFile = fileURLToPath(new URL('./worker.py',import.meta.url));
-const mediaUpload=mb=>multer({dest:os.tmpdir(),limits:{fileSize:mb*1024**2,files:2,fields:6}})
+const upload=multer({dest:os.tmpdir(),limits:{fileSize:100*1024**2,files:2,fields:6}})
   .fields([{name:'photo',maxCount:1},{name:'video',maxCount:1}]);
-const standardUpload=mediaUpload(100),ojUpload=mediaUpload(512);
-const upload=(req,res,next)=>(req.query.workflow==='openjutsu'?ojUpload:standardUpload)(req,res,next);
 const errorHandler = (err,req,res,next) => {
   if (res.headersSent) return next(err);
   const status = err instanceof multer.MulterError ? 413 : Number(err.status) || 500;
@@ -64,8 +61,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   const notifications=createRentalNotifications(dir,origin);
   async function preflight(j) {
     ready();
-    // Reserve for the largest supported MP4 until the worker reports the actual dimensions.
-    if(!canReceiveOutput(dir,j.spec.unprobed?{width:1088,height:4096,outputFrames:7200}:j.spec))
+    if(!canReceiveOutput(dir,j.spec))
       throw bad('GPU belum disewa. Ruang penerimaan MP4 di Vanta tidak cukup untuk estimasi video ini.',409);
     // Check both object receipts again without downloading the user's media.
     // The worker independently hashes the downloaded bytes before generation.
@@ -105,9 +101,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if (!['GET','HEAD'].includes(req.method) && req.headers['sec-fetch-site']==='cross-site') return res.sendStatus(403);
     next();
   });
-  owner.get('/openjutsu/history',(req,res)=>res.json(jobs.ojHistory({limit:req.query.limit,offset:req.query.offset})));
   owner.get('/status',(_req,res)=>res.json({configured:configured(),storage:media.ready && results.ready,
-    origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision,openJutsuRevision:ojRevision}));
+    origin:Boolean(origin),canSaveKey:Boolean(env.APP_MASTER_KEY && !env.VAST_API_KEY),revision}));
   // This is separate from readiness and pricing. A restricted billing key must not block rendering.
   function creditIssue(reason) {
     if(reason?.providerStatus===403)return 'denied';
@@ -166,24 +161,26 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   // Old uploads are immutable. Avoid re-downloading and decoding them
   // for each follow-up scan. No bytes or credentials enter this cache.
   const restored=new WeakMap();
-  function settings(req){
-    const name=req.body?.workflow??req.query.workflow;
-    if(name==null||name==='akatz')return null;
-    if(name!=='openjutsu')throw bad('Workflow Vast.ai tidak dikenal.');
-    try{return ojSettings(req.body);}catch(error){throw bad(error.message);}
+  function checkWorkflow(req){
+    if([req.query.workflow,req.body?.workflow].some(name=>name!=null && name!=='akatz'))
+      throw bad('Workflow Vast.ai tidak dikenal.');
   }
-  function checkOjPriceFields(body){
-    // An old tab may still send a spending limit. Never silently ignore it.
-    if([body?.maxBudget,body?.maxHour].some(v=>v!=null && String(v).trim()))
-      throw bad('Formulir OpenJutsu sudah diperbarui. Muat ulang halaman dan pilih GPU lagi.',409);
+  function requireMarket(req){
+    checkWorkflow(req);
+    const {workflow,classMarket,autoExtend,maxHour,maxBudget}=req.body ?? {};
+    // A stale page may still submit a spending cap or a different lease policy.
+    // Do not silently replace those terms or reuse an old approval.
+    if(workflow!=='akatz' || classMarket!==true || autoExtend!==true ||
+        [maxHour,maxBudget].some(v=>v!=null && String(v).trim()))
+      throw bad('Pengaturan sewa berubah. Muat ulang halaman dan pilih GPU lagi.',409);
   }
-  async function planFor(src,options){
-    if(options){
-      // Raw media stays in storage. Only the signed Vast worker probes it.
-      const plan=ojRecipe(options);
-      for(const key of ['inputBytes','photoName','videoName'])plan.spec[key]=src.spec[key];
-      return plan;
-    }
+  function akatzSource(id){
+    const src=jobs.source(id);
+    if(!akatzSpec(src.spec))
+      throw bad('Referensi dari workflow lain. Pilih foto dan video untuk Akatz.',410);
+    return src;
+  }
+  async function planFor(src){
     if(src.spec.revision===revision)return {spec:src.spec,graph:jobs.graph(src)};
     if(!restored.has(src)){
       const pending=restoreStagedMedia(src,media).catch(error=>{restored.delete(src);throw error;});
@@ -195,18 +192,17 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const photo=req.files?.photo?.[0], video=req.files?.video?.[0];
     let source;
     try {
-      const options=settings(req),limit=options?512:100;
-      if (!photo || !video || photo.size>20*1024**2 || video.size>limit*1024**2)
-        throw bad('Pilih foto sampai 20 MB dan video sampai '+limit+' MB.');
-      try { source=options?await prepareOJ(video,photo,options):await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
+      checkWorkflow(req);
+      if (!photo || !video || photo.size>20*1024**2 || video.size>100*1024**2)
+        throw bad('Pilih foto sampai 20 MB dan video sampai 100 MB.');
+      try { source=await prepare(video,photo); } catch(e) { throw bad(e.message,422); }
       const id=randomUUID(), expiry=Date.now()+RETENTION;
       const sizes=await Promise.all([fs.promises.stat(source.photo),fs.promises.stat(source.video)]);
       const spec={...source.spec,inputBytes:sizes[0].size+sizes[1].size,
         photoName:path.basename(photo.originalname).slice(0,160),videoName:path.basename(video.originalname).slice(0,160)};
-      spec.requirements=photoRequirements(spec);
       const receipts=await Promise.allSettled([
-        media.putFile(privateMediaKey('staged',id,expiry,'reference.bin'),source.photo,options?'application/octet-stream':'image/png'),
-        media.putFile(privateMediaKey('staged',id,expiry,'driving.bin'),source.video,options?'application/octet-stream':'video/mp4')
+        media.putFile(privateMediaKey('staged',id,expiry,'reference.bin'),source.photo,'image/png'),
+        media.putFile(privateMediaKey('staged',id,expiry,'driving.bin'),source.video,'video/mp4')
       ]);
       for (const r of receipts) if (r.status==='rejected') throw r.reason;
       const [reference,guide]=receipts.map(r=>r.value);
@@ -216,88 +212,54 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   function receipt(src){
-    return {id:src.id,...(isOJ(src.spec)?{openJutsu:true,unprobed:src.spec.unprobed,resolution:src.spec.resolution,native1080:src.spec.native1080,
-      photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),...(src.spec.revision===revision?{native1080:true,photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
+    return {id:src.id,...(src.spec.revision===revision?{native1080:true,photoWidth:src.spec.photoWidth,photoHeight:src.spec.photoHeight,width:src.spec.width,height:src.spec.height}:{}),expires:src.mediaExpires ?? src.created+RETENTION,duration:src.spec.duration,
       photoName:src.spec.photoName,videoName:src.spec.videoName};
   }
-  owner.get('/sources/:id',(req,res)=>res.json(receipt(jobs.source(req.params.id))));
+  owner.get('/sources/:id',(req,res)=>res.json(receipt(akatzSource(req.params.id))));
   owner.post('/sources',requireReady,upload,async(req,res)=>{
     res.status(201).json(receipt(await stageSource(req)));
   });
-  owner.post('/quotes',requireReady,upload,async(req,res)=>{
-    // Keep the former multipart route available to older tabs. Current clients send only the saved ID.
-    const src=req.is('multipart/form-data')?await stageSource(req):jobs.source(req.body?.sourceId);
-    const options=settings(req);
-    if(options){
-      checkOjPriceFields(req.body);
-      // Never apply new paid terms to a quote from an older page.
-      if(req.body?.autoExtend!==true)throw bad('Aturan perpanjangan OpenJutsu berubah. Muat ulang halaman dan cari GPU lagi.',409);
-    }
-    // Older clients explicitly rented by hourly rate alone. Never silently
-    // reinterpret their saved limit as an unlimited hourly search.
-    const hasBudget=!options && Object.hasOwn(req.body ?? {},'maxBudget');
-    const budget=String(req.body?.maxBudget ?? '').trim().replace(',','.');
-    const maxBudget=hasBudget?Number(budget):undefined;
-    if(hasBudget && (!['number','string'].includes(typeof req.body.maxBudget) ||
-        !/^(?:\d+|\d*\.\d{1,2})$/.test(budget) ||
-        !(maxBudget>0) || !Number.isSafeInteger(Math.round(maxBudget*100))))
-      throw bad('Isi anggaran total dalam USD dengan maksimal dua angka desimal.');
-    const hourly=String(req.body?.maxHour ?? '').trim().replace(',','.');
-    const maxHour=options?null:(hourly?Number(hourly):hasBudget?null:DEFAULT_MAX_HOUR);
-    const requested=req.body?.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
-    const maxMinutes=typeof requested==='string' && /^\d+$/.test(requested.trim())?Number(requested):requested;
-    if((req.body?.maxHour!=null && !['number','string'].includes(typeof req.body.maxHour)) ||
-        (hourly && (!/^\d*\.?\d+$/.test(hourly) || !Number.isFinite(maxHour) || maxHour<=0)))
-      throw bad('Masukkan tarif per jam lebih dari nol.');
-    if(!validLeaseMinutes(maxMinutes))
-      throw bad('Isi batas sewa dalam menit bulat, misalnya 60, 90 atau 120.');
-    const recent=Array.isArray(req.body?.recent)?req.body.recent.slice(-300).filter(x=>typeof x==='string' && /^\d{1,18}:[12]$/.test(x)):[];
-    // Only a new quote may change recipes. Keep running leases on their saved graph.
-    const {spec,graph}=await planFor(src,options);
-    // Validate the complete saved binding before searching, even if a quote
-    // was restored from a former release. No provider action on a mismatch.
-    if(isOJ(spec))ojDelivery(graph,spec);
-    else textureDelivery(graph,spec);
+  owner.post('/quotes',requireReady,async(req,res)=>{
+    requireMarket(req);
+    const src=akatzSource(req.body.sourceId);
+    const maxMinutes=req.body.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
+    if(!validLeaseMinutes(maxMinutes))throw bad('Isi waktu sewa awal dalam menit bulat, misalnya 60, 90 atau 120.');
+    // The server binds this pricing policy to a validated Akatz graph. A quote
+    // never mutates a cached source or a running lease for the same reference.
+    const plan=await planFor(src);
+    const spec={...plan.spec,classMarket:true},graph=plan.graph;
+    textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
-    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,maxHour,maxMinutes,null,recent,undefined,maxBudget);
+    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,null,maxMinutes);
     jobs.source(src.id);
     if(!offer){
-      if(watch && options && availability?.scan)console.info('OpenJutsu no match',JSON.stringify(availability.scan));
-      if(req.body?.includeAlternatives===true)return res.json({state:'no_match',maxHour,maxBudget,maxMinutes,alternatives,availability,
+      if(watch && availability?.scan)console.info('Akatz no match',JSON.stringify(availability.scan));
+      return res.json({state:'no_match',maxHour:null,maxMinutes,alternatives,availability,
         photoTarget:{native1080:spec.native1080,photoWidth:spec.photoWidth,photoHeight:spec.photoHeight,width:spec.width,height:spec.height,requirements:spec.requirements}});
-      if(options)throw bad('Belum ada GPU OpenJutsu yang memenuhi syarat. Coba lagi dengan referensi yang sama.',409);
-      throw bad('Belum ada GPU dengan transfer gratis dalam batas tarif ini. Anda bisa mencari lagi memakai referensi yang sama.',409);
     }
     const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
-      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour,maxBudget,maxMinutes,
-      autoExtend:!!options && req.body.autoExtend===true});
-    if(watch && options){
-      // Record the completed market read without logging the source, job or account.
+      mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour:null,maxMinutes,autoExtend:true});
+    if(watch){
       const scan=offer.comparison?.scan;
-      console.info('OpenJutsu offers',JSON.stringify({requests:scan?.requests,received:scan?.received,
-        compatible:scan?.compatible,partial:scan?.incomplete,
-        choices:choices.map(({vramClass,machineId,hour,name,diskBW,reliability,comparison})=>
-          ({vramClass,machineId,hour,gpu:name,diskBW,reliability,eligible:comparison?.eligible}))}));
+      console.info('Akatz offers',JSON.stringify({requests:scan?.requests,received:scan?.received,
+        compatible:scan?.compatible,partial:scan?.incomplete,diskGB:spec.requirements.diskGB,
+        choices:choices.map(({vramClass,machineId,hour,name,down,up,comparison})=>
+          ({vramClass,machineId,hour,gpu:name,down,up,eligible:comparison?.eligible}))}));
     }
     res.status(201).json({...jobs.publicJob(j),repeated});
   });
-  owner.post('/jobs/:id/generate',async(req,res)=>{ready();const selected=owned(req);
-    if(!selected.started && isOJ(selected.spec)){
-      checkOjPriceFields(req.body);
-      if(selected.spec.revision===priorOJ)throw bad('Versi OpenJutsu berubah. Cari GPU lagi dengan referensi tersimpan.',410);
-      if(req.body?.workflow!=='openjutsu')throw bad('Pilih OpenJutsu dan cari GPU lagi.',409);
-      if(selected.autoExtend!==true || req.body?.autoExtend!==true)
-        throw bad('Penawaran lama belum mencakup perpanjangan otomatis. Muat ulang halaman dan cari GPU lagi.',409);
-      const {role,resolution}=settings(req);
-      if(role!==selected.spec.role || resolution!==selected.spec.resolution)
-        throw bad('Pengaturan OpenJutsu berubah. Cari GPU lagi.',409);
-      ojDelivery(jobs.graph(selected),selected.spec);
-    }else if(!selected.started && req.body?.workflow==='openjutsu'){
-      throw bad('Penawaran ini untuk workflow lain. Cari GPU lagi.',409);
+  owner.post('/jobs/:id/generate',async(req,res)=>{
+    ready();
+    const selected=owned(req);
+    if(!selected.started){
+      if(!currentMarket(selected.spec) || selected.autoExtend!==true)
+        throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
+      requireMarket(req);
+      if(!Number.isSafeInteger(req.body.quoteVersion) ||
+          (req.body.refreshOnly!==true && !Number.isSafeInteger(req.body.offerId)))
+        throw bad('Pilih GPU dari penawaran terbaru.',409);
+      textureDelivery(jobs.graph(selected),selected.spec);
     }
-    if(!selected.started && !isOJ(selected.spec) && selected.spec.revision!==revision)
-      throw bad('Workflow sudah diperbarui ke Akatz Motion Control 1080p. Cari GPU lagi dengan referensi tersimpan.',410);
-    if(!selected.started && !isOJ(selected.spec))textureDelivery(jobs.graph(selected),selected.spec);
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
@@ -331,10 +293,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     heartbeat.unref();
     res.once('close',()=>{clearInterval(heartbeat);viewers.delete(res);});
   });
-  owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || j.state==='quoted' || j.state==='expired').filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
+  owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || (currentMarket(j.spec) && (j.state==='quoted' || j.state==='expired'))).filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment((isOJ(j.spec)?'Vanta-OpenJutsu-Advanced-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-E3-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment(([poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -370,16 +332,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
-    if(isOJ(j.spec))return res.json({
-      revision:j.spec.revision,packages,gpuCount:1,hostRamGiB:j.offer.ram??null,cpuCores:j.offer.cores??null,
-      downMbps:j.offer.down??null,
-      memoryProfile:MEMORY_PROFILE,compact16:false,spec:j.spec,...ojManifest(graph,j.spec,j.offer),
-      photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}
-    });
     const direct=j.spec.revision===revision;
     const toRun=direct?textureDelivery(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
-      memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:compact && j.offer.compact16,
+      memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
       graph:toRun,models:[poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });
@@ -392,35 +348,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   });
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob,progress=req.body?.progress;
-    jobs.event(j,req.body?.stage,String(req.body?.detail || ''),isOJ(j.spec)?{...progress,ojMetrics:req.body?.ojMetrics}:progress);
+    jobs.event(j,req.body?.stage,String(req.body?.detail || ''),progress);
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
     if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});
   });
-  worker.put('/:id/result',(req,res,next)=>{
-    if(req.vastJob.spec.unprobed)throw bad('Pengukuran referensi OpenJutsu belum diterima.',409);
-    next();
-  },delivery.receive);
+  worker.put('/:id/result',delivery.receive);
   worker.use(errorHandler);
-  // Check the installed search policy once on the studio volume. This uses
-  // only inventory reads, with no media, job creation or rental operation.
-  if(watch && !override && configured() && env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
-     env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78' && process.argv[1]?.endsWith('/server.js')){
-    setTimeout(async()=>{
-      const {vramMB,down,up,diskGB,computeCap,cuda,reliability}=ojMinimum;
-      const marker=path.join(dir,`.oj-availability-${vramMB}-${down}-${up}-${diskGB}-${computeCap}-${cuda}-${reliability}-v3`);
-      try{fs.writeFileSync(marker,'',{flag:'wx',mode:0o600});}catch{return;}
-      try{
-        const {spec}=ojRecipe();
-        const {choices=[],availability}=await findGpuOptions(provider,spec,null,DEFAULT_MINUTES);
-        console.info('OpenJutsu inventory check',JSON.stringify({
-          minimumVramMiB:vramMB,minimumMbps:{down,up},diskGB,computeCap,cuda,reliability,
-          options:choices.map(o=>({gpu:o.name,vram:o.vramClass,ramGiB:o.ram,down:o.down,up:o.up,hour:o.hour,
-            disk:o.disk,diskBW:o.diskBW,reliability:o.reliability,computeCap:o.computeCap,cuda:o.cuda,storageHour:o.storageHour,eligible:o.comparison?.eligible,
-            free:o.ingress===0 && o.egress===0})),
-          scan:choices[0]?.comparison?.scan ?? availability?.scan}));
-      }catch(e){console.warn('OpenJutsu inventory check failed',Number(e.providerStatus)||0);}
-    },5000).unref();
-  }
   if(watch){
     const poll=()=>{
       for (const j of jobs.list()){
@@ -438,5 +371,5 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     setInterval(()=>void poll().catch(()=>{}),20000).unref();
     void poll().catch(()=>{});
   }
-  return {owner,worker,jobs,revision,ojRevision,recover:delivery.recover};
+  return {owner,worker,jobs,revision,recover:delivery.recover};
 }
