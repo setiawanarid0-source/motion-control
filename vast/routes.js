@@ -381,6 +381,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob,progress=req.body?.progress;
     jobs.event(j,req.body?.stage,String(req.body?.detail || ''),progress);
+    if(j.spec?.visualProfile==='e-visual-1' && req.body?.stage==='render' && progress?.visualNodes){
+      const {photo,guide,joins}=progress.visualNodes;
+      if([photo,guide,joins].every(n=>Number.isSafeInteger(n) && n>=0 && n<=64))
+        console.info('Vanta Akatz visual graph',JSON.stringify({job:j.id.slice(0,8),
+          profile:j.spec.visualProfile,photo,guide,joins}));
+    }
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
     if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});
   });

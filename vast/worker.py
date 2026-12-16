@@ -1202,6 +1202,14 @@ def visual_graph(manifest, graph, catalog):
     return match_e_joins(updated, catalog)
 
 
+def visual_counts(graph):
+    """Only aggregate execution-graph counts, never media, prompts or user data."""
+    kinds = [node['class_type'] for node in graph.values()]
+    return {'photo': kinds.count('VantaEPhoto'),
+            'guide': kinds.count('VantaEGuide') + kinds.count('VantaEVideo'),
+            'joins': kinds.count('MiniMaxH3JoinMatch')}
+
+
 def prepare_export_audio(ready, frames):
     """Optional export-only AAC pass during H3. Publish atomically or let FFmpeg encode as before."""
     partial = ready.with_suffix('.partial.m4a')
@@ -1296,7 +1304,10 @@ def render(manifest):
         graph = hybrid_graph(manifest, catalog)
         graph = visual_graph(manifest, graph, catalog)
         start_stage('ready')
-        event('render')
+        if visual_e(manifest):
+            event('render', progress={'visualNodes': visual_counts(graph)})
+        else:
+            event('render')
         client = str(uuid.uuid4())
         # Subscribe before enqueueing so even a fast transition to RIFE is observed.
         import websocket

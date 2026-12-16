@@ -50,11 +50,7 @@ def prepare_motion_frame(rgb):
     Ambiguous, cropped and covered subjects can pass through unchanged.
     """
     import numpy as np
-    try:
-        from scipy import ndimage as nd
-        from PIL import Image
-    except ImportError:
-        return rgb
+    from PIL import Image
     H, W = rgb.shape[:2]
     if min(H, W) < 64 or rgb.ndim != 3 or rgb.shape[2] != 3 or rgb.dtype != np.uint8:
         return rgb
@@ -71,7 +67,22 @@ def prepare_motion_frame(rgb):
             & (green-blue > -.03*lum) & (red-blue > .13*lum))
     if warm.sum() < .06*h*w:
         return rgb
-    opened = nd.maximum_filter(nd.minimum_filter(warm, 3), 3)
+    # Keep the fine outline when it is clear. A second pass separates
+    # regions connected by a narrow color bridge (e.g. a crossing arm).
+    result = _localized_mark(rgb, small, warm, lum, 3)
+    kernel = 2 * round(.02 * min(w, h)) + 1
+    if result is rgb and kernel > 3:
+        return _localized_mark(rgb, small, warm, lum, kernel)
+    return result
+
+
+def _localized_mark(rgb, small, warm, lum, kernel):
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage as nd
+    h, w = warm.shape
+    H, W = rgb.shape[:2]
+    opened = nd.maximum_filter(nd.minimum_filter(warm, kernel), kernel)
     blobs, _ = nd.label(opened)
     counts = np.bincount(blobs.ravel())
     regions = [(counts[k], x.start, y.start, x.stop-x.start, y.stop-y.start, k)
@@ -128,7 +139,7 @@ def prepare_motion_frame(rgb):
         return rgb
     ink = ids == hits[0]
     yy, xx = np.nonzero(ink)
-    if (np.ptp(yy) < .11*bh or np.ptp(xx) < .085*bw or yy.mean() < .47*bh
+    if (np.ptp(yy) < .11*bh or np.ptp(xx) < .085*bw or yy.mean() < (.47 if kernel == 3 else .27)*bh
             or np.ptp(xx) > .62*bw or np.ptp(yy) > .73*bh):
         return rgb
     spread = float(l[ink].std()) / mid

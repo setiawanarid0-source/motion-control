@@ -445,6 +445,7 @@ class VisualJoinTest(unittest.TestCase):
 
     def test_execution_branches(self):
         nodes = dict(catalog(manifest()), VantaEPhoto={}, VantaEGuide={})
+        nodes.update(self.nodes)
         with patch.object(worker, 'cpu_limit', return_value=8), patch.object(worker, 'memory_limits', return_value=[64*1024**3]):
             for job in self.plans:
                 visitor = dict(job, spec=dict(job['spec'], visualProfile='e-visual-1'))
@@ -455,7 +456,11 @@ class VisualJoinTest(unittest.TestCase):
                     self.assertIs(worker.visual_graph(visitor, graph, {}), graph)
                     result = worker.visual_graph(visitor, graph, nodes)
                     self.assertEqual(json.dumps(graph), before)
-                    self.assertTrue(any(n['class_type'] == 'VantaEPhoto' for n in result.values()))
+                    counts = worker.visual_counts(result)
+                    self.assertEqual(counts['photo'], sum(n['class_type']=='ImagePadForOutpaint' for n in graph.values()))
+                    self.assertEqual(counts['guide'], sum(n['class_type']=='VHS_LoadVideo' for n in job['graph'].values()))
+                    self.assertEqual(counts['joins'], max(0,(job['spec']['frames']-39)//119))
+                    self.assertGreater(counts['photo'], 0)
                     self.assertTrue(any(n['class_type'] in ('VantaEGuide', 'VantaEVideo') for n in result.values()))
                     for key, node in graph.items():
                         target = result[key]
@@ -465,10 +470,11 @@ class VisualJoinTest(unittest.TestCase):
                             photo, port = target['inputs']['image']
                             self.assertEqual(port, 0)
                             self.assertEqual(result[photo], dict(class_type='VantaEPhoto', inputs={'image': node['inputs']['image']}))
-                        else:
+                        elif node['class_type'] not in ('MiniMaxH3MotionContext', 'LTXVSeparateAVLatent'):
                             self.assertEqual(node, target)
 
-def test_motion_guide_filter(prepare_motion_frame):
+
+def check_motion_guide_filter(prepare_motion_frame):
     """Synthetic numeric controls only. No media files or learned detectors."""
     import numpy as np
 
@@ -495,6 +501,15 @@ def test_motion_guide_filter(prepare_motion_frame):
     assert after > before + 4
     assert np.any(prepare_motion_frame(marked[:,::-1]) != marked[:,::-1])
     assert np.any(prepare_motion_frame(np.roll(marked, 20, 1)) != np.roll(marked, 20, 1))
+
+    # Narrow connection between an arm and the lower patch. No changes
+    # outside the target, even when a single connected component merges them.
+    bridged = original.copy()
+    bridged[180:230, :40] = [170, 135, 117]
+    bridged[220:225, 35:91] = [170, 135, 117]
+    bridged_result = prepare_motion_frame(bridged)
+    assert np.any(bridged_result[patch] != bridged[patch])
+    assert np.array_equal(bridged_result[~patch], bridged[~patch])
 
     quiet = [base, np.zeros_like(base), np.full_like(base, 178), marked[:146], marked[:62]]
     for value in ([55,55,55], [79,63,54], [79,79,60], [8,7,6]):
@@ -552,7 +567,7 @@ class VisualInputsTest(unittest.TestCase):
             self.skipTest('CPU image libraries installed in the worker image')
         import numpy as np
         from vast.e_visual import photo_detail, prepare_motion_frame
-        test_motion_guide_filter(prepare_motion_frame)
+        check_motion_guide_filter(prepare_motion_frame)
         y, x = np.indices((128, 128))
         base = np.full((128,128,3), 120., dtype=np.float32)
         step = base.copy()
