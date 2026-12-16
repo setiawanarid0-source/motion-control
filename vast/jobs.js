@@ -19,6 +19,7 @@ const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classM
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
+const unresolvedStates = new Set(['unavailable','blocked','missing']);
 const DECISION_LEAD = 5 * 60000;
 const EXTENSION = 10 * 60000;
 const SILENT_WARNING = 2 * 60000;
@@ -100,6 +101,24 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   if(removed)console.info('Retired Vast cache files removed',removed);
   const performance=createPerformanceHistory(dir,jobs.values());
+  // A probe can become unavailable after the first running observation.
+  // Keep that safety limit without claiming the host is still running.
+  function contactDeadline(j) {
+    if(j.state!=='boot' || j.lastWorker || j.verified)return Infinity;
+    const since=!j.fetchAt && j.startRequestedAt ? j.startRequestedAt : j.runningSince ?? j.unresolvedSince;
+    return since==null ? Infinity : since+FIRST_CONTACT_LIMIT;
+  }
+  function releaseCheckAt(j) {
+    const contact=contactDeadline(j);
+    const afterStart=j.startRequestedAt && !j.fetchAt;
+    return Math.min(j.deadline,afterStart?contact:Math.max(resumeChecksAt,contact));
+  }
+  function contactDetail(j) {
+    if(j.fetchAt)return 'Permintaan program render diterima, tetapi program belum mengirim kabar.';
+    const status=unresolvedStates.has(j.startup) || ['network','throttled'].includes(j.startup)
+      ? startupText(j.startup)+'. ' : '';
+    return status+'Vanta belum menerima permintaan program render dari mesin.';
+  }
   // Schedule release independently of the 20-second status poll and the browser.
   // The same timer handles approved extensions and automatic renewals.
   // An extension only moves the stop time of this instance. Never create a new one.
@@ -110,7 +129,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     timers.delete(j.id);
     if(!j.started || !j.deadline || j.releasedAt || terminal.has(j.state) || j.state==='unconfirmed')return;
     const fire=()=>{
-      if(clock()<j.deadline)return armRelease(j);
+      // A callback or a new loading phase can invalidate the contact deadline.
+      if(clock()<releaseCheckAt(j))return armRelease(j);
       if(renewDue(j))return;
       if(busy.has(j.id) || polling.has(j.id)){
         timers.set(j.id,setTimeout(fire,250).unref());
@@ -120,10 +140,13 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       // The regular monitor retries a failed release against the same instance.
       void reconcile(j).catch(()=>{});
     };
-    timers.set(j.id,setTimeout(fire,Math.min(2147483647,Math.max(0,j.deadline-clock()))).unref());
+    timers.set(j.id,setTimeout(fire,Math.min(2147483647,Math.max(0,releaseCheckAt(j)-clock()))).unref());
   }
   if(watch)for(const j of jobs.values())armRelease(j);
   function save(j, patch={}) {
+    const priorCheck=watch && j.started ? releaseCheckAt(j) : null;
+    if(j.unresolvedSince!=null && (patch.fetchAt!=null || patch.lastWorker!=null || patch.startRequestedAt!=null))
+      patch.unresolvedSince=null;
     if (patch.state && patch.state!==j.state) {
       const now=clock();
       if (j.phaseStarted!=null && timedPhases.has(j.state)) {
@@ -149,7 +172,8 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     fs.writeFileSync(path.join(root,'job.new'), JSON.stringify(j),{mode:0o600,flush:true});
     fs.renameSync(path.join(root,'job.new'),path.join(root,'job.json'));
     jobs.set(j.id,j);
-    if('deadline' in patch || patch.releasedAt || patch.state==='unconfirmed')armRelease(j);
+    if('deadline' in patch || patch.releasedAt || patch.state==='unconfirmed' ||
+       (priorCheck!=null && priorCheck!==releaseCheckAt(j)))armRelease(j);
     if(j.releasedAt && (patch.state || patch.releasedAt || patch.chargesAt))
       performance.record(j);
     if(j.started && (patch.state || patch.progress || patch.instance || patch.lastChargeQuery || patch.deadline || 'alertKind' in patch || patch.releaseAttempts || patch.startupAt || patch.preparation || patch.resources || patch.lastProbe)) onChange();
@@ -481,10 +505,13 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
         message:'Nyalakan mesin yang sama atau hentikan sewa. Batas waktu tetap berjalan. Biaya disk bisa tetap dikenakan.'};
       if(j.startRequestedAt && !j.fetchAt && (j.startUnconfirmed || clock()-j.startRequestedAt>=SILENT_WARNING))
         return {kind:'startup',at:j.startRequestedAt,title:'Menunggu konfirmasi Start',
-          message:'Vanta memeriksa mesin yang sama. Jika program belum terhubung 5 menit setelah Start, Vanta akan melepas GPU.'};
+          message:contactDetail(j)+' Jika program belum terhubung 5 menit setelah Start, Vanta akan melepas GPU.'};
       if(j.runningSince!=null && clock()-j.runningSince>=SILENT_WARNING)
         return {kind:'startup',at:j.runningSince,title:j.fetchAt?'Program belum selesai dimuat':'Program render belum terhubung',
-          message:'Mesin sudah aktif. Vanta meminta pelepasan jika program belum siap setelah 5 menit sejak mesin aktif.'};
+          message:contactDetail(j)+' Vanta akan meminta pelepasan GPU saat batas koneksi 5 menit tercapai.'};
+      if(j.unresolvedSince!=null && clock()-j.unresolvedSince>=SILENT_WARNING)
+        return {kind:'startup',at:j.unresolvedSince,title:'Status mesin belum terkonfirmasi',
+          message:contactDetail(j)+' Vanta akan meminta pelepasan GPU jika status tetap tidak jelas selama 5 menit.'};
       if(['image','disk','driver','throttled','blocked','network'].includes(j.startup))
         return {kind:'machine',at:j.startupAt,title:startupText(j.startup),message:'Periksa status mesin. Batas sewa tetap berlaku.'};
       if(clock()-j.started>=PROGRESS_WARNING)
@@ -523,6 +550,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function renewalBlock(j,now){
     if(!hasExtensionWindow(j))return 'Mesin tidak tersedia untuk 10 menit tambahan.';
     if(j.state==='boot'){
+      if(now>=contactDeadline(j))return 'Batas koneksi program render tercapai.';
       const active=['creating','scheduling','loading','starting','running','fetch'].includes(j.startup);
       return active && now-Math.max(j.lastProbe||0,j.fetchAt||0)<SILENT_WARNING &&
         now-(j.startupAt || j.started)<PROGRESS_WARNING ? null : 'Mesin belum menunjukkan aktivitas terbaru.';
@@ -602,6 +630,22 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,deliveredMs:deliveryElapsed(j),
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
   }
+  function enforceDeadlines(j) {
+    renewDue(j);
+    const now=clock();
+    if(now>=j.deadline && !j.verified && j.state!=='releasing'){
+      const limit=j.hostDeadline?'Batas ketersediaan mesin':j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
+      const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
+      save(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')});
+    }
+    if(now>=resumeChecksAt && j.monitorWorker && j.state==='setup' && j.lastWorker && now-j.lastWorker>=FIRST_CONTACT_LIMIT)
+      save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});
+    if(now>=contactDeadline(j) && now>=releaseCheckAt(j)){
+      const since=j.startRequestedAt && !j.fetchAt?' setelah Start':'';
+      const limit=j.unresolvedSince!=null?'pemeriksaan status mesin':'koneksi';
+      save(j,{state:'releasing',error:contactDetail(j)+' Batas '+limit+' 5 menit'+since+' tercapai. Vanta meminta pelepasan GPU.'});
+    }
+  }
   async function reconcile(j) {
     if (j.state === 'unconfirmed' && clock() - (j.orphanCheck || 0) < 300000) return;
     if (!j.started || terminal.has(j.state) || busy.has(j.id) || polling.has(j.id)) return;
@@ -610,15 +654,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       // Resume across a restart after S3 accepted the verified file but before the local receipt was committed.
       if (!j.upload && j.pendingProof && !j.verified && clock()<j.deadline && await resultExists(j))
         save(j,{verified:j.pendingProof,pendingProof:null,state:'releasing',error:null});
-      renewDue(j);
-      if (clock() >= j.deadline && !j.verified && j.state !== 'releasing') {
-        const limit=j.hostDeadline?'Batas ketersediaan mesin':j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
-        const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
-        save(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')});
-      }
-      if(clock()>=resumeChecksAt && j.monitorWorker && j.state==='setup' && j.lastWorker && clock()-j.lastWorker>=FIRST_CONTACT_LIMIT){
-        save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});
-      }
+      enforceDeadlines(j);
       if (!j.instance) {
         const matches = await provider.listLabel(j.label);
         if (!matches.length) {
@@ -629,51 +665,70 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
             save(j,{state:'unconfirmed',error:'Vast.ai belum menemukan sewa ini. Vanta tetap memeriksa nomor pemesanan.',orphanCheck:clock()});
           return;
         }
-        save(j,{instance:matches[0].id,pendingFirstStart:false,...(matches[0].actual_status==='running'?{runningSince:clock()}:{}),
+        save(j,{instance:matches[0].id,pendingFirstStart:false,...(machineState(matches[0])==='running' && j.runningSince==null && !j.lastWorker?{runningSince:clock()}:{}),
           ...(['renting','reconcile'].includes(j.state)?{state:'boot'}:{})});
+        enforceDeadlines(j);
       }
       if(j.state!=='releasing' && j.state!=='unconfirmed' && !j.verified &&
           (j.state==='boot' ? !j.lastProbe || clock()-j.lastProbe>=20000 : clock()-(j.lastProbe || j.started)>=60000)){
-        let rows,probeError;
-        try{rows=await provider.listLabel(j.label);}
-        catch(e){probeError=[401,403].includes(e.providerStatus)?'blocked':'unavailable';}
-        const instance=rows?.find(row=>row.id===j.instance);
+        const lastWorker=j.lastWorker,fetchAt=j.fetchAt;
+        let instance,probeError;
+        try{
+          if(j.state==='boot' && provider.probeInstance){
+            instance=await provider.probeInstance(j.instance,j.label);
+            if(instance!==null && (instance?.id!==j.instance || instance.label!==j.label)){
+              instance=undefined;
+              probeError='unavailable';
+            }
+          }else{
+            const rows=await provider.listLabel(j.label);
+            instance=rows.find(row=>row.id===j.instance);
+          }
+        }catch(e){probeError=[401,403].includes(e?.providerStatus)?'blocked':'unavailable';}
         const now=clock(),code=probeError || machineState(instance);
         const patch={lastProbe:now};
         // A live callback takes precedence over a stale marketplace snapshot.
         if(j.state==='boot' && !j.lastWorker && !j.fetchAt){
           if(['running','stopped','stopping','exited','offline','error'].includes(code) ||
-             ['stopped','stopping','exited','offline','error'].includes(instance?.cur_state) ||
+             ['running','stopped','stopping','exited','offline','error'].includes(instance?.cur_state) ||
              ['stopped','stopping','destroyed'].includes(instance?.intended_status))
             patch.pendingFirstStart=false;
-          patch.startup=code==='inactive' && j.startRequestedAt?'starting':code;
-          if(code==='running')patch.runningSince=j.runningSince ?? now;
-          else if(instance && ['creating','scheduling','loading'].includes(instance.actual_status))patch.runningSince=null;
+          // An unknown state must neither start the running clock nor leave
+          // a silent paid lease open until the full rental limit. A late
+          // snapshot cannot reset an already-expired clock.
+          if(unresolvedStates.has(code)){
+            patch.startup=code;
+            if(j.runningSince==null && !j.startRequestedAt)
+              patch.unresolvedSince=j.unresolvedSince ?? now;
+          }else if(now<releaseCheckAt(j)){
+            patch.startup=code==='inactive' && j.startRequestedAt?'starting':code;
+            if(j.unresolvedSince!=null)patch.unresolvedSince=null;
+            if(code==='running')patch.runningSince=j.runningSince ?? now;
+            else if(['creating','scheduling','loading','starting'].includes(code))patch.runningSince=null;
+          }
         }
         // Only an explicit paid rate on the confirmed lease warrants an
         // immediate release. A partial status response is not a price change.
-        if((j.spec.classMarket || j.spec.motionBytes) && instance?.label===j.label && hasPaidTransfer(instance) && !j.verified){
+        if((j.spec.classMarket || j.spec.motionBytes) && instance?.label===j.label && hasPaidTransfer(instance) && !j.verified && j.state!=='releasing'){
           patch.state='releasing';
           patch.error='Vast.ai melaporkan transfer berbayar. Vanta meminta pelepasan GPU.';
         }
         save(j,patch);
+        // The probe can straddle the cutoff, a cancellation or a worker callback.
+        // Re-read the job before any command, never act on its pre-probe state.
+        enforceDeadlines(j);
         if(canStart(j) && firstStartPending(j,instance)){
           try { await startExisting(j,j.instance,true); }
           catch { /* Cannot reconfirm the selected host. Keep manual Start available. */
             save(j,{pendingFirstStart:false});
           }
+          enforceDeadlines(j);
         }
-        if(!j.verified && j.state!=='releasing' && !probeError &&
+        if(!j.verified && j.state!=='releasing' && !probeError && lastWorker===j.lastWorker && fetchAt===j.fetchAt &&
             (['disk','image','driver'].includes(code) && j.state==='boot' && !j.fetchAt ||
             now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
-            ['exited','offline','stopped','error'].includes(instance.actual_status))))
+            ['exited','offline','stopped','error'].includes(code))))
           save(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
-      }
-      if (j.state==='boot' && !j.lastWorker && j.startRequestedAt && !j.fetchAt && clock()-j.startRequestedAt>=FIRST_CONTACT_LIMIT) {
-        save(j,{state:'releasing',error:'Program belum terhubung 5 menit setelah Start. Vanta meminta pelepasan GPU.'});
-      }
-      if (clock()>=resumeChecksAt && j.state==='boot' && !j.lastWorker && j.runningSince!=null && clock()-j.runningSince>=FIRST_CONTACT_LIMIT) {
-        save(j,{state:'releasing',error:'Program render tidak terhubung setelah 5 menit mesin aktif. Vanta meminta pelepasan GPU.'});
       }
       if (j.state==='releasing' || j.state==='unconfirmed' || j.verified) {
         await provider.destroy(j.instance);

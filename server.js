@@ -1761,6 +1761,13 @@ app.listen(PORT, '0.0.0.0', () => {
   console.log(`VANTA Motion Studio listening on :${PORT}`);
   if(process.env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
      process.env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78') {
+    // Allow the public domain to switch to this deployment before testing it.
+    const checkWorker=async remaining=>{
+      const ok=await vastStudio.checkWorkerRoute().catch(()=>false);
+      if(!ok && remaining>0)return setTimeout(()=>void checkWorker(remaining-1),15000).unref();
+      console.info('VANTA worker public download check',ok?'PASS':'FAIL');
+    };
+    setTimeout(()=>void checkWorker(2),15000).unref();
     void mp4Check.run('https://vanta-motion-studio-timer-production.up.railway.app')
       .catch(()=>console.warn('VANTA MP4 delivery check FAIL housekeeping'));
   }

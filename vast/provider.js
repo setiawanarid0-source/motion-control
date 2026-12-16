@@ -4,7 +4,7 @@ import {fitsGpu,fitsGpuQuote,gpuBands,gpuChoices,gpuReleaseSeconds,vramClass} fr
 import {valueOrder,matchReport} from './motion-choice.js';
 import {createHash} from 'node:crypto';
 import {photoRequirements,fitsPhotoHardware} from './photo-grid.js';
-import {bootstrap} from './startup.js';
+import {bootstrap,machineState} from './startup.js';
 import {estimateOffer, MEMORY_PROFILE} from './estimate.js';
 export {estimateOffer, MEMORY_PROFILE};
 const BASE = 'https://console.vast.ai/api/';
@@ -377,12 +377,12 @@ export function offerInfo(o, spec, minutes=DEFAULT_MINUTES, now=Date.now()) {
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], waitForSlot=delay) {
-  async function api(method, path, body) {
+  async function api(method, path, body, signal=AbortSignal.timeout(30000)) {
     const key = getKey();
     if (!key) throw Object.assign(Error('Hubungkan akun Vast.ai untuk mencari GPU.'), {status:503});
     let response;
     try {
-      response = await request(BASE + path, {method, redirect:'manual', signal:AbortSignal.timeout(30000),
+      response = await request(BASE + path, {method, redirect:'manual', signal,
         headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'}, ...(body?{body:JSON.stringify(body)}:{})});
     } catch (cause) {
       throw Object.assign(Error('Vanta gagal terhubung ke API Vast.ai.', {cause}), {status:502,providerIssue:'network'});
@@ -627,23 +627,49 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
     // Only our job capability is sent to the machine. No owner session, account key or bucket credentials.
     const data = await api('PUT','v0/asks/'+offer.id,{image:IMAGE,disk:offer.disk,label,runtype:'args',
       target_state:'running',cancel_unavail:true,env:'-e VANTA_JOB_URL='+callback+' -e VANTA_JOB_TOKEN='+token,
-      args:['python','-c',bootstrap]});
+      // Use one line with no whitespace. Hosts can normalize newlines in
+      // container arguments before execution. No credentials in the command.
+      args:['python3','-c',`exec(__import__('base64').b64decode('${Buffer.from(bootstrap).toString('base64')}'))`]});
     if (!Number.isSafeInteger(data.new_contract)) throw Error('Nomor instance belum dikonfirmasi Vast.ai.');
     return data.new_contract;
   }
-  async function listLabel(label) {
+  async function listLabel(label,signal) {
     const query = new URLSearchParams({select_filters:JSON.stringify({label:{eq:label}}),select_cols:'["id","label","actual_status","intended_status"]'});
     const basic=query.get('select_cols');
     query.set('select_cols',JSON.stringify([...JSON.parse(basic),'status_msg','cur_state','machine_id','dph_total','inet_down_cost','inet_up_cost']));
     let data;
-    try { data=await api('GET','v1/instances/?'+query); }
+    try { data=await api('GET','v1/instances/?'+query,undefined,signal); }
     catch(e) {
       if(![400,422].includes(e.providerStatus))throw e;
       query.set('select_cols',basic);
-      data=await api('GET','v1/instances/?'+query);
+      data=await api('GET','v1/instances/?'+query,undefined,signal);
     }
     if (!Array.isArray(data.instances)) throw Error('Daftar instance belum terkonfirmasi.');
     return data.instances.filter(x=>x.label === label && Number.isSafeInteger(x.id));
+  }
+  // The inventory list can lag during container creation. Look up the
+  // confirmed lease first, then cross-check ambiguous snapshots by label.
+  // Bound both reads together so a failing API cannot hold the release lock.
+  async function probeInstance(id,label) {
+    if(!Number.isSafeInteger(id) || id<=0 || !label)throw Error('Identitas sewa tidak valid.');
+    const budget=AbortSignal.timeout(8000);
+    let row,missing=false;
+    try {
+      const data=await api('GET','v0/instances/'+id,undefined,AbortSignal.timeout(4000));
+      const instance=data.instances;
+      if(instance?.id===id && instance.label===label){
+        row=instance;
+        if(hasPaidTransfer(row) || machineState(row)!=='unavailable')return row;
+      }
+    }catch(error){
+      if([401,403,429].includes(error.providerStatus))throw error;
+      missing=error.providerStatus===404 && error.providerCode==='not_found';
+    }
+    const match=(await listLabel(label,budget)).find(x=>x.id===id);
+    if(match)return match;
+    if(row)return row;
+    if(missing)return null;
+    throw Error('Status sewa Vast.ai belum terkonfirmasi.');
   }
   async function start(id) {
     if(!Number.isSafeInteger(id) || id<=0)throw Error('Nomor mesin tidak valid.');
@@ -702,5 +728,5 @@ export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], w
   }
   const charges=(id,start)=>instanceCharges(id,start,Date.now());
   const dailyCharges=now=>instanceCharges(null,now,now);
-  return {search,transferSummary,jobHistory,rent,listLabel,start,destroy,charges,accountCredit,dailyCharges};
+  return {search,transferSummary,jobHistory,rent,listLabel,probeInstance,start,destroy,charges,accountCredit,dailyCharges};
 }
