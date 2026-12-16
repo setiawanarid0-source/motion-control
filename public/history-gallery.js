@@ -77,7 +77,7 @@
     const parts=[];
     if(progress?.segment)parts.push('Segmen '+progress.segment+'/'+progress.segments);
     if(progress?.unit==='bytes')parts.push(Math.floor(100*progress.value/progress.max)+'% terkirim');
-    else if(progress?.max)parts.push('Langkah '+progress.value+'/'+progress.max);
+    else if(progress?.max)parts.push((live.frames?'Frame ':'Langkah ')+progress.value+'/'+progress.max);
     const meter=progress?.max?'<progress aria-label="Progres tahap ini" value="'+safeText(progress.value)+'" max="'+safeText(progress.max)+'"></progress>':'';
     const stamp=reportedAt?new Date(reportedAt).toLocaleTimeString('id-ID',{hour:'2-digit',minute:'2-digit',second:'2-digit'}):'';
     return '<span class="vast-history-progress"><b>'+safeText(stage)+'</b>'+
@@ -103,13 +103,16 @@
       : (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+safeText(poster)+'">':
           '<span class="nora-gallery-placeholder nora-gallery-video-placeholder">▹</span>');
     const type=t.provider==='vast'?'Vast.ai':p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard');
+    const title=t.historyTitle && t.video?t.video:labelOf(p,t);
+    const subtitle=t.historyTitle?type+' · '+t.historyTitle:type;
     return '<article class="nora-gallery-tile">'+
-      '<button class="nora-gallery-open" type="button" data-gallery-open="'+safeText(id)+'" data-gallery-provider="'+p+'" aria-label="Buka '+safeText(labelOf(p,t))+'">'+
+      '<button class="nora-gallery-open" type="button" data-gallery-open="'+safeText(id)+'" data-gallery-provider="'+p+'" aria-label="Buka '+safeText(t.historyTitle?title+' · '+subtitle+' · '+statusName(t.status)+' · '+dateString(t.startedAt):labelOf(p,t))+'">'+
       '<div class="nora-gallery-thumb">'+image+
       '<span class="nora-gallery-chip '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>'+
       (p==='motion'?'<span class="nora-gallery-play" aria-hidden="true">▶</span>':'')+'</div>'+
-      '<div class="nora-gallery-caption"><strong title="'+safeText(labelOf(p,t))+'">'+safeText(labelOf(p,t))+'</strong>'+
-      '<span>'+safeText(type)+' · '+safeText(dateString(dateOf(p,t)))+'</span>'+
+      '<div class="nora-gallery-caption"><strong title="'+safeText(labelOf(p,t))+'">'+safeText(title)+'</strong>'+
+      (t.historyTitle?'<span>'+safeText(subtitle)+'</span>':'')+
+      '<span>'+(t.historyTitle?'':safeText(type)+' · ')+safeText(dateString(dateOf(p,t)))+'</span>'+
       (t.live?'<span data-vast-progress="'+safeText(id)+'"></span>':'')+'</div></button></article>';
   }
   const signatures={image:'',motion:''};
@@ -133,7 +136,7 @@
     // Exclude hidden pages from the DOM, including their image/video requests.
     // Polling can refresh statuses without reloading already visible thumbnails.
     const signature=JSON.stringify([pages[p],sorted.length,...visible.map(t=>
-      [idOf(p,t),t.status,labelOf(p,t),t.provider==='vast'?Boolean(t.live):t.statusDetail||'',t.providerProgress?.lastUpdatedAt||'',t.resultUrls?.[0]||t.resultUrl||'',Boolean(t.hasFrameDiagnostics),
+      [idOf(p,t),t.status,labelOf(p,t),t.provider==='vast'?[Boolean(t.live),t.video,t.startedAt]:t.statusDetail||'',t.providerProgress?.lastUpdatedAt||'',t.resultUrls?.[0]||t.resultUrl||'',Boolean(t.hasFrameDiagnostics),
        t.references?.[0]||'',t.error||'',t.finishedAt||''])]);
     if(signatures[p]!==signature){
       signatures[p]=signature;
@@ -185,6 +188,61 @@
     if(completed(t))all.push('<button type="button" class="nora-action danger" data-nora-action="delete">Hapus</button>');
     return all.join('');
   }
+  const historyIcons={
+    lease:'M3 7h17v13H3z M3 7V5l14-3v5 M20 12h-5v4h5',
+    phases:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
+    files:'M3 5h7l2 3h9v12H3z',
+    usage:'M2 12h5l3-8 4 16 3-8h5',
+    machine:'M5 5h14v14H5z M9 9h6v6H9z M9 2v3m6-3v3m-6 14v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3',
+    startup:'M8 3h12v18H5V3z M9 8h7m-7 4h7m-7 4h4',
+    video:'M3 5h13v14H3z M16 10l5-3v10l-5-3'
+  };
+  const historyIcon=name=>'<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="'+historyIcons[name]+'"/></svg>';
+  const historyRows=rows=>'<dl>'+rows.map(([key,value])=>detailLine(key,value)).join('')+'</dl>';
+  const historyNote=note=>note?'<p class="vh-note">'+safeText(note)+'</p>':'';
+  function historyMeta(h){
+    const video='<p class="vh-video">'+historyIcon('video')+'<span>'+(h.hasOutput?'MP4':'Target')+'</span>'+
+      h.video.map(value=>'<span>'+safeText(value)+'</span>').join('')+'</p>';
+    return (h.warning?'<p class="vh-warning">'+safeText(h.warning)+'</p>':'')+video+
+      '<div class="vh-summary">'+historyRows([h.time,h.cost])+historyNote(h.note)+'</div>'+
+      (h.forecast.length?'<div class="vh-forecast">'+historyRows(h.forecast)+'</div>':'')+
+      h.groups.map(([key,label,rows,note])=>
+        '<details data-vh="'+key+'"><summary>'+historyIcon(key)+safeText(label)+'</summary>'+
+        historyNote(note)+historyRows(rows)+'</details>').join('');
+  }
+  // Billing and worker updates can arrive while the user is reading a long section.
+  // Keep disclosure state and keyboard focus local to this job.
+  function drawHistory(t,h,chip){
+    const viewer=element('noraGalleryViewer'),meta=element('noraViewerMeta'),status=element('noraViewerStatus');
+    const same=state.historyId===t.taskId;
+    viewer.classList.add('vast-view');
+    status.setAttribute('role','status');
+    const heading='<div class="vh-status">'+chip+'<span>'+safeText(h.gpu)+'</span><time datetime="'+
+      safeText(t.startedAt)+'">'+safeText(dateString(t.startedAt))+'</time></div>'+liveMarkup(t.live,true);
+    if(heading!==state.historyHeading)status.innerHTML=heading;
+    state.historyHeading=heading;
+    const markup=historyMeta(h);
+    if(same && markup===state.historyMarkup)return;
+    const open=same?Array.from(meta.querySelectorAll('details[open]'),d=>d.dataset.vh):[];
+    const focus=same && meta.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.vh:null;
+    meta.innerHTML=markup;
+    for(const section of meta.querySelectorAll('details')){
+      section.open=open.includes(section.dataset.vh);
+      if(focus===section.dataset.vh)section.querySelector('summary').focus({preventScroll:true});
+    }
+    if(!same){
+      meta.parentElement.scrollTop=0;
+      viewer.querySelector('.nora-viewer-layout').scrollTop=0;
+    }
+    state.historyId=t.taskId;
+    state.historyMarkup=markup;
+  }
+  function clearHistory(){
+    if(state.historyId==null)return;
+    state.historyId=state.historyMarkup=state.historyHeading=state.historyActions=null;
+    element('noraGalleryViewer').classList.remove('vast-view');
+    element('noraViewerStatus').removeAttribute('role');
+  }
   function detailMeta(p,t){
     if(t.provider==='vast'){
       const rows=[['Workflow',labelOf(p,t)],['Dibuat',dateString(t.startedAt)],...t.details];
@@ -234,8 +292,9 @@
   function drawModal(){
     const p=state.modalProvider,t=current();if(!p||!t)return;
     const idx=getIndex(),count=visibleItems(p).length,media=mediaOf(p,t),poster=posterOf(p,t);
-    element('noraViewerContext').textContent=p==='image'?'KIE.AI · IMAGE GALLERY':t.provider==='vast'?'VAST.AI · MOTION GALLERY':'RUNNINGHUB · MOTION GALLERY';
-    element('noraViewerTitle').textContent=labelOf(p,t);
+    const history=t.provider==='vast' && t.historyView?.();
+    element('noraViewerContext').textContent=t.historyTitle?'VAST.AI · MOTION CONTROL':p==='image'?'KIE.AI · IMAGE GALLERY':t.provider==='vast'?'VAST.AI · MOTION GALLERY':'RUNNINGHUB · MOTION GALLERY';
+    element('noraViewerTitle').textContent=t.historyTitle || labelOf(p,t);
     element('noraViewerCounter').textContent=idx>=0?(idx+1)+' / '+count:'';
     element('noraViewerPrev').disabled=idx<0||count<=1;
     element('noraViewerNext').disabled=idx<0||count<=1;
@@ -258,10 +317,17 @@
       else if(file)host.innerHTML='<img class="nora-viewer-image" alt="Gambar referensi" src="'+safeText(file)+'">';
       else host.innerHTML='<div class="nora-viewer-media-empty"><span>◇</span><p>'+safeText(t.status==='failed'?'Generasi gagal':'Hasil belum tersedia')+'</p></div>';
     }
-    element('noraViewerStatus').innerHTML='<span class="nora-gallery-chip static '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>'+liveMarkup(t.live,true);
-    element('noraViewerMeta').innerHTML=detailMeta(p,t);
+    const chip='<span class="nora-gallery-chip static '+safeText(t.status)+'">'+safeText(statusName(t.status))+'</span>';
+    if(history)drawHistory(t,history,chip);
+    else{
+      clearHistory();
+      element('noraViewerStatus').innerHTML=chip+liveMarkup(t.live,true);
+      element('noraViewerMeta').innerHTML=detailMeta(p,t);
+    }
     const actionMarkup=actions(p,t);
-    if(element('noraViewerActions').innerHTML!==actionMarkup)element('noraViewerActions').innerHTML=actionMarkup;
+    if((history?state.historyActions:element('noraViewerActions').innerHTML)!==actionMarkup)
+      element('noraViewerActions').innerHTML=actionMarkup;
+    if(history)state.historyActions=actionMarkup;
     const hasPrompt=p==='image'&&!!t.prompt;
     element('noraViewerPromptBlock').hidden=!hasPrompt;
     element('noraViewerPrompt').textContent=hasPrompt?t.prompt:'';
@@ -279,6 +345,7 @@
     const modal=element('noraGalleryViewer');if(!modal||modal.classList.contains('hidden'))return;
     setImageExpanded(false);
     modal.classList.add('hidden');
+    clearHistory();
     const video=element('noraViewerMedia')?.querySelector('video');if(video){video.pause();video.removeAttribute('src');video.load();}
     state.openedVast=false;state.modalProvider=null;state.modalId=null;state.mediaSignature=null;
     document.body.classList.remove('modal-open');
@@ -362,6 +429,15 @@
       return;
     }
     if(element('noraGalleryViewer').classList.contains('image-fullscreen'))return;
+    if(state.historyId!=null){
+      if(e.key==='Tab'){
+        const targets=element('noraGalleryViewer').querySelectorAll('button:not(:disabled):not([hidden] *),summary,a[href],video[controls]');
+        const first=targets[0],last=targets[targets.length-1];
+        if(e.shiftKey && e.target===first){e.preventDefault();last.focus();}
+        if(!e.shiftKey && e.target===last){e.preventDefault();first.focus();}
+      }
+      if(e.target.tagName==='VIDEO')return;
+    }
     if(e.key==='ArrowRight'){e.preventDefault();move(1);}
     if(e.key==='ArrowLeft'){e.preventDefault();move(-1);}
   });

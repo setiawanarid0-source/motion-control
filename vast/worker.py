@@ -840,15 +840,7 @@ def memory_dirs():
     yield root / 'memory'
 
 
-def memory_flags(manifest):
-    if not manifest.get('memoryProfile'):
-        return []
-    compact = manifest.get('compact16')
-    flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
-    if is_relay(manifest) or manifest.get('spec', {}).get('directE'):
-        # Keep the enabled classes and the repositories installed at startup in sync.
-        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes',
-                  *(Path(name).name for name in node_repos(manifest)), 'vanta_compact']
+def memory_limits(manifest):
     # A container can see all host RAM in /proc even with a much lower limit.
     limits = []
     ram = manifest.get('hostRamGiB')
@@ -868,6 +860,24 @@ def memory_flags(manifest):
                     limits.append(limit)
             except (OSError, ValueError):
                 continue
+    return limits
+
+
+def enough_memory(manifest, gib):
+    limits = memory_limits(manifest)
+    return bool(limits) and min(limits) >= gib * 1024**3
+
+
+def memory_flags(manifest):
+    if not manifest.get('memoryProfile'):
+        return []
+    compact = manifest.get('compact16')
+    flags = ['--cache-none', '--reserve-vram', '2' if compact else '1']
+    if is_relay(manifest) or manifest.get('spec', {}).get('directE'):
+        # Keep the enabled classes and the repositories installed at startup in sync.
+        flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes',
+                  *(Path(name).name for name in node_repos(manifest)), 'vanta_compact']
+    limits = memory_limits(manifest)
     # Leave memory reclaimable on small hosts without changing sampler quality.
     if limits and min(limits) <= 40 * 1024**3:
         flags.append('--disable-pinned-memory')
@@ -918,7 +928,7 @@ def process_error(code, before, node=None):
     return RuntimeError('Proses ComfyUI berhenti (' + info + '). ' + reason)
 
 
-def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments=None):
+def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments=None, prepare_sound=None):
     import websocket
     last_phase = None
     last_progress = 0.0
@@ -953,6 +963,12 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         _memory_stage = 'pose'
                     elif kind in ('SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','H3RelayApplyHistory'):
                         _memory_stage = 'h3'
+                    if kind == 'SamplerCustomAdvanced' and prepare_sound:
+                        try:
+                            prepare_sound()
+                        except (RuntimeError, OSError):
+                            pass  # Optional, the normal export still has the guide.
+                        prepare_sound = None
                     if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
                         phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
@@ -997,6 +1013,98 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
     raise process_error(proc.returncode, before, active_node)
 
 
+def hybrid_graph(manifest, catalog):
+    """Only adapt I/O on a disposable execution copy, never on the persisted E plan."""
+    graph = manifest['graph']
+    spec = manifest.get('spec', {})
+    if (not original_e(manifest) or manifest.get('gpuCount', 1) != 1
+            or not {'VantaEWrite', 'VantaEJoin', 'VantaEVideo'} <= catalog.keys()):
+        return graph
+    result = graph.copy()
+    # Each native crop already excludes the overlap. The final ImageBatch
+    # tree only concatenates identically sized RGB images in chronological order.
+    seen = set()
+    lengths = []
+
+    def branch(link):
+        key, slot = link
+        if slot != 0 or key in seen:
+            raise ValueError('unexpected output link')
+        seen.add(key)
+        node = graph[key]
+        inp = node['inputs']
+        if node['class_type'] == 'ImageBatch':
+            left = branch(inp['image1'])
+            right = branch(inp['image2'])
+            result[key] = {'class_type': 'VantaEJoin', 'inputs': {'left': left, 'right': right}}
+            return [key, 0]
+        if (node['class_type'] != 'ImageCrop' or (inp['width'], inp['height']) != (spec['width'], spec['height'])
+                or inp['image'][1] != 0):
+            raise ValueError('unexpected crop')
+        trimmed = graph[inp['image'][0]]
+        if trimmed['class_type'] != 'ImageFromBatch' or graph[trimmed['inputs']['image'][0]]['class_type'] != 'VAEDecode':
+            raise ValueError('unexpected batch')
+        count = trimmed['inputs']['length']
+        lengths.append(count)
+        write = 'e_write_' + key
+        result[write] = {'class_type': 'VantaEWrite', 'inputs': {'images': link, 'count': count}}
+        return [write, 0]
+
+    try:
+        output = graph['490']
+        final = output['inputs']
+        store = graph['vast_part_0']
+        args = store['inputs']
+        if (output['class_type'] != 'VantaRifeEncode' or final['segments'] != ['vast_part_0', 0]
+                or store['class_type'] != 'VantaStoreSegment' or args.get('start_frame') != 0
+                or args.get('frame_count') != spec['frames'] or final['frames'] != spec['frames']):
+            return graph
+        root = branch(args['images'])
+        if sum(lengths) != spec['frames'] or len(lengths) != spec['h3Segments']:
+            return graph
+        if len(lengths) > 1:
+            del result['vast_part_0']
+            result['490'] = dict(output, inputs=dict(final, segments=root))
+        else:
+            result = graph.copy()
+        # Never duplicate the single uncapped guide on shorter clips.
+        videos = [k for k, v in graph.items() if v['class_type'] == 'VHS_LoadVideo']
+        if (len(videos) > 1 and len(videos) == len(lengths)
+                and all(0 < graph[k]['inputs']['frame_load_cap'] <= 124
+                        and graph[k]['inputs']['skip_first_frames'] >= 0
+                        and graph[k]['inputs'] == dict(video='guide.mp4', force_rate=24, format='None',
+                            custom_width=0, custom_height=0, select_every_nth=1,
+                            frame_load_cap=graph[k]['inputs']['frame_load_cap'],
+                            skip_first_frames=graph[k]['inputs']['skip_first_frames']) for k in videos)
+                and cpu_limit(manifest) >= 3 and enough_memory(manifest, 48)):
+            for key in videos:
+                result[key] = dict(graph[key], class_type='VantaEVideo')
+        return result
+    except (KeyError, IndexError, ValueError, TypeError):
+        # An older worker/catalog or an unfamiliar delivery graph keeps the original path.
+        return graph
+
+
+def prepare_export_audio(ready, frames):
+    """Optional export-only AAC pass during H3. Publish atomically or let FFmpeg encode as before."""
+    partial = ready.with_suffix('.partial.m4a')
+    try:
+        duration = frames / 24
+        run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file',
+             '-i', COMFY / 'input/guide.mp4', '-map', '0:a:0',
+             '-af', f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS', '-c:a', 'aac', '-threads:a', '1',
+             partial], timeout=90, stderr=subprocess.DEVNULL, env={'PATH': os.environ['PATH']})
+        stream, = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', partial],
+                                 capture_output=True, timeout=12, env={'PATH': os.environ['PATH']}).stdout)['streams']
+        if (stream['codec_name'] == 'aac' and abs(float(stream['start_time'])) < .001
+                and abs(float(stream['duration']) - duration) <= .025):
+            partial.replace(ready)
+    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
+        pass
+    finally:
+        partial.unlink(missing_ok=True)
+
+
 def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_JOB_TOKEN', None)
@@ -1004,6 +1112,8 @@ def render_env(manifest):
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
     env.pop('VANTA_ORIGINAL_E', None)
+    env.pop('VANTA_E_READAHEAD', None)
+    env.pop('VANTA_E_AAC', None)
     if original_e(manifest):
         env['VANTA_ORIGINAL_E'] = '1'
     if is_relay(manifest):
@@ -1016,6 +1126,11 @@ def render_env(manifest):
     env.pop('VANTA_RIFE_CONFIG', None)
     # Preserve CPU time for H3 while the second card is interpolating.
     share = cpu_limit(manifest)
+    if original_e(manifest) and manifest.get('gpuCount', 1) == 1 and share >= 2:
+        if enough_memory(manifest, 24):
+            env['VANTA_E_READAHEAD'] = '1'
+        if manifest['spec'].get('hasAudio'):
+            env['VANTA_E_AAC'] = str(WORK / ('e-audio-' + uuid.uuid4().hex + '.m4a'))
     env['VANTA_FFMPEG_THREADS'] = str(max(1, min(16, int(share * (.5 if manifest.get('gpuCount') == 2 else .8)))))
     if manifest.get('gpuCount', 1) == 2:
         # Keep the CUDA names provided by the container (ordinals or UUIDs).
@@ -1035,9 +1150,15 @@ def render(manifest):
     start_stage('comfy')
     graph = manifest['graph']
     before = oom_snapshot()
+    env = render_env(manifest)
+    sound = None
+    if 'VANTA_E_AAC' in env:
+        destination = Path(env['VANTA_E_AAC'])
+        sound = threading.Thread(target=prepare_export_audio, args=(destination, manifest['spec']['frames']),
+                                 name='vanta-audio', daemon=True)
     with (WORK / 'comfy.log').open('wb') as log:
         proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags(manifest), '--listen', '127.0.0.1', '--port', '8188',
-                                 '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=render_env(manifest))
+                                 '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=env)
     try:
         for _ in range(180):
             if proc.poll() is not None:
@@ -1052,6 +1173,7 @@ def render(manifest):
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
         if missing:
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
+        graph = hybrid_graph(manifest, catalog)
         start_stage('ready')
         event('render')
         client = str(uuid.uuid4())
@@ -1075,7 +1197,7 @@ def render(manifest):
         if (is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
             raise RuntimeError('Validasi graf H3 gagal.')
         return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
-                            manifest.get('spec', {}).get('h3Segments'))
+                            manifest.get('spec', {}).get('h3Segments'), sound.start if sound else None)
     finally:
         proc.terminate()
         try:
@@ -1083,6 +1205,8 @@ def render(manifest):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        if sound and not sound.is_alive():
+            destination.unlink(missing_ok=True)
 
 
 def read_receipt(response, sha, size):

@@ -544,11 +544,18 @@ try{
   await tile.click();
   await page.locator('#noraViewerStatus').getByText('Segmen 3/4 · Langkah 5/8').waitFor();
   assert.match(await page.locator('#noraViewerMeta').innerText(),/194 detik per langkah.*Sisa sewa setelah itu/);
+  const historyMeta=page.locator('#noraViewerMeta');
+  const leaseInfo=historyMeta.locator('[data-vh="lease"]');
+  assert.equal(await historyMeta.locator('details[open]').count(),0);
+  assert.match(await historyMeta.locator('.vh-summary').innerText(),/Estimasi biaya/);
+  await leaseInfo.locator('summary').click();
+  assert.ok(await leaseInfo.evaluate(el=>el.open));
   assert.equal(historyFeeds.size,1);
   // No refresh or navigation between worker progress, stage change and the finished MP4.
   jobs[0].forecast={basis:'windows',finishAt:deadline+100000,total:.34,exceedsLease:false};
   jobs[0].progress={segment:4,segments:4,at:Date.now()};announceHistory();
   await page.locator('#noraViewerMeta').getByText(/durasi segmen H3 yang selesai/).waitFor({timeout:3500});
+  assert.ok(await leaseInfo.evaluate(el=>el.open && el.querySelector('summary')===document.activeElement));
   // Returning to the current lease must not display an earlier forecast.
   Object.assign(jobs[0],marketTerms);
   jobs[0].progress={segment:4,segments:4,value:2,max:8,at:Date.now()};announceHistory();
@@ -581,6 +588,10 @@ try{
   assert.match(await page.locator('#noraViewerContext').innerText(),/VAST.AI/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Tagihan tercatat Vast\.ai/i);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Menunggu laporan Vast\.ai/);
+  assert.ok(await leaseInfo.evaluate(el=>el.open));
+  assert.match(await page.locator('#noraViewerStatus').innerText(),/GPU dilepas/);
+  assert.match(await historyMeta.locator('.vh-video').innerText(),/21 detik.*1080 × 1920.*60 FPS/s);
+  await historyMeta.locator('[data-vh="phases"] summary').click();
   assert.match(await page.locator('#noraViewerMeta').innerText(),/3 detik/);
   assert.match(await page.locator('#noraViewerMeta').innerText(),/5 menit 1 detik/);
   const beforeRefresh=rentals.length;
@@ -591,6 +602,8 @@ try{
   assert.doesNotMatch(await page.locator('#noraViewerMeta').innerText(),/Estimasi sejauh ini pada tarif penuh/);
   Object.assign(jobs[0],{charges:.321,chargesAt:Date.now()+300000});announceHistory();
   await page.locator('#noraViewerMeta').getByText(/0,321 ·/).waitFor({timeout:3500});
+  assert.match(await historyMeta.locator('.vh-summary').innerText(),/Biaya sementara.*0,321/s);
+  assert.equal(await historyMeta.locator('details[open]').count(),2);
   assert.equal(rentals.length,beforeRefresh);
   assert.ok(await player.evaluate(el=>el.isConnected));
   assert.equal(await page.locator('#noraViewerMedia video').getAttribute('src'),base+result);
@@ -604,6 +617,16 @@ try{
   await page.locator('#motionGalleryGrid [data-gallery-open="crash-test"]').click({timeout:5000});
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Segmen 1\/2 · langkah 6\/8 · 195 detik per langkah/);
   assert.equal(await page.locator('#noraViewerMedia video').count(),0);
+  assert.equal(await historyMeta.locator('details[open]').count(),0);
+  assert.match(await page.locator('#noraViewerError').innerText(),/Proses ComfyUI berhenti/);
+  await page.setViewportSize({width:360,height:780});
+  const details=historyMeta.locator('[data-vh="usage"] summary');
+  await details.focus();await page.keyboard.press('Enter');
+  assert.match(await historyMeta.innerText(),/CPU terpakai/);
+  assert.ok(await page.locator('.vast-view .nora-viewer-layout').evaluate(el=>el.scrollWidth<=el.clientWidth));
+  await page.keyboard.press('Escape');
+  assert.ok(await page.locator('#noraGalleryViewer').isHidden());
+  await page.setViewportSize({width:1280,height:900});
   jobs.pop();
   await page.goto(base+'/?workflow=vastAkatzE3');
   assert.equal(await vast.getAttribute('aria-pressed'),'true');assert.ok(await page.locator('#vastControls').isVisible());
