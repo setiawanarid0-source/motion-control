@@ -114,6 +114,14 @@ class GuideTest(unittest.TestCase):
         self.assertEqual(video['r_frame_rate'], '24/1')
         self.assertAlmostEqual(float(audio['duration']), 1, delta=.02)
 
+    def test_trim_picture_and_pad_sound_on_a_fractional_boundary(self):
+        self.fixture(sound=True)
+        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True, 'frames': 17})
+        video, audio = self.streams()
+        self.assertEqual(video['nb_read_frames'], '17')
+        self.assertAlmostEqual(float(audio['duration']), 17/24, delta=.02)
+        self.assertEqual(float(audio['start_time']), 0)
+
     def test_silent_fit_and_no_reencoding_of_ready_guide(self):
         self.fixture()
         spec = {**self.spec, 'driverContentWidth': 64, 'driverContentHeight': 96,

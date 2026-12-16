@@ -553,12 +553,18 @@ def prepare_e_guide(path, spec):
                  and (not audio or (sound.get('codec_name') == 'aac'
                                     and float(sound.get('start_time', -1)) == 0
                                     and abs(float(sound.get('duration', 0)) - duration) < 1/24)))
+        if file != path and not ready:
+            raise ValueError('Panduan E tidak sesuai (frame={}, fps={}, ukuran={}x{}, durasi audio={}).'.format(
+                video.get('nb_frames'), video.get('avg_frame_rate'), video['width'], video['height'],
+                sound.get('duration') if sound else None))
         return ready, rotated or (video['width'], video['height']) != (w, h)
 
     ready, resize = probe(path)
     if ready and (w, h) == (width, height):
         return
-    filters = ['setpts=PTS-STARTPTS', 'fps=fps=24:round=near:eof_action=round']
+    # Limit the video stream inside its filter. A global -frames:v limit
+    # can finish muxing before a short audio stream has flushed its padding.
+    filters = ['setpts=PTS-STARTPTS', 'fps=fps=24:round=near:eof_action=round', f'trim=end_frame={frames}']
     if resize:
         filters.append(f'scale={w}:{h}:flags=lanczos')
     filters.extend(['setsar=1', f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black'])
@@ -571,11 +577,10 @@ def prepare_e_guide(path, spec):
                 '-c:a', 'aac', '-b:a', '192k']
     out = path.with_name('guide-preparing.mp4')
     try:
-        run([*cmd, '-frames:v', frames, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
+        run([*cmd, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
              '-maxrate', '24M', '-bufsize', '48M', '-pix_fmt', 'yuv420p', '-threads', '2',
              '-movflags', '+faststart', out], timeout=max(300, duration * 12))
-        if not probe(out)[0]:
-            raise ValueError('Jumlah frame, ukuran atau audio panduan E berbeda dari rencana.')
+        probe(out)
         out.replace(path)
     finally:
         out.unlink(missing_ok=True)
