@@ -281,9 +281,21 @@ def _range_streams(seconds):
 
 def ranged_weight(url, partial, digest):
     """Leave only a contiguous prefix on failure for the resumable downloader."""
-    def request(start, end):
-        return requests.get(url, headers={'Accept-Encoding': 'identity', 'Range': f'bytes={start}-{end}'},
-                            stream=True, timeout=(8, 30))
+    cancel = threading.Event()
+
+    def request(start, end, retry=True):
+        headers = {'Accept-Encoding': 'identity', 'Range': f'bytes={start}-{end}'}
+        response = requests.get(url, headers=headers, stream=True, timeout=(8, 30))
+        # A transient server error on one OpenJutsu range should not discard
+        # later pieces. Retry once before falling back to the normal download.
+        if _oj is not None and retry and response.status_code in (408, 429, 500, 502, 503, 504):
+            delay = response.headers.get('Retry-After', '1').strip()
+            if re.fullmatch(r'[0-9]{1,2}', delay) and int(delay) <= 10:
+                response.close()
+                time.sleep(max(1, int(delay)))
+                if not cancel.is_set():
+                    return requests.get(url, headers=headers, stream=True, timeout=(8, 30))
+        return response
 
     try:
         with request(0, PROBE-1) as r:
@@ -310,7 +322,6 @@ def ranged_weight(url, partial, digest):
             partial.unlink(missing_ok=True)
         return False
 
-    cancel = threading.Event()
     # Several bounded ranges per stream let the next free worker take the
     # next piece and allow SHA verification to overlap the remaining network I/O.
     pieces = streams
@@ -326,7 +337,7 @@ def ranged_weight(url, partial, digest):
                 return
             start = progress[i]
             try:
-                with request(start, end) as r:
+                with request(start, end, retry=not attempt) as r:
                     if r.status_code != 206 or r.headers.get('Content-Range') != f'bytes {start}-{end}/{size}':
                         cancel.set()
                         return
