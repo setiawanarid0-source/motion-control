@@ -37,7 +37,11 @@ export function photoRequirements(spec){
     // dimensions against the saved Akatz graph before querying the market.
     if(!spec.directE || ![width,height,driverWidth,driverHeight,frames]
       .every(n=>Number.isSafeInteger(n) && n>0))return {...gpuMinimum};
-    const guide=driverWidth*driverHeight*3;
+    // Original E streams a compressed, padded MP4 through VHS. Preserve
+    // the RGB8 reserve for the source content. Its alignment border is
+    // never stored as a raw driver on disk.
+    const guide=spec.originalE && [spec.driverContentWidth,spec.driverContentHeight].every(n=>Number.isSafeInteger(n)&&n>0)
+      ?spec.driverContentWidth*spec.driverContentHeight*3:driverWidth*driverHeight*3;
     const output=width*height*12;
     const diskGB=74+Math.ceil(((guide+output)*frames+
       (spec.motionBytes||0)+(spec.inputBytes||0))/1e9);

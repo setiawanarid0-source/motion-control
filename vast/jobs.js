@@ -1,4 +1,5 @@
 import {revision} from './workflow.js';
+import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
@@ -13,6 +14,8 @@ export const QUOTE_LIFE = 5 * 60000;
 export const bad = (message, status = 400) => Object.assign(Error(message), {status});
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const currentMarket = spec => spec?.revision===revision && spec.classMarket===true;
+// Existing leases retain the policy the owner selected. Old quotes cannot start.
+const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && j.spec.revision===legacyRevision);
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
@@ -512,7 +515,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     return j.offer?.availableUntil==null || j.deadline+EXTENSION+releaseAllowanceMs(j)<=j.offer.availableUntil;
   }
   function automaticLease(j){
-    return j?.autoExtend===true && currentMarket(j.spec) && j.offer?.classMarket===true &&
+    return j?.autoExtend===true && activeMarket(j) && j.offer?.classMarket===true &&
       j.maxBudget==null && j.maxHour==null && j.started && j.instance && !j.releasedAt &&
       !j.verified && !j.pendingProof && !j.error && timedPhases.has(j.state) &&
       (!j.upload || j.upload.offset<j.upload.total);
@@ -590,7 +593,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
       ...(j.autoExtend?{autoExtend:true,leaseNotice:leaseNotice(j)}:{}),
-      resources:j.resources,sampledMiB:j.sampledMiB,forecast:currentMarket(j.spec)?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
+      resources:j.resources,sampledMiB:j.sampledMiB,forecast:activeMarket(j)?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.spec.classMarket || j.maxBudget!=null?null:DEFAULT_MAX_HOUR),availability:j.availability,
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,

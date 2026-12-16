@@ -6,7 +6,7 @@ import { withIntegratedRife60, INTEGRATED_RIFE_ID } from '../integrated-rife.js'
 
 import { motionAssets } from './photo-motion.js';
 import { adapterPath, samModel } from './relay.js';
-export { revision, prepareMedia, restoreStagedMedia } from './texture-e.js';
+export { revision, prepareMedia, restoreStagedMedia } from './original-e.js';
 
 const run = promisify(execFile);
 const base = 'https://huggingface.co/Comfy-Org/MiniMax-H3/resolve/692fad86c2884d799044955bfdcd9a5bdccd98a9/';

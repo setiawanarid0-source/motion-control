@@ -131,15 +131,17 @@ async function inspectVideo(path,photo,planner,photoFile) {
   const rotated=Math.abs(Math.round(deg))%180===90;
   const inputs={photoWidth:photo.width,photoHeight:photo.height,hasAudio:src.hasAudio,
     sourceWidth:rotated?stream.height:stream.width*sar,sourceHeight:rotated?stream.width*sar:stream.height};
-  if(planner)return planner(inputs,path,photoFile);
+  // RunningHub Direct E retains its own image and timeline inspection.
+  if(typeof planner==='function')return planner(inputs,path,photoFile);
   // Count decoded timestamps with the exact Relay fps policy, even for VFR.
   // No intermediate lossy file or photo-based resizing of the source video.
   const counted=await run('ffmpeg',[...common,'-nostdin','-threads','2','-i',path,'-map','0:v:0','-an',
     '-vf','setpts=PTS-STARTPTS,fps=fps=24:round=near:eof_action=round','-frames:v','3593',
     '-progress','pipe:1','-nostats','-f','null','-'],{timeout:180000,maxBuffer:1024*1024})
-    .catch(()=>{throw Error('Gagal memeriksa durasi video H3 Relay.');});
+    .catch(()=>{throw Error('Gagal memeriksa durasi video H3.');});
   const frames=Number([...counted.stdout.matchAll(/^frame=\s*(\d+)/gm)].at(-1)?.[1]);
   if(!Number.isSafeInteger(frames)||frames<6)throw Error('Perlu setidaknya 6 frame video pada 24 FPS.');
+  if(planner)return planner.fromFrames({...inputs,frames:Math.min(frames,src.totalFrames)});
   return relayPlan({...inputs,frames});
 }
 

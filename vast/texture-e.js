@@ -1,18 +1,23 @@
-// Vast Motion Control. Leave the historical RunningHub recipe and rented
-// Relay jobs untouched. Compile E with the same runner at staging and delivery.
+// RunningHub Direct E and already submitted Vast jobs. New Vast jobs use original-e.js.
 import {isDeepStrictEqual as equal} from 'node:util';
 import {turbo8TemporalPlan} from '../h3-akatz-turbo8.js';
 import {nativeGraph,compactGraph,photoEncoderBytes} from './workflow.js';
-import {motionLayout} from './photo-grid.js';
+import {motionLayout,photoLayout} from './photo-grid.js';
 import {prepareMedia as prepare,restoreStagedMedia as restore} from './relay.js';
 import {inspectTimeline,matchedGuides} from './e-guides.js';
 
 export const revision='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
-const invalid=()=>Error('Graf, parameter atau sambungan Tekstur E berubah. Cari GPU lagi.');
-function layoutFor({photoWidth,photoHeight,frames,hasAudio,sourceWidth,sourceHeight}){
+export const invalid=()=>Error('Graf, parameter atau sambungan Tekstur E berubah. Cari GPU lagi.');
+export function layoutFor({photoWidth,photoHeight,frames,hasAudio,sourceWidth,sourceHeight},originalRevision=null){
   if(!Number.isSafeInteger(frames)||frames<6||frames>3592||typeof hasAudio!=='boolean'||
     ![sourceWidth,sourceHeight].every(n=>Number.isFinite(n)&&n>0))throw invalid();
   const grid=motionLayout(photoWidth,photoHeight);
+  // The Dec 10 graph used the even short-edge 1080 grid (1080x1924
+  // for 862x1536). Keep the letterboxed fallback outside its 2:1 range.
+  if(originalRevision && Math.max(photoWidth,photoHeight)<=2*Math.min(photoWidth,photoHeight)){
+    const scale=1080/Math.min(photoWidth,photoHeight);
+    Object.assign(grid,photoLayout(2*Math.round(photoWidth*scale/2),2*Math.round(photoHeight*scale/2)));
+  }
   const source={referenceWidth:photoWidth,referenceHeight:photoHeight,
     referencePadRight:(-photoWidth)&31,referencePadBottom:(-photoHeight)&31,
     outputWidth:grid.width,outputHeight:grid.height,canvasWidth:grid.nativeWidth,canvasHeight:grid.nativeHeight,
@@ -28,10 +33,16 @@ function layoutFor({photoWidth,photoHeight,frames,hasAudio,sourceWidth,sourceHei
     // The motion accounting field is the extra download beyond the six
     // shared weights. Here that is the captioner only, counted once.
     motionBytes:photoEncoderBytes,photoEncoderBytes};
+  if(originalRevision){
+    const even=n=>Math.max(2,2*Math.round(n*fit/2));
+    const w=even(sourceWidth),h=even(sourceHeight);
+    Object.assign(spec,{revision:originalRevision,originalE:true,guideFrames:[],driverContentWidth:w,driverContentHeight:h,
+      driverWidth:32*Math.ceil(w/32),driverHeight:32*Math.ceil(h/32)});
+  }
   return {spec,source,segments};
 }
 
-function fitStill(g,spec){
+export function fitStill(g,spec){
   // E assumes the canvas has the photo's aspect. The new Full HD long-edge
   // cap requires letterboxing for wider/taller inputs, never stretching them.
   for(const [resize,border] of [['33','32'],['34','31']]){
@@ -46,7 +57,7 @@ function fitStill(g,spec){
   }
 }
 
-function connected(g){
+export function connected(g,prune=false){
   const seen=new Set(),active=new Set();
   function walk(id){
     if(active.has(id)||!g[id]?.inputs)throw invalid();
@@ -60,6 +71,7 @@ function connected(g){
     active.delete(id);seen.add(id);
   }
   walk('490');
+  if(prune)for(const id of Object.keys(g))if(!seen.has(id))delete g[id];
   if(seen.size!==Object.keys(g).length)throw invalid();
 }
 

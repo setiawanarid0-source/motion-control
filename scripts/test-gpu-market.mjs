@@ -3,7 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createVastJobs} from '../vast/jobs.js';
-import {texturePlan} from '../vast/texture-e.js';
+import {texturePlan} from '../vast/original-e.js';
 import assert from 'node:assert/strict';
 import {createVastProvider,offerInfo,findGpuOptions,needs,fitsBudget,rentalWindowMs} from '../vast/provider.js';
 import {fitsPhotoHardware} from '../vast/photo-grid.js';

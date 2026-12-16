@@ -29,6 +29,7 @@ const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHou
 test('Vast worker resumes and checks model downloads',()=>{
   execFileSync('python3',['-B','scripts/test-vast-download.py'],{stdio:'pipe'});
   execFileSync('python3',['-B','scripts/test-vast-compact.py'],{stdio:'pipe'});
+  execFileSync('python3',['-B','scripts/test-e-worker.py'],{stdio:'pipe'});
 });
 
 test('a capped guide avoids a full tensor clone but partial slices still take effect',()=>{
@@ -872,6 +873,19 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const blocked=await call('/o/jobs/'+stale.id+'/generate',{method:'POST',headers:heads});
   assert.equal(blocked.status,410);
   assert.match((await blocked.json()).error,/Cari GPU lagi/);
+  // Restore a fully approved direct.1 quote from disk. A changed recipe needs
+  // a fresh selection even if the offer and the original lease terms still match.
+  const prior=legacyTexturePlan(staged.spec);
+  const directQuote=studio.jobs.createQuote({...quote(),...prior,spec:{...prior.spec,classMarket:true},
+    maxHour:null,offer:selected,choices:[selected],photo:staged.photo,video:staged.video});
+  studio.jobs.save(directQuote,{autoExtend:true});
+  const staleResponse=await call('/o/jobs/'+directQuote.id+'/generate',{method:'POST',
+    headers:{...heads,'Content-Type':'application/json'},
+    body:JSON.stringify({...terms,offerId:selected.id,quoteVersion:directQuote.quoteVersion})});
+  assert.equal(staleResponse.status,410);
+  assert.equal(creates,0);
+  assert.equal(directQuote.started,undefined);
+  assert.deepEqual(studio.jobs.graph(directQuote),prior.graph);
   let downloads=0;
   media.download=async(file,destination)=>{
     assert.ok([staged.video.key,staged.photo.key].includes(file.key));downloads++;
@@ -946,12 +960,19 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(manifest.spec.directE,true);
   assert.deepEqual(manifest.graph[1005].inputs['ref_images.ref_image_1'],['32',0]);
   assert.deepEqual(manifest.graph[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
-  assert.equal(manifest.graph.timeline.class_type,'VantaEDriver');
-  assert.equal(manifest.graph[1000].class_type,'VantaEWindow');
+  assert.equal(manifest.spec.originalE,true);
+  assert.deepEqual(manifest.spec.guideFrames,[]);
+  assert.equal(manifest.graph.timeline,undefined);
+  assert.equal(manifest.graph[1000].class_type,'VHS_LoadVideo');
+  assert.deepEqual(manifest.graph[1006].inputs.image,['1000',0]);
+  assert.deepEqual(manifest.graph[1009].inputs.noise_seed,['1016',0]);
+  assert.deepEqual(manifest.graph[1015].inputs.image,['1014',0]);
   assert.ok(manifest.spec.photoGrid);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.nativeWidth,manifest.spec.nativeHeight],[1080,1080,1088,1088]);
   assert.equal(manifest.spec.sourceWidth,96);
-  assert.deepEqual(manifest.graph[490].inputs.segments,['vast_part_0',0]);
+  const storedBatch=manifest.graph[manifest.graph[490].inputs.segments[0]];
+  assert.equal(storedBatch.class_type,'VantaStoreSegment');
+  assert.deepEqual(storedBatch.inputs.images,['1015',0]);
   assert.equal(manifest.graph[8].inputs.shift_video,6);
   assert.equal(manifest.graph[86].class_type,'TextGenerate');
   assert.deepEqual(manifest.graph[1005].inputs.prompt,['87',0]);
@@ -977,6 +998,16 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   const billed=await (await call(baseJob+'/charges',{method:'POST',headers:heads})).json();
   assert.equal(billed.charges,.15);assert.equal(billed.chargeStatus,'reported');
   assert.deepEqual(billed.output,finished.output);assert.equal(creates,1);assert.equal(deletes,1);
+  // A lease that had already started must still receive its saved direct.1
+  // graph rather than the original-E graph or an extra compaction pass.
+  const oldToken='x'.repeat(43);
+  studio.jobs.save(directQuote,{state:'boot',started:Date.now(),deadline:Date.now()+3600000,tokenHash:hash(oldToken)});
+  const priorResponse=await call('/w/'+directQuote.id+'/manifest',{headers:{Authorization:'Bearer '+oldToken}});
+  assert.equal(priorResponse.status,200);
+  const oldManifest=await priorResponse.json();
+  assert.equal(oldManifest.revision,prior.spec.revision);
+  assert.deepEqual(oldManifest.graph,legacyTextureDelivery(prior.graph,prior.spec,!!selected.compact16));
+  assert.equal(creates,1);
 });
 
 test('an existing Akatz upload can select 16 GB, renew a changed price and keep the original 1080p graph',async t=>{
@@ -3038,17 +3069,18 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {texturePlan,textureDelivery} from '../vast/texture-e.js';
+import {texturePlan,textureDelivery} from '../vast/original-e.js';
+import {texturePlan as legacyTexturePlan,textureDelivery as legacyTextureDelivery} from '../vast/texture-e.js';
 const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
 
-test('Vast E pins the full direct graph, including ports, parameters, model filenames and final RIFE',()=>{
+test('legacy direct.1 pins the full direct graph, including ports, parameters, model filenames and final RIFE',()=>{
   for(const [input,count,edges,digest] of [
     [directInputs,43,76,'452a8721cc7ff40c3b78584b8f954af1a309134e7f2c11ac14a796be638ddbdb'],
     [{photoWidth:768,photoHeight:1366,sourceWidth:478,sourceHeight:854,frames:360,hasAudio:true},
       54,107,'f80858f969a47437dde3392a33293e5ccdc16a10e0ddcc883ddff74b7438cf1b']
   ]){
-    const {spec,graph}=texturePlan(input);
-    const actual=textureDelivery(JSON.parse(JSON.stringify(graph)),spec);
+    const {spec,graph}=legacyTexturePlan(input);
+    const actual=legacyTextureDelivery(JSON.parse(JSON.stringify(graph)),spec);
     assert.equal(hash(JSON.stringify(actual)),digest);
     assert.equal(Object.keys(graph).length,count);
     assert.equal(Object.values(graph).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,edges);
@@ -3067,16 +3099,16 @@ test('Vast E pins the full direct graph, including ports, parameters, model file
     assert.deepEqual([graph[1009].inputs.noise_seed,graph[1049].inputs.noise_seed],[1874,7131]);
     assert.deepEqual([spec.width,spec.height,spec.fps],[1080,1920,60]);
     assert.equal(graph[490].inputs.batch_size,2);
-    assert.equal(textureDelivery(graph,spec,true)[490].inputs.batch_size,1);
+    assert.equal(legacyTextureDelivery(graph,spec,true)[490].inputs.batch_size,1);
     assert.equal(estimateOffer({hour:.6,down:800,memoryBandwidth:1000,gpuCount:2},spec).estimate.poseMinutes,undefined);
     assert.ok(!Object.values(graph).some(n=>/pose|controlnet|sam3|upscale|refine|relay|mask|VHS_/i.test(n.class_type)));
   }
 });
 
-test('direct E consumes every frame once after trimming the pinned overlap and technical tail',()=>{
+test('legacy direct.1 consumes every frame once after trimming the pinned overlap and technical tail',()=>{
   for(const frames of [6,24,123,124,125,168,206,243,244,360,362,363,504,720,1440,3592]){
     for(const hasAudio of [true,false]){
-      const {spec,graph}=texturePlan({...directInputs,frames,hasAudio,photoWidth:1440,photoHeight:2560});
+      const {spec,graph}=legacyTexturePlan({...directInputs,frames,hasAudio,photoWidth:1440,photoHeight:2560});
       const ordered=Object.entries(graph).filter(([,n])=>n.class_type==='VantaEWindow');
       assert.equal(ordered.length,spec.h3Segments);
       let total=0;
@@ -3107,15 +3139,15 @@ test('direct E consumes every frame once after trimming the pinned overlap and t
       assert.equal(graph[490].inputs.model_name,'flownet.pkl');
     }
   }
-  for(const frames of [5,3593])assert.throws(()=>texturePlan({...directInputs,frames}));
+  for(const frames of [5,3593])assert.throws(()=>legacyTexturePlan({...directInputs,frames}));
 });
 
-test('timed guides require a near-identical return, never attach to a seam or use driver pixels',()=>{
+test('legacy direct.1 timed guides require a near-identical return, never attach to a seam or use driver pixels',()=>{
   const size=96*96,still=Buffer.from(Array.from({length:size},(_,i)=>i%200));
   const thumbnails=Buffer.alloc(206*size);
   for(const i of [1,60,123,130,170,203])for(const k of [i-1,i,i+1])still.copy(thumbnails,k*size);
   for(const hasAudio of [true,false]){
-    const {graph,spec}=texturePlan({...directInputs,hasAudio},{still,thumbnails});
+    const {graph,spec}=legacyTexturePlan({...directInputs,hasAudio},{still,thumbnails});
     assert.deepEqual(spec.guideFrames,[60,170]);
     assert.deepEqual(graph.e_guide_0.inputs.positive,['1008',0]);
     assert.deepEqual(graph.e_guide_1.inputs.positive,[hasAudio?'1048':'1047',0]);
@@ -3123,16 +3155,152 @@ test('timed guides require a near-identical return, never attach to a seam or us
     assert.equal(graph.e_guide_1.inputs.frame_idx,51);
     assert.deepEqual(graph[1050].inputs.positive,['e_guide_1',0]);
     assert.deepEqual(graph[1050].inputs.negative,['e_guide_1',0]);
-    assert.deepEqual(textureDelivery(graph,spec),graph);
+    assert.deepEqual(legacyTextureDelivery(graph,spec),graph);
     for(const guideFrames of [[5],[123],[124],[200],[170,60],[60,60]])
-      assert.throws(()=>textureDelivery(graph,{...spec,guideFrames}));
+      assert.throws(()=>legacyTextureDelivery(graph,{...spec,guideFrames}));
   }
   for(const i of [60,170])thumbnails[i*size+4720]=255;
-  assert.deepEqual(texturePlan(directInputs,{still,thumbnails}).spec.guideFrames,[]);
-  assert.deepEqual(texturePlan(directInputs,{still,thumbnails:Buffer.concat(Array(206).fill(still))}).spec.guideFrames,[]);
+  assert.deepEqual(legacyTexturePlan(directInputs,{still,thumbnails}).spec.guideFrames,[]);
+  assert.deepEqual(legacyTexturePlan(directInputs,{still,thumbnails:Buffer.concat(Array(206).fill(still))}).spec.guideFrames,[]);
 });
 
-test('direct E rejects any foreign node, changed port, caption, grid or timeline before a quote and a lease',()=>{
+// Compare what the worker will receive against the 10 Dec E builder whose
+// fixed fingerprints are tested above. Traverse only the original image path,
+// leaving RunningHub's preview, archives and the Vast RIFE export outside it.
+function originalImageNodes(graph,images){
+  const kept={};
+  function visit([id]){
+    if(kept[id])return;
+    const node=graph[id];
+    assert.ok(node,'Missing image path node '+id);
+    kept[id]=structuredClone(node);
+    for(const edge of Object.values(node.inputs))if(Array.isArray(edge))visit(edge);
+  }
+  visit(images);
+  return kept;
+}
+
+test('original E keeps every historical H3 port on the worker for both memory profiles',()=>{
+  assert.equal(revision,'akatz-v1.5-texture-e-original.1+vast-rife60.1');
+  for(const frames of [6,48,123,124,125,168,206,243,244,360,362,363,504,720,1440,3592]){
+    for(const hasAudio of [true,false]){
+      const input={...directInputs,frames,hasAudio};
+      const {graph,spec}=texturePlan(input);
+      assert.equal(spec.revision,revision);
+      assert.equal(spec.originalE,true);
+      assert.equal(spec.directE,true);
+      assert.deepEqual(spec.guideFrames,[]);
+      assert.deepEqual([spec.width,spec.height,spec.nativeWidth,spec.nativeHeight],[1080,1924,1088,1952]);
+      const original=originalEGraph({...h3PhotoPlan(input.photoWidth,input.photoHeight),fps:24,totalFrames:frames,hasAudio});
+      const images=original[490].inputs.images;
+      const expected=originalImageNodes(original,images);
+      for(const node of Object.values(expected)){
+        if(node.class_type==='VHS_LoadVideo')delete node.inputs.force_size;
+        if(node.class_type==='MiniMaxH3MotionContext')
+          Object.assign(node.inputs,{hold:'pinned',geiru_drop:false,sound_release:12});
+      }
+      for(const small of [false,true]){
+        const actual=textureDelivery(JSON.parse(JSON.stringify(graph)),spec,small);
+        const writer=actual.vast_part_0,encoder=actual[490];
+        assert.equal(writer.class_type,'VantaStoreSegment');
+        assert.deepEqual(writer.inputs.images,images);
+        assert.deepEqual([writer.inputs.start_frame,writer.inputs.frame_count],[0,frames]);
+        assert.equal(encoder.class_type,'VantaRifeEncode');
+        assert.deepEqual(encoder.inputs.segments,['vast_part_0',0]);
+        assert.deepEqual([encoder.inputs.audio,encoder.inputs.frames,encoder.inputs.output_frames],[hasAudio,frames,Math.floor(frames*5/2)]);
+        assert.deepEqual([encoder.inputs.model_name,encoder.inputs.batch_size,encoder.inputs.crf],['flownet.pkl',small?1:2,12]);
+        const core=originalImageNodes(actual,writer.inputs.images);
+        assert.deepEqual(core,expected);
+        assert.equal(Object.keys(actual).length,Object.keys(core).length+2);
+        if(frames===206 && hasAudio){
+          assert.equal(Object.keys(core).length,50);
+          assert.equal(Object.values(core).flatMap(n=>Object.values(n.inputs).filter(Array.isArray)).length,80);
+          assert.deepEqual(core[1040].inputs,{image:['1000',0],batch_index:119,length:87});
+          assert.equal(core[1042].inputs.amount,37);
+          assert.deepEqual([core[1016].inputs.expression,core[1056].inputs.expression],['1874','7131']);
+          assert.deepEqual(core[1048].inputs.audio,['1057',0]);
+          assert.deepEqual(core[48].inputs,{image1:['1015',0],image2:['1055',0]});
+        }
+      }
+      // Walk the actual output order, including the balanced joins on long clips.
+      let kept=0,index=0,previous;
+      function follow([id,port]){
+        assert.equal(port,0);
+        const node=graph[id];
+        if(node.class_type==='ImageBatch'){
+          follow(node.inputs.image1);follow(node.inputs.image2);return;
+        }
+        assert.equal(node.class_type,'ImageCrop');
+        const base=Number(id)-15,context=index?5:0;
+        const start=kept-context,count=Math.min(124,frames-start);
+        const {batch_index,length}=graph[base+14].inputs;
+        assert.deepEqual([batch_index,length],[context,count-context]);
+        const source=graph[index?base:1006];
+        if(source.class_type==='ImageFromBatch'){
+          assert.deepEqual(source.inputs,{image:['1000',0],batch_index:start,length:count});
+        }else{
+          assert.equal(source.class_type,'VHS_LoadVideo');
+          assert.deepEqual([source.inputs.skip_first_frames,source.inputs.frame_load_cap],[start,count]);
+        }
+        const ref=graph[base+5].inputs;
+        assert.deepEqual(ref['ref_images.ref_image_1'],['32',0]);
+        assert.deepEqual(ref['ref_videos.ref_video_1'],[String(base+3),0]);
+        assert.equal(graph[base+2].inputs.amount,Math.max(1,124-count));
+        assert.deepEqual(ref.prompt,['87',0]);
+        assert.deepEqual(graph[base+9].inputs.noise_seed,[String(base+16),0]);
+        assert.deepEqual(ref['ref_video_audios.ref_video_audio_1'],hasAudio?[String(base+4),0]:undefined);
+        if(hasAudio){
+          const audio=graph[base+4].inputs;
+          assert.deepEqual([audio.start_time,audio.duration],[start/24,count/24]);
+          if(index){
+            const tail=graph[base+17].inputs;
+            assert.deepEqual([tail.start_time,tail.duration],[kept/24,length/24]);
+          }
+        }
+        if(index)assert.deepEqual(graph[base+7].inputs.context_latent,[String(previous+11),0]);
+        previous=base;kept+=length;index++;
+      }
+      follow(graph.vast_part_0.inputs.images);
+      assert.equal(kept,frames);
+      assert.equal(index,spec.h3Segments);
+      assert.equal(spec.h3ModelFrames,124*index);
+    }
+  }
+  for(const frames of [5,3593])assert.throws(()=>texturePlan({...directInputs,frames}));
+});
+
+test('original E retains both full-photo grids and the 2:1 canvas in either orientation',()=>{
+  for(const [photoWidth,photoHeight,semantic] of [
+    [768,1366,'32'],[1620,2880,'31'],[2048,4096,'31'],[4096,2048,'31']
+  ]){
+    const {spec,graph}=texturePlan({...directInputs,photoWidth,photoHeight,frames:360});
+    const layout=h3PhotoPlan(photoWidth,photoHeight);
+    const source=originalEGraph({...layout,totalFrames:360,fps:24,hasAudio:true});
+    const worker=textureDelivery(graph,spec);
+    assert.deepEqual([spec.width,spec.height,spec.nativeWidth,spec.nativeHeight],
+      [layout.outputWidth,layout.outputHeight,layout.canvasWidth,layout.canvasHeight]);
+    for(const id of [30,31,32,33,34,1008])assert.deepEqual(worker[id],source[id]);
+    for(const id of [1005,1045,1085])assert.deepEqual(worker[id].inputs['ref_images.ref_image_1'],[semantic,0]);
+    assert.deepEqual(worker[1008].inputs.image,['32',0]);
+    for(const id of [1048,1088])assert.equal(worker[id].inputs.image,undefined);
+  }
+});
+
+test('original E does not insert an additional image guide on matching driver frames',()=>{
+  const still=Buffer.from(Array.from({length:96*96},(_,i)=>i%200));
+  const thumbnails=Buffer.alloc(206*still.length);
+  for(const i of [59,60,61,169,170,171])still.copy(thumbnails,i*still.length);
+  const timeline={still,thumbnails};
+  assert.deepEqual(legacyTexturePlan(directInputs,timeline).spec.guideFrames,[60,170]);
+  const {spec,graph}=texturePlan(directInputs,timeline);
+  assert.deepEqual(spec.guideFrames,[]);
+  assert.deepEqual(Object.keys(graph).filter(id=>graph[id].class_type==='MiniMaxH3AddGuide' && graph[id].inputs.image),['1008']);
+  assert.deepEqual(graph[1008].inputs.image,['32',0]);
+  assert.deepEqual(graph[1050].inputs.positive,['1048',0]);
+  assert.throws(()=>textureDelivery(legacyTexturePlan(directInputs).graph,spec));
+});
+
+test('original E rejects any foreign node, changed port, caption, grid or timeline before a quote and a lease',()=>{
   const {graph,spec}=texturePlan(directInputs);
   for(const [id,n] of Object.entries(graph)){
     const changed=structuredClone(graph);
@@ -3145,7 +3313,15 @@ test('direct E rejects any foreign node, changed port, caption, grid or timeline
       assert.throws(()=>textureDelivery(rewired,spec));
     }
   }
-  for(const delta of [{revision:poseRevision},{frames:205},{directE:false},{h3Segments:4},{outputFrames:520},{photoEncoderBytes:0},{nativeWidth:1024}])
+  for(const [id,key] of [[8,'shift_video'],[87,'string_a'],[1016,'expression'],[1040,'batch_index'],
+    [1047,'hold'],[1057,'duration'],['vast_part_0','frame_count'],[490,'output_frames']]){
+    const changed=structuredClone(graph),inputs=changed[id].inputs;
+    assert.ok(Object.hasOwn(inputs,key));
+    inputs[key]+=1;
+    assert.throws(()=>textureDelivery(changed,spec));
+  }
+  for(const delta of [{revision:poseRevision},{revision:legacyTexturePlan(directInputs).spec.revision},
+    {originalE:false},{guideFrames:[60]},{frames:205},{directE:false},{h3Segments:4},{outputFrames:520},{photoEncoderBytes:0},{nativeWidth:1024}])
     assert.throws(()=>textureDelivery(graph,{...spec,...delta}));
   const {graph:wide}=texturePlan({...directInputs,photoWidth:4096,photoHeight:1024});
   assert.deepEqual([wide[33].inputs.width,wide[33].inputs.height],[1920,480]);
@@ -3174,4 +3350,22 @@ test('removing a retired graph preserves MP4s, history, live leases and Akatz gr
     assert.deepEqual(next.graph(pending),{});
     assert.deepEqual(next.graph(current),{});
   }
+});
+
+test('CPU Comfy catalog check covers all original E classes and connected output slots',()=>{
+  const minimumPorts={};
+  for(const hasAudio of [true,false]){
+    for(const frames of [6,206,360,504]){
+      const {spec,graph}=texturePlan({...directInputs,frames,hasAudio});
+      const sent=textureDelivery(graph,spec);
+      for(const node of Object.values(sent)){
+        minimumPorts[node.class_type]??=0;
+        for(const link of Object.values(node.inputs).filter(Array.isArray)){
+          const key=sent[link[0]].class_type;
+          minimumPorts[key]=Math.max(minimumPorts[key]||0,link[1]+1);
+        }
+      }
+    }
+  }
+  assert.deepEqual(minimumPorts,JSON.parse(fs.readFileSync('vast/runtime/e-ports.json','utf8')));
 });

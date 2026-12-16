@@ -1,0 +1,148 @@
+"""Check E inputs, Comfy registration and the RIFE handoff locally without a GPU."""
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+with patch.dict(sys.modules, requests=Mock()):
+    from vast import worker
+
+
+def manifest():
+    return {
+        'spec': {'directE': True, 'originalE': True},
+        'memoryProfile': True,
+        'graph': {'490': {'class_type': 'VantaRifeEncode', 'inputs': {
+            'frames': 360, 'output_frames': 900, 'audio': True, 'crf': 12, 'batch_size': 2,
+            'model_name': 'flownet.pkl', 'segments': ['vast_part_0', 0]}}}
+    }
+
+
+def catalog(job):
+    with patch.dict(os.environ, worker.render_env(job), clear=True):
+        return runpy.run_path(str(ROOT / 'vast/compact_nodes.py'))['NODE_CLASS_MAPPINGS']
+
+
+class JobTest(unittest.TestCase):
+    def test_new_and_legacy_class_selection(self):
+        job = manifest()
+        for original in (True, False):
+            job['spec']['originalE'] = original
+            plugins = [Path(name).name for name in worker.node_repos(job)]
+            self.assertEqual('VideoHelperSuite' in plugins, original)
+            self.assertIn('H3-Motion-Context', plugins)
+            self.assertNotIn('h3-relay', plugins)
+            self.assertEqual('VideoHelperSuite' in worker.memory_flags(job), original)
+            self.assertEqual('MathExpression|pysssss' in catalog(job), original)
+        job['graph']['plan'] = {'class_type': 'H3RelayWindowPlan'}
+        job['spec'] = {'width': 960, 'height': 1280}
+        self.assertNotIn('VideoHelperSuite', worker.memory_flags(job))
+        self.assertIn('h3-relay', worker.memory_flags(job))
+        self.assertNotIn('MathExpression|pysssss', catalog(job))
+
+    def test_only_decimal_int_seeds(self):
+        seed = catalog(manifest())['MathExpression|pysssss']()
+        self.assertEqual(seed.RETURN_TYPES, ('INT',))
+        for n in (0, 7572, 2**32 - 1, 2**64 - 1):
+            self.assertEqual(seed.seed(str(n)), (n,))
+        for bad in ('', '1+2', '-1', '1e9', '２', str(2**64), None, 1.2):
+            self.assertRaises(ValueError, seed.seed, bad)
+
+    def test_one_final_batch_for_both_gpu_layouts(self):
+        job = manifest()
+        modules = {'folder_paths': Mock(), 'torch': Mock()}
+        # The hardware-free substitutes cover only the disk write and RIFE subprocess.
+        pipeline = Mock()
+        class Frames:
+            def __len__(self):
+                return 362
+
+            def __getitem__(self, selected):
+                return Mock(shape=(len(range(362)[selected]), 1280, 720, 3))
+
+        for count in (1, 2):
+            job['gpuCount'] = count
+            with patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': 'GPU-A,GPU-B'}):
+                env = worker.render_env(job)
+            store = catalog(manifest())['VantaStoreSegment']()
+            with patch.dict(os.environ, env, clear=True), patch.dict(sys.modules, modules), \
+                    patch.dict(store.store.__globals__, _spool_segment=Mock(return_value='file'), DualRife=Mock(return_value=pipeline)):
+                parts, start = store.store(Frames(), next_start=0, start_frame=0, frame_count=360)
+                self.assertEqual(start, 0)
+                self.assertRaises(ValueError, store.store, Frames(), 0, start_frame=0, frame_count=363)
+            if count == 1:
+                self.assertEqual(parts, (('file', 360, 1280, 720),))
+                self.assertNotIn('VANTA_RIFE_GPU', env)
+            else:
+                self.assertIs(parts, pipeline)
+                pipeline.submit.assert_called_once_with(('file', 360, 1280, 720))
+                self.assertEqual((env['CUDA_VISIBLE_DEVICES'], env['VANTA_RIFE_GPU']), ('GPU-A', 'GPU-B'))
+                settings = json.loads(env['VANTA_RIFE_CONFIG'])
+                self.assertEqual((settings['frames'], settings['output_frames']), (360, 900))
+                self.assertNotIn('segments', settings)
+
+
+class GuideTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / 'guide.mp4'
+        self.spec = dict(driverContentWidth=94, driverContentHeight=122,
+                         driverWidth=96, driverHeight=128, hasAudio=False, frames=24)
+
+    def fixture(self, sound=False):
+        cmd = ['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=94x122:rate=30:duration=1']
+        if sound:
+            cmd += ['-f', 'lavfi', '-i', 'sine=frequency=500:duration=0.2', '-c:a', 'aac']
+        worker.run([*cmd, '-c:v', 'libx264', '-threads', '1', self.path])
+
+    def streams(self):
+        return json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames', '-of', 'json',
+                                     '-show_streams', self.path], capture_output=True).stdout)['streams']
+
+    def test_pad_short_audio(self):
+        self.fixture(sound=True)
+        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        video, audio = self.streams()
+        self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (96, 128, '24'))
+        self.assertEqual(video['r_frame_rate'], '24/1')
+        self.assertAlmostEqual(float(audio['duration']), 1, delta=.02)
+
+    def test_silent_fit_and_no_reencoding_of_ready_guide(self):
+        self.fixture()
+        spec = {**self.spec, 'driverContentWidth': 64, 'driverContentHeight': 96,
+                'driverWidth': 64, 'driverHeight': 96}
+        worker.prepare_e_guide(self.path, spec)
+        video, = self.streams()
+        self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (64, 96, '24'))
+        with patch.object(worker, 'run', wraps=worker.run) as run:
+            worker.prepare_e_guide(self.path, spec)
+            self.assertEqual([call.args[0][0] for call in run.call_args_list], ['ffprobe'])
+
+    def test_rotated_phone_input_uses_display_dimensions(self):
+        self.fixture()
+        rotated = self.path.with_name('rotated.mp4')
+        worker.run(['ffmpeg', '-v', 'error', '-i', self.path, '-c', 'copy', '-metadata:s:v:0', 'rotate=90', rotated])
+        rotated.replace(self.path)
+        worker.prepare_e_guide(self.path, {**self.spec, 'driverContentWidth': 122, 'driverContentHeight': 94,
+                                           'driverWidth': 128, 'driverHeight': 96})
+        video, = self.streams()
+        self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (128, 96, '24'))
+        self.assertFalse(any(s.get('rotation') for s in video.get('side_data_list', [])))
+
+    def test_fail_closed_on_count_mismatch(self):
+        self.fixture()
+        source = self.path.read_bytes()
+        self.assertRaises(ValueError, worker.prepare_e_guide, self.path, {**self.spec, 'frames': 25})
+        self.assertEqual(self.path.read_bytes(), source)
+        self.assertFalse(self.path.with_name('guide-preparing.mp4').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()
