@@ -153,6 +153,46 @@ class Weights(unittest.TestCase):
         self.assertEqual(http.get.call_args.kwargs['headers']['Range'], 'bytes=1-')
         self.assertEqual(worker.stats(), {'bytes': len(self.data)})
 
+    def test_temporary_server_error_retries_only_the_failed_range(self):
+        for span in ('bytes=0-1', 'bytes=2-13', 'bytes=14-25'):
+            with self.subTest(span=span):
+                self.dest.unlink(missing_ok=True)
+                calls = []
+
+                def fetch(url, headers, **kwargs):
+                    current = headers.get('Range')
+                    calls.append(current)
+                    if current == span and calls.count(span) == 1:
+                        return reply(503)
+                    return self.fetch(url, headers, **kwargs)
+
+                http.get.side_effect = fetch
+                with patch.object(worker, '_range_streams', return_value=2), patch.object(worker, '_stats', {}):
+                    self.run_weight()
+                    self.assertCountEqual(calls, ['bytes=0-1', 'bytes=2-13', 'bytes=14-25', span])
+                    self.assertEqual(worker.stats(), {'bytes': len(self.data), 'parallel': 1})
+
+    def test_repeated_range_error_falls_back_to_verified_prefix(self):
+        calls = []
+
+        def fetch(url, headers, **kwargs):
+            span = headers.get('Range')
+            calls.append(span)
+            if span == 'bytes=14-25':
+                response = reply(503)
+                response.headers['Retry-After'] = '2'
+                return response
+            return self.fetch(url, headers, **kwargs)
+
+        http.get.side_effect = fetch
+        with patch.object(worker, '_range_streams', return_value=2):
+            self.run_weight()
+        self.assertEqual(calls.count('bytes=14-25'), 2)
+        worker.time.sleep.assert_called_once_with(2)
+        # Either only the probe or also the first writer has finished.
+        self.assertIn(calls[-1], ('bytes=2-', 'bytes=14-'))
+        self.assertNotIn('parallel', worker.stats())
+
     def test_range_mismatch_discards_sparse_tail_then_resumes(self):
         def fetch(url, headers, **kwargs):
             if headers.get('Range') == 'bytes=2-13':
