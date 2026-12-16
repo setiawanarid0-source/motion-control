@@ -285,7 +285,7 @@
     if(ojJob(job))return hasFreeTransfer(job) && o.openJutsu && ojVramAllowed(o) && ojRamAllowed(o) &&
       !/\b(?:96[\s_-]*Gi?B|RTX[\s_-]*PRO[\s_-]*6000)\b/i.test(o.name) &&
       Number.isFinite(o.down) && o.down>=500 && Number.isFinite(o.up) && o.up>=500 &&
-      o.disk===140 && Number.isFinite(o.diskBW) && o.diskBW>=400 &&
+      o.disk===140 &&
       Number.isFinite(o.reliability) && o.reliability>=.95 && o.reliability<=1 &&
       Number.isFinite(o.hour) && o.hour>0 && validMinutes(job.maxMinutes) && job.maxBudget==null && job.maxHour==null;
     return hasFreeTransfer(job) && o.cpuArch==='amd64' && o.hour>0 &&
@@ -674,7 +674,7 @@
     message('Feedback',(partial?'Hasil sebagian. ':'')+summary+' GPU belum disewa.',partial);
     if(received>0 && (!near || scan.rejected?.ram)){
       const reasons={transfer:'tanpa konfirmasi transfer gratis',hardware:'tidak memenuhi spesifikasi mesin',
-        ram:ojRamReason,network:'tidak memenuhi syarat jaringan',disk:'tidak memenuhi syarat disk',
+        ram:ojRamReason,network:'tidak memenuhi syarat jaringan',disk:'tidak memiliki ruang disk 140 GB yang terkonfirmasi',
         availability:'tidak tersedia cukup lama',invalid:'memiliki data yang tidak valid'};
       const rejected=Object.entries(reasons).filter(([key])=>scan.rejected?.[key]>0)
         .sort(([a],[b])=>scan.rejected[b]-scan.rejected[a])

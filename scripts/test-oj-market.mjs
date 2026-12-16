@@ -34,14 +34,14 @@ function mockMarket(search){
 const byVram=(q,r)=>r.gpu_ram>=q.gpu_ram.gte && r.gpu_ram<=q.gpu_ram.lte;
 function checkHostFilters(q){
   assert.deepEqual(q.cpu_ram,{gte:65536});
-  for(const key of ['cpu_cores_effective','cpu_cores'])assert.equal(Object.hasOwn(q,key),false,key);
+  for(const key of ['cpu_cores_effective','cpu_cores','disk_bw'])assert.equal(Object.hasOwn(q,key),false,key);
 }
 function checkQuery(q){
   assert.equal(q.num_gpus.eq,1);
   assert.ok(q.gpu_ram.gte>=15800 && q.gpu_ram.lte<=95999 && q.gpu_ram.gte<=q.gpu_ram.lte);
   checkHostFilters(q);
   assert.equal(q.inet_down.gte,500);
-  assert.equal(q.inet_up.gte,500);assert.equal(q.disk_bw.gte,400);
+  assert.equal(q.inet_up.gte,500);
   assert.equal(q.disk_space.gte,140);assert.equal(q.allocated_storage,140);
   assert.equal(q.compute_cap.gte,800);assert.equal(q.cuda_max_good.gte,13);
   assert.equal(q.gpu_name,undefined);
@@ -67,7 +67,7 @@ test('only nominal 16 GB joins the prior 24 to sub-96 GB classes',()=>{
     const limits=needs(settings);
     assert.equal(limits.vramMB,15800);
     assert.equal(limits.ramGiB,64);assert.equal(limits.cores,undefined);
-    assert.equal(limits.diskGB,140);assert.equal(limits.diskBW,400);assert.equal(limits.maxVramMB,95999);
+    assert.equal(limits.diskGB,140);assert.equal(limits.diskBW,undefined);assert.equal(limits.maxVramMB,95999);
     assert.equal(limits.reliability,.95);
     assert.equal(limits.down,500);assert.equal(limits.up,500);
     assert.equal(limits.computeCap,800);assert.equal(limits.cuda,13);
@@ -84,7 +84,7 @@ test('only nominal 16 GB joins the prior 24 to sub-96 GB classes',()=>{
     frames:2880,peakFrames:141,h3Segments:28,outputFrames:7200,inputBytes:512*1024**2};
   const longest=needs(measured);
   assert.ok(fitsPhotoHardware(candidate(row(1,16376)),measured));
-  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,400);assert.equal(longest.maxVramMB,95999);
+  assert.equal(longest.diskGB,140);assert.equal(longest.diskBW,undefined);assert.equal(longest.maxVramMB,95999);
   assert.equal(longest.reliability,.95);
   assert.equal(longest.down,500);assert.equal(longest.up,500);
   assert.equal(longest.computeCap,800);assert.equal(longest.cuda,13);
@@ -99,18 +99,18 @@ test('missing or downgraded required specs fail both on ingest and on a saved of
     {gpu_ram:15799},{gpu_ram:98305},{gpu_ram:131072},{gpu_ram:NaN},{num_gpus:2},{num_gpus:true},{gpu_arch:'amd'},
     {gpu_ram:8192,num_gpus:2,gpu_total_ram:16384},{gpu_ram:16384,num_gpus:2,gpu_total_ram:32768},
     {cpu_arch:'arm64'},{cpu_ram:65535},{cpu_ram:null},{cpu_ram:0},{cpu_ram:Infinity},
-    {disk_space:139.99},{disk_bw:399.99},{inet_down:499.99},{inet_up:499.99},{inet_down_cost:.2},{inet_up_cost:null},
+    {disk_space:139.99},{inet_down:499.99},{inet_up:499.99},{inet_down_cost:.2},{inet_up_cost:null},
     {internet_down_cost_per_tb:.01},{cuda_max_good:12.9},{compute_cap:799},{reliability:.9499},
     {reliability2:.9499},{reliability2:.99,reliability:.9499},{reliability:true},
     {verified:false},{verification:'unverified'},{verification:null},{is_bid:true},
     {rented:true},{rentable:false},{search:{totalHour:.5,gpuCostPerHour:.49,diskHour:.02}}
   ])for(const gpu_ram of [16376,24564])assert.equal(candidate({...sample,gpu_ram,...patch}),null,JSON.stringify(patch));
-  for(const key of ['cpu_ram','disk_space','disk_bw','inet_down','inet_up','verification','reliability','compute_cap','cuda_max_good','gpu_arch'])
+  for(const key of ['cpu_ram','disk_space','inet_down','inet_up','verification','reliability','compute_cap','cuda_max_good','gpu_arch'])
     assert.equal(candidate({...sample,[key]:undefined}),null,key);
   const bad=[{openJutsu:false},{verified:false},{gpuCount:2},{vramClass:48},{vram:96.01},{vramClass:128,vram:128},
     {id:null},{machineId:0},{name:''},{ram:65535/1024},{ram:undefined},{ram:'64'},{ram:null},{vram:'24'},{vramClass:16},{vram:16,vramClass:24},{vram:20,vramClass:16},
     {vram:97887/1024,vramClass:96},{vram:96,vramClass:96},
-    {cpuArch:'arm64'},{diskBW:399.99},{disk:139.99},{up:499.99},{down:499.99},{cuda:12},{computeCap:799},{reliability:.9499}];
+    {cpuArch:'arm64'},{disk:139.99},{up:499.99},{down:499.99},{cuda:12},{computeCap:799},{reliability:.9499}];
   for(const patch of bad)assert.equal(fitsPhotoHardware({...eligible,...patch},spec),false,JSON.stringify(patch));
   assert.equal((await choose(bad.map(p=>({...eligible,...p})))).offer,undefined);
 });
@@ -131,7 +131,7 @@ test('16 GB competes separately by full hourly cost and must still qualify at re
   const checked=await market.search(spec,null,saved,60);
   assert.deepEqual(checked.map(o=>[o.id,o.vramClass,o.disk,o.down,o.up]),[[2,16,140,500,500]]);
   const original=fleet[1];
-  for(const patch of [{inet_up_cost:.01},{inet_down_cost:.01},{disk_bw:399.99},{reliability:.9499},
+  for(const patch of [{inet_up_cost:.01},{inet_down_cost:.01},{reliability:.9499},
     {inet_up:499},{inet_down:499},{cpu_ram:65535},{cpu_ram:undefined},{cuda_max_good:12.9},{compute_cap:799},{num_gpus:2},{gpu_ram:20480}]){
     fleet[1]={...original,...patch};
     await assert.rejects(market.search(spec,null,saved,60),
@@ -182,7 +182,7 @@ test('additional host RAM or cores do not win an otherwise identical hourly tie'
   }
 });
 
-test('400 MB/s and 95% admit more GeForce hosts while retaining one cheapest free-transfer offer per class',async()=>{
+test('GeForce hosts meeting 95% reliability compete by lowest free-transfer price per class',async()=>{
   // Replay observed 24 GB prices, disk speeds and reliability, plus synthetic 32 GB offers.
   const fleet=[
     row(1,24564,.240,{gpu_name:'RTX 3090',compute_cap:860,disk_bw:586,reliability:.9926}),
@@ -192,7 +192,7 @@ test('400 MB/s and 95% admit more GeForce hosts while retaining one cheapest fre
     row(5,32560,.810,{gpu_name:'RTX 5090',compute_cap:1200,disk_bw:400,reliability:.95,reliability2:.95}),
     row(6,24564,.110,{inet_down_cost:.01}),
     row(7,32560,.100,{inet_up_cost:.01}),
-    row(8,24564,.090,{disk_bw:399.99}),
+    row(8,24564,.090,{disk_space:139}),
     row(9,24564,.080,{reliability:.9499,reliability2:.99}),
     row(10,32560,.070,{reliability:.99,reliability2:.9499})
   ];
@@ -303,7 +303,7 @@ test('the first response covers all classes and IDs are counted independently of
   const {market,calls}=mockMarket(q=>[
     row(1,32560,.49,{id:'1'}),row(1,32560,.49),row(2,81920,.99),
     row(3,32560,.29,{id:'invalid'}),row(4,32560,.11,{inet_up:12}),
-    row(5,24564,.11,{disk_bw:50}),row(6,24564,.11,{duration:50})
+    row(5,24564,.11,{disk_space:50}),row(6,24564,.11,{duration:50})
   ].filter(r=>byVram(q,r)));
   const result=await findGpuOptions(market,spec,null,60);
   assert.equal(calls.length,1);
@@ -360,6 +360,29 @@ test('a zero-result Vast query recovers only independently verified free asks fr
   const partial=await findGpuOptions(limited.market,spec,null,60);
   assert.ok(partial.availability.incomplete && partial.availability.scan.throttled);
   assert.equal(limited.calls.length,2);
+});
+
+test('A locally rejected page still checks new free offers and never revives a blocked ID',async()=>{
+  const free=row(2,24564,.25,{inet_down:2800,inet_up:2150,disk_bw:undefined});
+  const {market,calls}=mockMarket(q=>q.inet_down_cost
+    ?[row(1,20480,.1),row(3,24564,.12,{inet_up_cost:.5})]
+    :[row(1,24564,.1),free,row(3,24564,.12),row(4,24564,.08,{inet_down_cost:.05})]);
+  const result=await findGpuOptions(market,spec,null,60);
+  assert.deepEqual(result.choices.map(o=>o.id),[2]);
+  assert.equal(calls.length,2);
+  assert.equal(result.offer.comparison.scan.requests,calls.length);
+  assert.equal(result.offer.comparison.scan.incomplete,false);
+});
+
+test('A full page of paid comparisons cannot certify there are no free GPUs',async()=>{
+  const paid=Array.from({length:64},(_,i)=>row(i+1,24564,.1,{inet_up_cost:.5}));
+  const {market,calls}=mockMarket(q=>q.inet_down_cost?[]:[...paid,row(65)].slice(0,q.limit));
+  const result=await findGpuOptions(market,spec,null,60);
+  assert.equal(calls.length,2);
+  assert.equal(result.offer,undefined);
+  assert.equal(result.availability.incomplete,true);
+  const {full,capped,otherRates}=result.availability.scan;
+  assert.deepEqual([full,capped,otherRates.paid],[1,1,64]);
 });
 
 test('network rejections use both floors and still distinguish incompatible GPUs and short availability',async()=>{
@@ -433,7 +456,9 @@ test('partial and malformed scans do not start another speed tier',async()=>{
   const invalid=mockMarket(()=>[null]);
   const raw=await invalid.market.search(spec,null,undefined,60);
   assert.equal(raw.audit.malformed,1);
-  assert.equal(invalid.calls.length,1);
+  assert.equal(invalid.calls.length,2);
+  assert.equal(raw.audit.requests,2);
+  for(const q of invalid.calls)assert.deepEqual([q.inet_down.gte,q.inet_up.gte],[500,500]);
 });
 
 function mockJobs(t,fleet){
@@ -485,16 +510,32 @@ test('a changed disk price or transfer charge on the chosen RTX 3090 requires a 
   }
 });
 
-test('Vast quote and rental request allocate 140 GB even on a larger host, accepting a 400 MB/s disk',async()=>{
+test('Slow, zero and missing disk speeds allow the cheapest eligible host through search and Generate recheck',async t=>{
+  const plan=ojRecipe();
+  for(const [before,after] of [[50,undefined],[undefined,0],[0,50]]){
+    const fleet=[row(1,24564,.19,{disk_bw:before}),row(2,24564,.23,{disk_bw:3000})];
+    const {market,calls,jobs,rented}=mockJobs(t,fleet);
+    const quote=await findGpuOptions(market,plan.spec,null,60);
+    assert.deepEqual([quote.offer.id,quote.offer.diskBW,quote.offer.comparison.eligible],[1,before||null,2]);
+    const j=jobs.createQuote({...plan,...quote,maxMinutes:60});
+    fleet[0].disk_bw=after;
+    await jobs.generate(j,1,false,1);
+    assert.deepEqual(rented.map(o=>[o.id,o.disk,o.diskBW]),[[1,140,after||null]]);
+    assert.deepEqual(calls.map(q=>q.machine_id?.eq),[undefined,101]);
+    calls.forEach(checkQuery);
+  }
+});
+
+test('Vast quote and rental request allocate 140 GB even on a larger host with no reported disk speed',async()=>{
   const offers=[
     row(1,24564,.11,{disk_space:139.99}),
-    row(2,24564,.12,{disk_bw:399.99}),
-    row(3,24564,.14,{disk_space:500,search:{totalHour:.18,gpuCostPerHour:.14,diskHour:.04}}),
+    row(2,24564,.12,{disk_space:undefined}),
+    row(3,24564,.14,{disk_space:500,disk_bw:undefined,search:{totalHour:.18,gpuCostPerHour:.14,diskHour:.04}}),
     row(4,32560,.22)
   ];
   const {market,calls}=mockMarket(()=>offers);
   const {offer,choices}=await findGpuOptions(market,spec,null,60);
-  assert.deepEqual(choices.map(o=>[o.id,o.disk,o.diskBW]),[[3,140,400],[4,140,400]]);
+  assert.deepEqual(choices.map(o=>[o.id,o.disk,o.diskBW]),[[3,140,null],[4,140,400]]);
   assert.equal(offer.comparison.scan.rejected.disk,2);
   assert.equal(offer.hour,.18);
   assert.equal(offer.storageHour,.04);
@@ -534,7 +575,6 @@ test('Generate never rents an ineligible GPU, CUDA, VRAM, RAM, disk or network c
       [{cpu_ram:65535},{ram:65535/1024}],
       [{cpu_ram:undefined},{ram:undefined}],
       [{disk_space:139.99},{disk:139.99}],
-      [{disk_bw:399.99},{diskBW:399.99}],
       [{reliability:.9499,reliability2:.99},{reliability:.9499}],
       [{reliability:.99,reliability2:.9499},{reliability:.9499}],
       [{inet_down:499.99},{down:499.99}],
@@ -561,8 +601,8 @@ test('Generate never rents an ineligible GPU, CUDA, VRAM, RAM, disk or network c
   }
 });
 
-test('saturated pages do not partition by effective core count when prices and speeds tie',async()=>{
-  const fleet=Array.from({length:64},(_,i)=>row(i+1,i%2?24564:24565,.25,{cpu_cores_effective:i+1}));
+test('saturated pages do not partition by optional disk speed or effective core count',async()=>{
+  const fleet=Array.from({length:64},(_,i)=>row(i+1,i%2?24564:24565,.25,{cpu_cores_effective:i+1,disk_bw:i}));
   const {market,calls}=mockMarket(q=>fleet.filter(r=>byVram(q,r)).slice(0,q.limit));
   const {offer}=await findGpuOptions(market,spec,null,60);
   assert.equal(offer.comparison.eligible,64);

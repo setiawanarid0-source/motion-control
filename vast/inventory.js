@@ -16,8 +16,9 @@ function split(query,rows,oj){
       {...query,gpu_ram:{...range,lte:next.gte-1}}];
   }
   for(const key of splitKeys){
-    // A CPU range would silently exclude offers with unreported host stats.
-    if(oj && key==='cpu_cores_effective')continue;
+    // Never partition OpenJutsu by optional fields. Missing values would
+    // disappear from both halves of a full page.
+    if(oj && (key==='cpu_cores_effective' || key==='disk_bw'))continue;
     const values=rows.map(r=>Number(r?.[key])).filter(n=>Number.isFinite(n)&&n>0).sort((a,b)=>a-b);
     if(values.length<2 || values[0]===values.at(-1))continue;
     // Strictly disjoint ranges. Splitting only by price loses whole clusters
