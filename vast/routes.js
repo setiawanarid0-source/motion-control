@@ -13,7 +13,7 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery} from './original-e.js';
+import {alignedPhotoProfile,textureDelivery} from './original-e.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -254,7 +254,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const plan=await planFor(src);
     // Freeze the treatment on the quote. Staged files, existing leases and
     // the authenticated base graph stay valid across a deployment.
-    const spec={...plan.spec,classMarket:true,visualProfile:'e-visual-1'},graph=plan.graph;
+    const spec={...plan.spec,classMarket:true,visualProfile:'e-visual-1',photoProfile:alignedPhotoProfile},graph=plan.graph;
     textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,null,maxMinutes);
@@ -385,7 +385,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       const {photo,guide,joins}=progress.visualNodes;
       if([photo,guide,joins].every(n=>Number.isSafeInteger(n) && n>=0 && n<=64))
         console.info('Vanta Akatz visual graph',JSON.stringify({job:j.id.slice(0,8),
-          profile:j.spec.visualProfile,photo,guide,joins}));
+          profile:j.spec.visualProfile,photoProfile:j.spec.photoProfile,photo,guide,joins}));
     }
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
     if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});

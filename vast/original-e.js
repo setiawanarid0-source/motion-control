@@ -7,6 +7,7 @@ import {connected,fitStill,layoutFor,invalid} from './texture-e.js';
 
 const rife=JSON.parse(readFileSync(new URL('../workflows/rife60-api.json',import.meta.url)))['2'].inputs;
 export const revision='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+export const alignedPhotoProfile='e-anchor-1';
 
 // Use the original generator directly. Do not compact, substitute time
 // windows or inject timed photo conditioning between H3 and the output.
@@ -33,6 +34,19 @@ export function textureDelivery(graph,spec,smallGpu=false){
   const expected=texturePlan(spec);
   if(spec.samBytes!=null||Object.entries(expected.spec).some(([key,value])=>!equal(spec[key],value))||
     !equal(graph,expected.graph))throw invalid();
+  // Only new quotes opt in. Validate the stored graph first, then change the
+  // execution copy. Share the first-frame photo grid, not a new timed guide.
+  if(spec.photoProfile!==undefined){
+    const run=expected.graph, anchor=run[1008].inputs.image;
+    if(spec.photoProfile!==alignedPhotoProfile||!equal(anchor,['32',0]))throw invalid();
+    if(run[31]){
+      for(const node of Object.values(run)){
+        if(node.class_type==='MiniMaxH3ReferenceToVideo')
+          node.inputs['ref_images.ref_image_1']=[...anchor];
+      }
+      connected(run,true);
+    }
+  }
   if(smallGpu)expected.graph[490].inputs.batch_size=1;
   return expected.graph;
 }
