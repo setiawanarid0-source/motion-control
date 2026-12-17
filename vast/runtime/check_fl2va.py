@@ -13,6 +13,7 @@ import nodes
 import server
 import torch
 from PIL import Image
+from app.assets.manager import default_asset_manager
 
 
 async def check(tmp):
@@ -30,7 +31,7 @@ async def check(tmp):
     subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x90:rate=24',
                     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '7.5',
                     '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', str(tmp / 'guide.mp4')], check=True)
-    server.PromptServer(asyncio.get_running_loop())
+    server.PromptServer(asyncio.get_running_loop(), default_asset_manager())
     await nodes.init_extra_nodes(init_api_nodes=False)
     missing = {node['class_type'] for node in graph.values()} - nodes.NODE_CLASS_MAPPINGS.keys()
     assert not missing, missing
