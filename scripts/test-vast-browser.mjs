@@ -885,5 +885,66 @@ try{
   await page.getByText('Kunci ini dikelola di Railway.').waitFor();
   assert.ok(await page.locator('#vastKeyForm').isHidden());
   assert.equal(saves,1);assert.deepEqual(errors,[]);
+  // In a separate tab, an earlier definite rejection must never be confused
+  // with a new attempt. Only the two source receipts and guide can be restored.
+  const retry=await browser.newPage({viewport:{width:360,height:780}});
+  retry.setDefaultTimeout(8000);
+  retry.on('pageerror',e=>errors.push(e.message));
+  await retry.route('https://**',r=>r.abort());
+  const original=quotes.find(q=>q.spec.eProfile==='e-fl2va-1');
+  const rejected={...original,priorRentalRefusal:true,state:'failed',started:Date.now()-1200000,
+    releasedAt:Date.now()-1199000,billedMs:0,estimatedRental:0,choices:null,
+    spec:{...original.spec,anchorFrame:7},error:'Vast.ai menolak pengaturan sewa (400 invalid_args).'};
+  await retry.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[rejected]}}));
+  const previousReads=marketReads, previousRequests=generationRequests;
+  const results=retry.locator('#vastJob');
+  const reuse=retry.getByRole('button',{name:'Pakai kembali foto dan video'});
+  await retry.goto(base+'/?workflow=vastAkatzE3');
+  await reuse.waitFor();
+  assert.match(await retry.locator('#vastTaskTitle').innerText(),/PERCOBAAN SEBELUMNYA/);
+  assert.match(await results.innerText(),/GPU tidak disewa/);
+  assert.doesNotMatch(await results.innerText(),/invalid_args|Gagal/);
+  await results.locator('summary').click();
+  assert.match(await results.innerText(),/400 invalid_args/);
+  assert.doesNotMatch(await results.innerText(),/Menunggu konfirmasi/);
+  await retry.route('**/api/vast/sources/*',r=>r.fulfill({status:410,json:{error:'Masa simpan referensi berakhir.'}}),{times:1});
+  await reuse.click();
+  await retry.locator('#vastFeedback').filter({hasText:'Masa simpan'}).waitFor();
+  assert.ok(await retry.locator('#vastSearch').isDisabled());
+  // A late receipt must not overwrite a newly selected file.
+  await retry.reload();
+  let finishReceipt;
+  const delayed=new Promise(resolve=>{finishReceipt=resolve;});
+  await retry.route('**/api/vast/sources/*',async r=>{await delayed;await r.continue();},{times:1});
+  const readStarted=retry.waitForRequest('**/api/vast/sources/*');
+  await reuse.click();
+  await readStarted;
+  await retry.locator('#referenceImage').setInputFiles({name:'different.png',mimeType:'image/png',buffer:Buffer.from(photoFixture,'base64')});
+  finishReceipt();
+  await retry.locator('#vastGuide:enabled').waitFor();
+  assert.match(await retry.locator('#imagePreview').innerText(),/different.png/);
+  assert.equal(await retry.locator('#vastSavedSource').textContent(),'');
+  assert.equal(await retry.locator('#vastGuide').inputValue(),'original');
+  assert.ok(await reuse.isHidden() && await retry.locator('#vastSearch').isDisabled());
+  await retry.reload();
+  await reuse.waitFor();
+  assert.ok(await retry.locator('#vastControls').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
+  await reuse.click();
+  await retry.locator('#vastSearch:enabled').waitFor();
+  assert.ok(await reuse.isHidden());
+  assert.equal(await retry.locator('#vastGuide').inputValue(),'fl2va');
+  assert.equal(Math.floor(Number(await retry.locator('#vastPoseTime').inputValue())*24),7);
+  assert.match(await retry.locator('#vastSavedSource').innerText(),/photo2.png/);
+  assert.ok(await retry.locator('#vastGenerate').isHidden());
+  assert.equal(marketReads,previousReads);
+  await retry.locator('#vastSearch').click();
+  await retry.locator('#vastList input').first().waitFor();
+  assert.equal(quotes.at(-1).sourceId,original.sourceId);
+  assert.equal(quotes.at(-1).spec.anchorFrame,7);
+  assert.equal(await retry.locator('#vastList input:checked').count(),0);
+  assert.ok(await retry.locator('#vastGenerate').isHidden());
+  assert.equal(generationRequests,previousRequests);assert.equal(uploads.length,2);
+  assert.deepEqual(rentals,['offer-2']);assert.deepEqual(errors,[]);
+  await retry.close();
   console.log('PASS: Akatz Motion Control above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
 }finally{releaseOffer();await browser.close();server.close();}
