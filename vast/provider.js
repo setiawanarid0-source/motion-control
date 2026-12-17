@@ -388,29 +388,39 @@ function launchArgs(viaEnv) {
   return ['python3','-c',`exec(__import__('zlib').decompress(__import__('base64').urlsafe_b64decode(${source}+'===')))`];
 }
 
-// Only keep a numeric provider reference and known categories. Provider text
-// can echo environment variables, the callback URL or the full command.
+// Match only whitelisted diagnostics. A provider message may echo secrets.
+// Never copy the message, arbitrary fields or the submitted command to a job.
 function invalidRental(data) {
-  const detail=typeof data.msg==='string' ? data.msg.slice(0,512).trim() : '';
-  const subcode=/^error 400\/(\d{4}):/i.exec(detail)?.[1];
+  const details=['msg','message','detail'].map(key=>{
+    const text=typeof data[key]==='string'?data[key].slice(0,512).trim():'';
+    const subcode=/^(?:error\s+)?400\/(\d{4}):/i.exec(text)?.[1];
+    const description=text.replace(/^(?:error\s+)?400\/\d{4}:\s*/i,'');
+    const field=/^invalid args:\s*['"]?(id|args|env|disk|image|label|runtype|target_state|cancel_unavail)['"]?(?=\s|:|$)/i.exec(description)?.[1]?.toLowerCase();
+    return {key,subcode,field,lengthError:/^invalid args:\s*len\(args\)\s*>/i.test(description),
+      embeddedCode:/\b\d{3}\/\d{4}\b/.test(text),present:!!text};
+  });
+  const detail=details.find(d=>d.subcode || d.field || d.lengthError) || details.find(d=>d.present);
+  const {subcode,field}=detail || {};
   const ref=subcode?'400/'+subcode:'400 invalid_args';
-  const field=/^(?:error 400\/\d{4}:\s*)?invalid args:\s*['"]?(id|args|env|disk|image|label|runtype|target_state|cancel_unavail)['"]?(?=\s|:|$)/i.exec(detail)?.[1]?.toLowerCase();
   let issue='invalidRequest', reason='Vast.ai menolak pengaturan sewa';
   if(subcode==='3467' || (!subcode && field==='id')){
     issue='invalidOffer';
     reason='Vast.ai menolak ID penawaran ini';
-  }else if(subcode==='3471' || /^invalid args:\s*len\(args\)\s*>/i.test(detail)){
+  }else if(subcode==='3471' || (!subcode && detail?.lengthError)){
     issue='commandLength';
     reason='Perintah awal melebihi batas panjang Vast.ai';
   }else if(field){
     reason+=' untuk parameter '+field;
-  }else if(!detail && (data.msg==null || typeof data.msg==='string') && data.success===false){
-    // A definite rejection with no detail is not evidence of a stale ID.
+  }else if(!subcode && !details.some(d=>d.embeddedCode)){
+    // checkRentReply has ruled out an ambiguous lease. Generic text and a
+    // missing success flag are both possible. Do not infer a stale ask.
     issue='unspecifiedRejection';
-    reason='Vast.ai menolak permintaan sewa tanpa menyebutkan parameternya';
+    reason=detail?'Vast.ai menolak permintaan sewa ini':
+      'Vast.ai menolak permintaan sewa tanpa menyebutkan parameternya';
   }
   return Object.assign(Error(reason+' ('+ref+').'),{status:400,providerStatus:400,
-    providerCode:'invalid_args',providerSubcode:subcode,providerIssue:issue});
+    providerCode:'invalid_args',providerSubcode:subcode,providerIssue:issue,
+    providerField:field,detailSource:detail?.key || 'none'});
 }
 
 function checkRentReply(response,data) {
@@ -418,11 +428,13 @@ function checkRentReply(response,data) {
   const malformed=!data || typeof data!=='object' || Array.isArray(data) ||
     (Object.hasOwn(data,'success') && typeof data.success!=='boolean') ||
     (data.error!=null && typeof data.error!=='string');
+  const invalid=response.status===400 && data?.error==='invalid_args';
   const conflict=response.ok ? (data?.success===false || !!data?.error) :
-    (data?.new_contract!=null || data?.success===true || (!data?.error && data?.success!==false));
+    (data?.new_contract!=null || data?.success===true || (!data?.error && data?.success!==false) ||
+      (invalid && (data.contract_id!=null || data.instance_id!=null)));
   if(malformed || conflict)
     throw Object.assign(Error('Pemesanan GPU belum terkonfirmasi.'),{status:502});
-  if(response.status===400 && data.error==='invalid_args')throw invalidRental(data);
+  if(invalid)throw invalidRental(data);
 }
 
 export function createVastProvider(getKey, request = fetch, jobHistory=()=>[], waitForSlot=delay) {

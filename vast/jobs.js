@@ -194,9 +194,46 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       throw bad('Masa simpan referensi berakhir. Pilih kembali foto dan video.',410);
     return record;
   }
-  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires,autoExtend=false}) {
+  // A new search creates another quote ID. Keep the declined ask out of
+  // fresh searches for the same source for just one normal quote lifetime.
+  function rejectedOffers(sourceId) {
+    const skip=new Set(),cutoff=clock()-QUOTE_LIFE;
+    if(!sourceId)return skip;
+    for(const j of jobs.values()){
+      if(j.sourceId!==sourceId || !currentMarket(j.spec) || j.instance)continue;
+      const r=j.lastRejection;
+      if(r?.at>cutoff && j.rejectedAskIds?.includes(r.offerId))
+        for(const id of j.rejectedAskIds)skip.add(id);
+    }
+    return skip;
+  }
+  async function marketOptions(sourceId,spec,maxMinutes) {
+    // Read once. A refusal can arrive from another tab during this search.
+    const rows=await provider.search(spec,Infinity,undefined,maxMinutes);
+    const skip=rejectedOffers(sourceId);
+    const options=()=>findGpuOptions(provider,spec,null,maxMinutes,skip,[],rows);
+    let result=await options();
+    // A pre-upgrade generic rejection stored the selected offer on the failed
+    // job itself. Prefer another ask only on the next search of that source,
+    // and only when it still leaves a valid choice in the same VRAM class.
+    let last;
+    for(const j of jobs.values()){
+      if(j.sourceId===sourceId && currentMarket(j.spec) && (!last || j.created>last.created))last=j;
+    }
+    if(last?.definitelyRejected && !last.instance && last.lastRejection?.issue==='invalidRequest' &&
+       !last.lastRejection.offerId && last.error==='Vast.ai menolak pengaturan sewa (400 invalid_args).' &&
+       result.choices?.some(o=>o.id===last.offer?.id)){
+      skip.add(last.offer.id);
+      const alternative=await options();
+      if(alternative.choices?.some(o=>o.vramClass===last.offer.vramClass))result=alternative;
+      else skip.delete(last.offer.id);
+    }
+    return {...result,rejectedAskIds:skip};
+  }
+  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires,autoExtend=false,rejectedAskIds}) {
     const created=clock();
     const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
+      ...(rejectedAskIds?.size?{rejectedAskIds:[...rejectedAskIds]}:{}),
       ...(currentMarket(spec) && autoExtend===true && maxHour==null && maxBudget==null?{autoExtend:true}:{}),
       pricing:PRICING_POLICY,spec,offer,choices,maxHour:maxHour ?? (spec.classMarket || maxBudget!=null?null:DEFAULT_MAX_HOUR),maxBudget,maxMinutes,sourceId,mediaExpires,
       photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
@@ -218,9 +255,14 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   async function replaceOffer(j, reason, excludedId, checkedRows, reset) {
     const version=(j.quoteVersion || 1)+1;
-    if(currentMarket(j.spec))j.spec={...j.spec,requirements:photoRequirements(j.spec)};
+    const patch={...reset};
+    if(currentMarket(j.spec)){
+      patch.spec={...j.spec,requirements:photoRequirements(j.spec)};
+      const declined=rejectedOffers(j.sourceId);
+      if(declined.size)patch.rejectedAskIds=[...new Set([...(patch.rejectedAskIds || j.rejectedAskIds || []),...declined])];
+    }
     // Invalidate old approvals before a network call, including across a restart.
-    save(j,{...reset,state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
+    save(j,{...patch,state:'expired',quoteVersion:version,expires:0,choices:null,alternatives:null,availability:null,notice:reason});
     const skip=j.rejectedAskIds ? new Set([...j.rejectedAskIds,excludedId]) : excludedId;
     let result;
     try {
@@ -311,6 +353,13 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     }
     if(j.expires<=clock())return await replaceOffer(j,'Penawaran kedaluwarsa saat diperiksa.');
     const current=match.offer;
+    // A refusal in another tab may have arrived during either search. Check
+    // both IDs after all awaits, before committing to a paid request.
+    if(market){
+      const skip=rejectedOffers(j.sourceId);
+      if(skip.has(selected.id) || skip.has(current.id))
+        return await replaceOffer(j,'Vast.ai sudah menolak penawaran ini.');
+    }
     if(!fitsPhotoHardware(current,j.spec) || (market && current.vramClass!==selected.vramClass))
       return await replaceOffer(j,'Memori atau disk mesin berubah. Referensi tetap tersimpan.',current.id);
     const offer=market?current:estimateOffer(current,j.spec,provider.jobHistory?.());
@@ -366,7 +415,10 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
         return j;
       }
       const invalid=e.providerStatus===400 && e.providerCode==='invalid_args';
-      const rejection=invalid ? {status:400,code:'invalid_args',subcode:e.providerSubcode,issue:e.providerIssue,at:clock()} : null;
+      const rejection=invalid ? {status:400,code:'invalid_args',subcode:e.providerSubcode,issue:e.providerIssue,
+        field:e.providerField,detailSource:e.detailSource,offerId:offer.id,
+        machineId:Number.isSafeInteger(offer.machineId)?offer.machineId:undefined,
+        shortCommand:!!j.shortCommand,at:clock()} : null;
       if(rejection)console.warn('Vanta Akatz rental rejected',JSON.stringify({job:j.id.slice(0,8),...rejection}));
       const unavailable=[404,410].includes(e.providerStatus);
       const refresh=market && invalid && ['invalidOffer','unspecifiedRejection'].includes(e.providerIssue);
@@ -832,7 +884,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       if (!polling.has(j.id)) await refreshCharges(j);
     }));
   }
-  return {createQuote,createSource,source,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,leaseNotice,renewDue,save,publicJob,reconcile,tick,refreshCharges,
+  return {createQuote,createSource,source,marketOptions,get,graph,authorize,authorizeReceipt,generate,event,heartbeat,startup,cancel,startExisting,decide,decisionOffer,leaseNotice,renewDue,save,publicJob,reconcile,tick,refreshCharges,
     performanceHistory:performance.list,
     list:()=>[...jobs.values()].sort((a,b)=>b.created-a.created)};
 }

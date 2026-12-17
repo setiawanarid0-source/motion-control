@@ -503,6 +503,128 @@ async function rentalFixture(t,respond) {
   return {jobs,j,puts,reads,fleet,provider,graph:plan.graph,restart:()=>createVastJobs(config)};
 }
 
+test('unclassified 400s with a message and missing success return choices instead of a failed video',async t=>{
+  const logged=[];
+  t.mock.method(console,'warn',(...args)=>logged.push(args));
+  for(const reply of [
+    {success:false,error:'invalid_args',msg:'Invalid args'},
+    {success:false,error:'invalid_args',msg:'Invalid args: fixture-secret VANTA_JOB_TOKEN'},
+    {error:'invalid_args',msg:'Invalid request'},
+    {error:'invalid_args'},
+    {error:'invalid_args',success:false,msg:{reason:'fixture-secret'}}
+  ]){
+    const f=await rentalFixture(t,n=>n===1?Response.json(reply,{status:400}):Response.json({new_contract:123}));
+    const {j,jobs,puts}=f;
+    await Promise.all([jobs.generate(j,1,false,42),jobs.generate(j,1,false,42)]);
+    assert.equal(j.state,'quoted',j.error);assert.equal(j.quoteVersion,2);
+    assert.equal(j.lastRejection.offerId,42);assert.equal(j.lastRejection.machineId,142);
+    assert.deepEqual(j.choices.map(o=>o.id),[77]);assert.equal(puts.length,1);
+    assert.equal(jobs.publicJob(j).estimatedRental,0);assert.equal(jobs.publicJob(j).billedMs,0);
+    assert.ok(!j.started && !j.instance && !j.deadline && !j.tokenHash && !j.error);
+    assert.deepEqual(jobs.graph(j),f.graph);
+    assert.match(j.notice,/400 invalid_args/);assert.doesNotMatch(j.notice,/kedaluwarsa|sudah diambil/);
+    assert.doesNotMatch(JSON.stringify([logged,j,jobs.publicJob(j)]),/fixture-secret|VANTA_JOB_TOKEN/);
+    const fresh=f.restart(),q=fresh.get(j.id);
+    await assert.rejects(fresh.generate(q,1,false,42),{status:409});
+    await assert.rejects(fresh.generate(q,2,false,42),{status:409});
+    assert.equal(puts.length,1);assert.equal(q.sourceId,'media');
+    await fresh.generate(q,2,false,77);
+    assert.deepEqual(puts.map(o=>o.id),[42,77]);assert.equal(q.state,'boot');
+    assert.equal(q.deadline-q.started,3600000);
+    assert.equal(q.offer.hour,.35);assert.equal(q.offer.transferEstimate,0);
+    assert.deepEqual(puts[1].body.args,puts[0].body.args);
+  }
+});
+
+test('message and detail variants handle a known ask or length rejection and keep field errors specific',async t=>{
+  for(const [payload,issue] of [
+    [{message:invalidId},'invalidOffer'],
+    [{msg:'Invalid args',detail:tooLong},'commandLength'],
+    [{msg:'Invalid args',message:"Invalid args: 'disk' fixture-secret"},'invalidRequest'],
+    [{detail:'Invalid args: env fixture-secret'},'invalidRequest']
+  ]){
+    const {jobs,j,puts}=await rentalFixture(t,()=>badArgs(undefined,payload));
+    await jobs.generate(j,1,false,42);
+    assert.equal(puts.length,1);assert.equal(j.lastRejection.issue,issue);
+    if(issue==='invalidRequest'){
+      assert.equal(j.state,'failed');assert.match(j.error,/parameter (disk|env)/);
+    }else{
+      assert.equal(j.state,'quoted');assert.equal(j.offer.id,issue==='invalidOffer'?77:42);
+      assert.equal(!!j.shortCommand,issue==='commandLength');
+    }
+    assert.doesNotMatch(JSON.stringify(j),/fixture-secret/);
+  }
+});
+
+test('a refusal does not block other media or resurrect the ask on a fresh search of the same source',async t=>{
+  const f=await rentalFixture(t,()=>badArgs('Invalid args'));
+  await f.jobs.generate(f.j,1,false,42);
+  const jobs=f.restart();
+  const next=await jobs.marketOptions('media',f.j.spec,60);
+  assert.deepEqual([...next.rejectedAskIds],[42]);
+  assert.deepEqual(next.choices.map(o=>o.id),[77]);
+  const normal=await jobs.marketOptions('other',f.j.spec,60);
+  assert.equal(normal.offer.id,42);
+  const stale=jobs.createQuote({...akatzPlan(),...normal,maxMinutes:60,sourceId:'media'});
+  await jobs.generate(stale,1,false,42);
+  assert.equal(stale.offer.id,77);assert.ok(!stale.started);
+  assert.equal(f.puts.length,1);
+  jobs.save(jobs.get(f.j.id),{lastRejection:{...f.j.lastRejection,at:Date.now()-301000}});
+  assert.equal((await jobs.marketOptions('media',f.j.spec,60)).offer.id,42);
+});
+
+test('the stored generic failure from the prior release prefers a new ask once, never hiding a whole tier',async t=>{
+  const f=await rentalFixture(t,()=>assert.fail('read-only recovery'));
+  f.jobs.save(f.j,{state:'failed',started:Date.now()-600000,releasedAt:Date.now()-599000,
+    error:'Vast.ai menolak pengaturan sewa (400 invalid_args).',definitelyRejected:true,
+    lastRejection:{code:'invalid_args',issue:'invalidRequest',status:400,at:Date.now()-599000}});
+  const jobs=f.restart(),snapshot=JSON.stringify(jobs.get(f.j.id));
+  const backup=f.fleet.pop();
+  f.fleet.push(row(53,32560,.60));
+  let result=await jobs.marketOptions('media',f.j.spec,60);
+  assert.deepEqual(result.choices.map(o=>o.id),[42,53]);assert.equal(result.rejectedAskIds.size,0);
+  f.fleet.push(backup);
+  const reads=f.reads.length;
+  result=await jobs.marketOptions('media',f.j.spec,60);
+  assert.equal(f.reads.length,reads+1);assert.deepEqual(result.choices.map(o=>o.id),[77,53]);
+  assert.equal(result.rejectedAskIds.has(42),true);
+  const fresh=jobs.createQuote({...akatzPlan(),...result,maxMinutes:60,sourceId:'media'});
+  assert.deepEqual(fresh.rejectedAskIds,[42]);assert.equal(jobs.publicJob(fresh).estimatedRental,0);
+  assert.equal((await jobs.marketOptions('media',f.j.spec,60)).offer.id,42);
+  assert.equal(JSON.stringify(jobs.get(f.j.id)),snapshot);
+  assert.equal(f.puts.length,0);
+});
+
+test('a rejected ask in another tab stays blocked if it reappears in the fallback search',async t=>{
+  const f=await rentalFixture(t,()=>badArgs('Invalid args'));
+  const {jobs,j,provider,puts}=f;
+  const other=jobs.createQuote({...akatzPlan(),offer:j.offer,choices:j.choices,maxMinutes:60,sourceId:j.sourceId});
+  const search=provider.search;
+  let once=true;
+  provider.search=async(...args)=>{
+    if(once && args[2]){
+      once=false;
+      await jobs.generate(j,1,false,42);
+      return [];
+    }
+    return search(...args);
+  };
+  await jobs.generate(other,1,false,42);
+  assert.equal(puts.length,1);
+  assert.equal(other.state,'quoted');assert.equal(other.offer.id,77);
+  assert.ok(!other.started);assert.deepEqual(other.rejectedAskIds,[42]);
+});
+
+test('ambiguous contract information never offers a second paid request',async t=>{
+  for(const extra of [{instance_id:123},{contract_id:234},{new_contract:123},{success:true}]){
+    const {j,jobs,puts,reads}=await rentalFixture(t,()=>badArgs('Invalid args',extra));
+    await jobs.generate(j,1,false,42);
+    assert.equal(j.state,'reconcile');assert.ok(j.tokenHash && j.started && !j.releasedAt);
+    await jobs.generate(j,1,false,42);
+    assert.equal(puts.length,1);assert.equal(reads.length,2);
+  }
+});
+
 test('400/3467 keeps the source and requires a new selection, including after restart',async t=>{
   const f=await rentalFixture(t,n=>n===1?badArgs(invalidId):Response.json({success:true,new_contract:123}));
   const {jobs,j,puts}=f;
