@@ -11,14 +11,22 @@
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
-  const photoMotion=()=>el('Guide').value==='shape'?'shape':el('Guide').value==='photo';
+  const photoMotion=()=>{
+    const mode=el('Guide').value;
+    return mode==='motion'||mode==='shape'?mode:mode==='photo';
+  };
+  const usesMotionTrial=job=>job?.spec?.eProfile==='e-motion-trial-1';
   const usesPhotoMotion=job=>job?.spec?.eProfile==='e-photo-motion-1';
   const usesShape=job=>job?.spec?.eProfile==='e-shape-motion-1';
-  const guideMatches=job=>(usesShape(job)?'shape':usesPhotoMotion(job))===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
+  const guideMatches=job=>usesMotionTrial(job)
+    ?photoMotion()==='motion' && job.spec.visualProfile==='e-visual-1'
+    :(usesShape(job)?'shape':usesPhotoMotion(job))===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
   const photoHint=el('GuideHint').textContent;
   function renderGuideHint(){
     el('GuideHint').hidden=!photoMotion();
-    el('GuideHint').textContent=photoMotion()==='shape'
+    el('GuideHint').textContent=photoMotion()==='motion'
+      ?'Vanta memakai foto yang sama di setiap segmen tanpa membuat deskripsi otomatis. Bentuk dan gerak subjek dari video menjadi panduan. Detail pakaian masih bisa terbawa. Unduhan tambahan 1,75 GB jika model belum tersedia.'
+      :photoMotion()==='shape'
       ?'Vanta memakai bentuk tubuh untuk melacak gerakan lambat. Detail pakaian dari video bisa ikut terlihat. Model tambahan perlu diunduh jika belum tersedia (1,75 GB).'
       :photoHint;
   }
@@ -30,7 +38,8 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesShape(job)?'Akatz V1.5 · Gerak dan bentuk · 1080p · 60 FPS':usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
+  const workflow=job=>usesMotionTrial(job)?'Akatz V1.5 · E Gerak (uji coba) · 1080p · 60 FPS':
+    usesShape(job)?'Akatz V1.5 · Gerak dan bentuk · 1080p · 60 FPS':usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
     legacyMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
     motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':
     photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':
@@ -71,7 +80,7 @@
     else if(stored)sessionStorage.removeItem(sourceKey);
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
-  el('Guide').value=savedSource?.photoMotion==='shape'?'shape':savedSource?.photoMotion===true?'photo':'original';
+  el('Guide').value=['motion','shape'].includes(savedSource?.photoMotion)?savedSource.photoMotion:savedSource?.photoMotion===true?'photo':'original';
   renderGuideHint();
   let videoDuration=savedSource?.duration || 0;
   function rememberSource(record) {
@@ -312,7 +321,7 @@
         usd(Math.ceil(o.hour/6*10000)/10000)+' per 10 menit penuh). Vanta langsung meminta pelepasan GPU setelah MP4 diterima dan terverifikasi. Waktu persiapan juga termasuk dalam sewa.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
-        ['Subjek','Foto · gerak, mimik dan kamera langsung dari video'],
+        ['Subjek',usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ['Panduan foto',job.spec.originalE?'Satu foto utuh yang sama di setiap segmen':job.spec.guideFrames?.length?'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):
           'Awal · foto tetap menjadi referensi di setiap segmen'],
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
@@ -1105,7 +1114,8 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
+      historyTitle:usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
+        usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{
