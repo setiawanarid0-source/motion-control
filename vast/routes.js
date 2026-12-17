@@ -13,7 +13,7 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery,textureModels,textureQuote} from './original-e.js';
+import {textureDelivery,textureModels,textureQuote,photoMotionProfile} from './original-e.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -251,7 +251,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(!validLeaseMinutes(maxMinutes))throw bad('Isi waktu sewa awal dalam menit bulat, misalnya 60, 90 atau 120.');
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
-    const {spec,graph}=textureQuote(await planFor(src),env.VANTA_E_PROFILE);
+    const {photoMotion}=req.body;
+    if(photoMotion!==undefined && typeof photoMotion!=='boolean')
+      throw bad('Pilih panduan gerak yang tersedia.',400);
+    // Only the owner can opt in at quote time. Clients cannot supply a
+    // profile name or change a committed graph during a rental.
+    const profile=env.VANTA_E_PROFILE ?? (photoMotion?photoMotionProfile:'original');
+    if(photoMotion!==undefined && photoMotion!==(profile===photoMotionProfile))
+      throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
+    const {spec,graph}=textureQuote(await planFor(src),profile);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
@@ -278,6 +286,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       if(!currentMarket(selected.spec) || selected.autoExtend!==true)
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
+      if((req.body.photoMotion!==undefined || selected.spec.eProfile===photoMotionProfile) &&
+          req.body.photoMotion!==(selected.spec.eProfile===photoMotionProfile))
+        throw bad('Panduan gerak berubah. Cari GPU lagi.',409);
       if(!Number.isSafeInteger(req.body.quoteVersion) ||
           (req.body.refreshOnly!==true && !Number.isSafeInteger(req.body.offerId)))
         throw bad('Pilih GPU dari penawaran terbaru.',409);
@@ -364,6 +375,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',caption:!!toRun[86],
+      motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,

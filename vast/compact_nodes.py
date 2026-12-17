@@ -484,6 +484,78 @@ class VantaEVideo:
             raise
 
 
+def _motion_planes(images, masks, previous=None):
+    """Convert each real E window to a silhouette and signed temporal contrast.
+
+    No absolute RGB or spatial texture from the source, including when
+    tracking is lost. A static tattoo and a static wall both subtract out.
+    Preserve local movement within the outline (eyes, lips, fingers) and
+    camera movement outside it. Do not composite onto the generated pixels.
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+    n, h, w, channels = images.shape
+    if not 6 <= n <= 124 or channels != 3 or masks.shape != (n, h, w):
+        raise ValueError('Ukuran panduan gerak E tidak sesuai dengan video.')
+    if previous is not None and previous.shape != (5, h, w):
+        raise ValueError('Lima frame sambungan panduan E tidak tersedia.')
+    planes = np.empty((n, h, w), dtype=np.float32)
+    # One-channel CPU workspace. Remove fine compression noise before
+    # differencing. Use a fixed time lag across every 24 fps window.
+    radius = max(1.0, min(h, w) / 240)
+    def smooth(a):
+        u8 = np.clip(a * 255 + .5, 0, 255).astype(np.uint8)
+        return np.asarray(Image.fromarray(u8).filter(ImageFilter.GaussianBlur(radius)),
+                          dtype=np.float32) / 255
+    history = []
+    empty = 0
+    for i, frame in enumerate(images):
+        y = smooth(frame[..., 0]*.299 + frame[..., 1]*.587 + frame[..., 2]*.114)
+        if previous is not None and i < 5:
+            planes[i] = previous[i]
+        else:
+            matte = smooth(masks[i])
+            # Missing or degenerate masks keep the motion signal only.
+            # Never fall back to supplying the RGB clip.
+            if not .001 < matte.mean() < .999:
+                matte.fill(0)
+                empty += 1
+            delta = y - (history[0] if history else y)
+            # Remove whole-frame illumination changes. Limit the visibility
+            # of background differences without fixing the camera in place.
+            delta -= delta.mean()
+            np.clip(delta, -.4, .4, out=delta)
+            planes[i] = .42 + .22*matte + (.15 + .35*matte)*delta
+        history.append(y)
+        if len(history) > 3:
+            history.pop(0)
+    if empty:
+        print('Vanta E motion-only frames without a usable subject mask:', empty, flush=True)
+    return planes
+
+
+class VantaEMotionGuide:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'images': ('IMAGE',), 'mask': ('MASK',)},
+                'optional': {'previous': ('MASK',)}}
+
+    RETURN_TYPES = ('IMAGE', 'MASK')
+    RETURN_NAMES = ('guide', 'overlap')
+    FUNCTION = 'guide'
+    CATEGORY = 'Vanta'
+
+    def guide(self, images, mask, previous=None):
+        import torch
+        def cpu(tensor):
+            return tensor.detach().to(device='cpu', dtype=torch.float32).numpy()
+        planes = torch.from_numpy(_motion_planes(cpu(images), cpu(mask),
+                                                None if previous is None else cpu(previous)))
+        # H3 accepts a three-channel image. Expand without allocating three
+        # copies here. The next node assembles the padded batch as usual.
+        return planes.unsqueeze(-1).expand(-1, -1, -1, 3), planes[-5:].clone()
+
+
 class VantaEWrite:
     """One process per lease. Never queue another crop behind a pending write."""
     RETURN_TYPES = ('VANTA_PARTS',)
@@ -645,6 +717,7 @@ NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
 
 
 if os.environ.get('VANTA_ORIGINAL_E') == '1':
+    NODE_CLASS_MAPPINGS['VantaEMotionGuide'] = VantaEMotionGuide
     NODE_CLASS_MAPPINGS.update(VantaEWrite=VantaEWrite, VantaEJoin=VantaEJoin, VantaEVideo=VantaEVideo)
     # Port 0 only. E's template uses decimal constants here. Never evaluate expressions.
     NODE_CLASS_MAPPINGS['MathExpression|pysssss'] = VantaOriginalESeed

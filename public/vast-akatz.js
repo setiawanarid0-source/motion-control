@@ -11,6 +11,9 @@
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
+  const photoMotion=()=>el('Guide').value==='photo';
+  const usesPhotoMotion=job=>job?.spec?.eProfile==='e-photo-motion-1';
+  const guideMatches=job=>usesPhotoMotion(job)===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
   const autoLease=job=>marketJob(job) && job.autoExtend===true;
   const matchesMarket=job=>autoLease(job) && job.maxBudget==null && job.maxHour==null;
   const initialMinutes=()=>el('Minutes').value || el('Minutes').defaultValue;
@@ -19,7 +22,7 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
+  const workflow=job=>usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
     legacyMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
     motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':
     photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':
@@ -60,6 +63,8 @@
     else if(stored)sessionStorage.removeItem(sourceKey);
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
+  el('Guide').value=savedSource?.photoMotion===true?'photo':'original';
+  el('GuideHint').hidden=!photoMotion();
   let videoDuration=savedSource?.duration || 0;
   function rememberSource(record) {
     savedSource=record;
@@ -67,7 +72,7 @@
     else sessionStorage.removeItem(sourceKey);
   }
   function rememberLease(){
-    if(savedSource)rememberSource({...savedSource,initialMinutes:initialMinutes()});
+    if(savedSource)rememberSource({...savedSource,initialMinutes:initialMinutes(),photoMotion:photoMotion()});
   }
   function useMeasuredDuration(duration){
     if(!Number.isFinite(duration) || duration<=0)return;
@@ -160,6 +165,7 @@
     el('Generate').hidden=!quote || !picked || !!stale;
     el('Generate').disabled=!selected || !ready || busy || el('Generate').hidden;
     el('Minutes').disabled=busy;
+    el('Guide').disabled=busy;
   }
   function pairs(list,rows) {
     list.replaceChildren();
@@ -311,7 +317,7 @@
   }
   function showQuote(job,notice,choiceOnly=false) {
     if(choiceOnly)generateStatus();
-    if(job && (!matchesMarket(job) || !job.id || !Number.isSafeInteger(job.quoteVersion) ||
+    if(job && (!matchesMarket(job) || !guideMatches(job) || !job.id || !Number.isSafeInteger(job.quoteVersion) ||
         job.quoteVersion<1 || job.maxMinutes!==Number(initialMinutes()) ||
         !Number.isFinite(job.expires) || job.sourceId!==savedSource?.id)){
       job=null;
@@ -498,6 +504,12 @@
     }catch(error){message('KeyMsg',error.message,true);}
     finally{button.disabled=false;}
   };
+  el('Guide').addEventListener('change',()=>{
+    el('GuideHint').hidden=!photoMotion();
+    rememberLease();
+    clearQuote();
+    controls();
+  });
   el('Minutes').addEventListener('input',()=>{
     rememberLease();
     clearQuote();
@@ -527,7 +539,7 @@
         controls();
       }
       if(version!==inputVersion || !selected)return;
-      const terms={...marketOptions,includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
+      const terms={...marketOptions,photoMotion:photoMotion(),includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
       message('Feedback',renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
       const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
@@ -572,7 +584,7 @@
   }
   el('Generate').onclick=async()=>{
     if(!selected || !ready || !quote || busy || !picked)return;
-    if(!eligible(quote) || quote.sourceId!==savedSource?.id)return clearQuote();
+    if(!eligible(quote) || !guideMatches(quote) || quote.sourceId!==savedSource?.id)return clearQuote();
     if(quote.maxMinutes!==Number(initialMinutes())){
       clearQuote();
       return message('Feedback','Waktu sewa berubah. Cari GPU lagi sebelum melanjutkan.',true);
@@ -585,7 +597,7 @@
     generateStatus('Memeriksa referensi, penyimpanan, '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{...marketOptions,
-        quoteVersion:quote.quoteVersion,refreshOnly:false,offerId:quote.offer.id});
+        photoMotion:photoMotion(),quoteVersion:quote.quoteVersion,refreshOnly:false,offerId:quote.offer.id});
       if(job.existingRental && job.started && job.id && job.offer){
         showQuote(null);
         acceptJob(job);
@@ -1085,7 +1097,7 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
+      historyTitle:usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{
