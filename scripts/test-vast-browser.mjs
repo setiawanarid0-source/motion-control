@@ -28,6 +28,7 @@ app.post('/api/vast/credential',express.json(),(req,res)=>{
   res.json({configured});
 });
 const historyFeeds=new Set();
+let toolHistory=null;
 app.get('/api/vast/history/events',(_req,res)=>{
   res.set('Content-Type','text/event-stream');
   res.write('retry: 400\ndata: snapshot\n\n');historyFeeds.add(res);
@@ -105,6 +106,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   const maxMinutes=req.body.maxMinutes;
   const result=await findGpuOptions(provider,spec,null,maxMinutes);
   if(!result.offer)return res.json({...result,state:'no_match',maxMinutes,photoTarget:spec});
+  if(toolHistory && result.offer)Object.assign(result.choices.find(o=>o.vramClass===24).comparison,toolHistory);
   const job={id:'offer-'+(quotes.length+1),pricing:PRICING_POLICY,sourceId:src.id,mediaExpires:src.expires,
     maxHour:null,maxMinutes,autoExtend:true,state:'quoted',expires:Date.now()+300000,quoteVersion:1,spec,...result};
   quotes.push(job);
@@ -692,6 +694,18 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,priorGenerateRequests);
 
+  toolHistory={avoidedMachine:142};
+  await scanMarket();
+  assert.match(await page.locator('#vastList').innerText(),/Mesin #142.*dua kegagalan/);
+  toolHistory={toolRiskAt:Date.now()-1000};
+  await scanMarket();
+  const warningRow=page.locator('#vastList label').filter({hasText:'24 GB VRAM'});
+  assert.match(await warningRow.innerText(),/gagal dua kali dalam 24 jam/);
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await choose(24);
+  assert.match(await page.locator('#vastLeaseNote').innerText(),/Biaya sewa tetap berjalan/);
+  assert.equal(generationRequests,priorGenerateRequests);
+  toolHistory=null;
   const guide=page.locator('#vastGuide');
   assert.equal(await guide.inputValue(),'original');
   await guide.selectOption('photo');

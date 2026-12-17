@@ -634,77 +634,130 @@ class SystemPackageTests(unittest.TestCase):
         return subprocess.CalledProcessError(code, ['apt-get'], stderr=log)
 
     def test_no_apt_when_tools_present(self):
-        with patch.object(worker.shutil, 'which', return_value='/bin/tool'), \
+        with patch.object(worker.shutil, 'which', return_value='/bin/tool'), patch.object(worker, 'apt_command') as apt, \
                 patch.object(worker, 'run') as run, patch.object(worker, 'clone'), \
                 patch.object(worker, 'start_stage'), tempfile.TemporaryDirectory() as tmp, \
                 patch.object(worker, 'COMFY', Path(tmp)):
             worker.prepare_tools({'spec': manifest()['spec']})
+            apt.assert_not_called()
             run.assert_not_called()
 
     def test_normal_path_and_no_second_install_after_dpkg_error(self):
-        for error in [None, self.failure()]:
-            with patch.object(worker, 'run', side_effect=[None, error]) as run, \
+        for error in (None, self.failure(), subprocess.TimeoutExpired('dpkg', 480)):
+            with patch.object(worker, 'apt_command', side_effect=[None, None, error]) as apt, \
+                    patch.object(worker, 'run') as check, patch.object(worker.shutil, 'which', return_value='tool'), \
                     patch.object(worker, 'start_stage') as stage:
                 if error:
-                    with self.assertRaisesRegex(worker.InstallError, 'Pemasangan alat sistem gagal'):
+                    with self.assertRaisesRegex(worker.InstallError, 'Pemasangan lokal alat sistem gagal'):
                         worker.install_system_tools(True)
+                    check.assert_not_called()
                 else:
                     worker.install_system_tools(True)
-                self.assertEqual(run.call_count, 2)
-                self.assertIn('update', run.call_args_list[0].args[0])
-                self.assertIn('install', run.call_args_list[1].args[0])
-                stage.assert_not_called()
+                    self.assertEqual([c.args[0][0] for c in check.call_args_list], list(worker.SYSTEM_TOOLS))
+                self.assertEqual(apt.call_count, 3)
+                update, fetch, apply = (c.args[0] for c in apt.call_args_list)
+                self.assertIn('update', update)
+                self.assertIn('--download-only', fetch)
+                self.assertIn('--no-download', apply)
+                self.assertEqual(fetch[:-1], apply[:-1])
+                self.assertIn('--no-remove', apply)
+                self.assertNotIn('apt-retry', [c.args[0] for c in stage.call_args_list])
 
-    def test_one_signed_recovery_for_original_e(self):
-        for failure in [self.failure(), subprocess.TimeoutExpired('apt-get', 180)]:
-            commands = []
-            sources = []
+    def test_signed_recovery_after_update_or_download_for_both_e_modes(self):
+        for mode in (manifest()['spec'], dict(revision='akatz-v1.5-pika-fl2va.1+vast-rife60.1', eProfile='e-fl2va-1')):
+            for where in (1, 2):
+                for failure in (self.failure(), subprocess.TimeoutExpired('apt-get', 90)):
+                    self.check_recovery(mode, where, failure)
 
-            def install(args, **opts):
-                commands.append((args, opts['timeout']))
-                if len(commands) == 1:
+    def check_recovery(self, mode, where, failure):
+        commands, caches, sources = [], [], []
+
+        def install(args, timeout):
+            commands.append(args)
+            self.assertLessEqual(timeout, 480)
+            config = dict(s.split('=', 1) for s in args if '=' in s)
+            cache = Path(config['Dir::Cache::archives'])
+            self.assertTrue(cache.is_dir())
+            caches.append(cache)
+            self.assertEqual(config['APT::Update::Error-Mode'], 'any')
+            self.assertEqual(config['Dpkg::Use-Pty'], '0')
+            self.assertNotIn('--allow-unauthenticated', args)
+            if len(commands) <= where:
+                self.assertNotIn('--no-download', args)
+                if len(commands) == where:
+                    (cache / 'bad.deb').touch()
                     raise failure
-                config = dict(s.split('=', 1) for s in args if '=' in s)
-                source = Path(config['Dir::Etc::sourcelist'])
-                sources.append(source)
-                self.assertTrue(Path(config['Dir::State::lists']).is_dir())
-                self.assertFalse(list(Path(config['Dir::Etc::sourceparts']).iterdir()))
-                self.assertEqual(config['APT::Update::Error-Mode'], 'any')
-                lines = source.read_text().splitlines()
-                self.assertEqual(len(lines), 3)
-                for line in lines:
-                    self.assertIn('signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg', line)
-                    self.assertIn('https://', line)
-                    self.assertIn(' jammy', line)
-                    self.assertTrue(line.endswith(' main universe'))
-                    self.assertNotIn('trusted=yes', line)
-                self.assertNotIn('--allow-unauthenticated', args)
+                return
+            self.assertNotEqual(cache, caches[0])
+            self.assertFalse(caches[0].exists())
+            source = Path(config['Dir::Etc::sourcelist'])
+            sources.append(source)
+            self.assertTrue(Path(config['Dir::State::lists']).is_dir())
+            self.assertFalse(list(Path(config['Dir::Etc::sourceparts']).iterdir()))
+            lines = source.read_text().splitlines()
+            self.assertEqual(len(lines), 3)
+            for line in lines:
+                self.assertIn('signed-by=/usr/share/keyrings/ubuntu-archive-keyring.gpg', line)
+                self.assertIn('https://', line)
+                self.assertIn(' jammy', line)
+                self.assertTrue(line.endswith(' main universe'))
+                self.assertNotIn('trusted=yes', line)
 
-            with patch.object(worker, 'run', install), patch.object(worker, 'ubuntu_suite', return_value='jammy'), \
-                    patch.object(worker, 'start_stage') as stage, patch.object(worker, 'clone') as clone, \
-                    patch.object(worker.shutil, 'which', side_effect=lambda _: len(commands) >= 3), \
-                    tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'COMFY', Path(tmp)):
-                worker.prepare_tools({'spec': manifest()['spec']})
-                self.assertEqual([c.args[0] for c in stage.call_args_list], ['apt-retry', 'source', 'nodes'])
-                clone.assert_called_once_with('ComfyUI')
-            self.assertEqual(len(commands), 3)
-            self.assertEqual(sum(t for _, t in commands[:2]), 420)
-            self.assertIn('update', commands[1][0])
-            self.assertIn('install', commands[2][0])
-            self.assertIn('--no-remove', commands[2][0])
-            self.assertEqual(sources[0], sources[1])
-            self.assertFalse(sources[0].parent.exists())
+        with patch.object(worker, 'apt_command', install), patch.object(worker, 'run'), \
+                patch.object(worker, 'ubuntu_suite', return_value='jammy'), \
+                patch.object(worker, 'start_stage') as stage, patch.object(worker, 'clone') as clone, \
+                patch.object(worker.shutil, 'which', side_effect=lambda _: len(commands) >= where + 3), \
+                tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'COMFY', Path(tmp)):
+            worker.prepare_tools({'spec': mode})
+            steps = ['apt-index', 'apt-download']
+            self.assertEqual([c.args[0] for c in stage.call_args_list], steps[:where] + ['apt-retry'] +
+                             steps + ['apt-install', 'apt-check', 'source', 'nodes'])
+            clone.assert_called_once_with('ComfyUI')
+        self.assertEqual(len(commands), where + 3)
+        self.assertIn('update', commands[-3])
+        self.assertIn('--download-only', commands[-2])
+        self.assertIn('--no-download', commands[-1])
+        self.assertEqual(len(set(sources)), 1)
+        self.assertEqual(len(set(caches[-3:])), 1)
+        self.assertFalse(sources[0].parent.exists())
 
     def test_fail_closed_on_unsupported_image_and_nonrecoverable_errors(self):
         for recover, suite, failure in [(False,'jammy',self.failure()), (True,None,self.failure()),
                                         (True,'jammy',self.failure(1)),
-                                        (True,'jammy',self.failure(log=b'no space left SECRET'))]:
-            with patch.object(worker, 'run', side_effect=failure) as run, \
-                    patch.object(worker, 'ubuntu_suite', return_value=suite), \
+                                        (True,'jammy',self.failure(log=b'No space left SECRET')),
+                                        (True,'noble',self.failure(log=b'Could not get lock SECRET')),
+                                        (True,'jammy',self.failure(log=b'dpkg was interrupted SECRET'))]:
+            with patch.object(worker, 'apt_command', side_effect=failure) as run, \
+                    patch.object(worker, 'start_stage'), patch.object(worker, 'ubuntu_suite', return_value=suite), \
                     self.assertRaises(worker.InstallError) as err:
                 worker.install_system_tools(recover)
             self.assertEqual(run.call_count, 1)
             self.assertNotIn('SECRET', str(err.exception))
+
+    def test_noninteractive_isolated_apt_and_bounded_timeout(self):
+        with patch.dict(os.environ, VANTA_JOB_TOKEN='SECRET', VANTA_JOB_URL='SECRET'):
+            worker.apt_command([sys.executable, '-c',
+                'import sys,os; assert os.getenv("DEBIAN_FRONTEND")=="noninteractive" and '
+                'not sys.stdin.read(1) and not os.getenv("VANTA_JOB_TOKEN") and not os.getenv("VANTA_JOB_URL")'], 5)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                worker.apt_command([sys.executable, '-c', 'import time; time.sleep(20)'], .1)
+
+    def test_exhausted_network_budget_never_starts_dpkg(self):
+        with patch.object(worker, 'start_stage'), patch.object(worker, 'apt_command') as cmd, \
+                patch.object(worker, 'ubuntu_suite', return_value='jammy'), \
+                patch.object(worker.time, 'monotonic', side_effect=[0, 0, 301, 301]), \
+                self.assertRaisesRegex(worker.InstallError, 'Unduhan alat sistem gagal'):
+            worker.install_system_tools(True)
+        self.assertEqual(cmd.call_count, 1)
+
+    def test_bad_tool_is_not_allowed_to_start_comfy(self):
+        with patch.object(worker, 'apt_command') as cmd, patch.object(worker, 'start_stage'), \
+                patch.object(worker.shutil, 'which', return_value='tool'), \
+                patch.object(worker, 'run', side_effect=[None, self.failure(127)]), \
+                self.assertRaisesRegex(worker.InstallError, 'Pemeriksaan alat sistem ffmpeg gagal') as err:
+            worker.install_system_tools(True)
+        self.assertNotIn('SECRET', str(err.exception))
+        self.assertEqual(cmd.call_count, 3)
 
     def test_ubuntu_suite_uses_container_and_requires_keyring(self):
         with patch.object(worker.platform, 'machine', return_value='x86_64'), \
@@ -719,9 +772,10 @@ class SystemPackageTests(unittest.TestCase):
 
     def test_no_loop_and_no_raw_error_or_unverified_success(self):
         for outcome, label in [([self.failure(), self.failure()], 'Pembaruan daftar paket dari Ubuntu'),
-                               ([self.failure(), None, self.failure()], 'Pemasangan alat dari Ubuntu'),
-                               ([self.failure(), None, None], 'Alat sistem belum lengkap')]:
-            with patch.object(worker, 'run', side_effect=outcome) as run, \
+                               ([self.failure(), None, self.failure()], 'Unduhan alat sistem dari Ubuntu'),
+                               ([self.failure(), None, None, self.failure()], 'Pemasangan lokal alat sistem'),
+                               ([self.failure(), None, None, None], 'Alat sistem belum lengkap')]:
+            with patch.object(worker, 'apt_command', side_effect=outcome) as run, \
                     patch.object(worker, 'ubuntu_suite', return_value='jammy'), \
                     patch.object(worker, 'start_stage') as stage, \
                     patch.object(worker.shutil, 'which', return_value=None), \
@@ -729,7 +783,7 @@ class SystemPackageTests(unittest.TestCase):
                 worker.install_system_tools(True)
             self.assertNotIn('SECRET', str(err.exception))
             self.assertEqual(run.call_count, len(outcome))
-            stage.assert_called_once_with('apt-retry')
+            self.assertEqual([c.args[0] for c in stage.call_args_list].count('apt-retry'), 1)
 
 
 if __name__ == '__main__':

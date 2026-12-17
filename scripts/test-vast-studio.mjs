@@ -961,6 +961,14 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal((await call(remote+'/worker.py',{headers:auth})).status,200);
   assert.equal((await call(remote+'/startup/fetch',{method:'POST',headers:auth})).status,400);
   assert.equal((await call(remote+'/startup/packages',{method:'POST',headers:auth})).status,204);
+  for(const code of ['apt-index','apt-download','apt-retry','apt-index','apt-download','apt-install','apt-check']){
+    assert.equal((await call(remote+'/startup/'+code,{method:'POST',headers:auth})).status,204);
+    assert.equal(studio.jobs.get(q.id).startup,code);
+  }
+  const toolLog=studio.jobs.publicJob(studio.jobs.get(q.id)).startup.log.map(s=>s.label);
+  assert.ok(toolLog.some(label=>label.includes('arsip resmi Ubuntu')));
+  assert.ok(toolLog.some(label=>label.includes('yang sudah diunduh')));
+  assert.equal(creates,1);
   assert.equal((await call(remote+'/heartbeat',{method:'POST'})).status,403);
   assert.equal((await call(remote+'/heartbeat',{method:'POST',headers:auth})).status,204);
   const controller=new AbortController();t.after(()=>controller.abort());
