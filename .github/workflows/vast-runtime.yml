@@ -6,7 +6,6 @@ on:
       - 'vast/runtime/**'
       - 'vast/worker.py'
       - 'vast/compact_nodes.py'
-      - 'vast/e_visual.py'
       - 'vast/motion_nodes.py'
       - 'vast/photo-motion.js'
       - '.github/workflows/vast-runtime.yml'
