@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises';
 import { confirmed, createDelivery, canReceiveOutput } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
-import { createVastProvider, findGpuOptions, MEMORY_PROFILE, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
+import { createVastProvider, MEMORY_PROFILE, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
 import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
@@ -255,14 +255,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const spec={...plan.spec,classMarket:true},graph=plan.graph;
     textureDelivery(graph,spec);
     spec.requirements=photoRequirements(spec);
-    const {offer,choices,repeated,alternatives,availability}=await findGpuOptions(provider,spec,null,maxMinutes);
+    const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
     if(!offer){
       if(watch && availability?.scan)console.info('Akatz no match',JSON.stringify(availability.scan));
       return res.json({state:'no_match',maxHour:null,maxMinutes,alternatives,availability,
         photoTarget:{native1080:spec.native1080,photoWidth:spec.photoWidth,photoHeight:spec.photoHeight,width:spec.width,height:spec.height,requirements:spec.requirements}});
     }
-    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,
+    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,rejectedAskIds,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour:null,maxMinutes,autoExtend:true});
     if(watch){
       const scan=offer.comparison?.scan;
