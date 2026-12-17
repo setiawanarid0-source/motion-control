@@ -34,7 +34,11 @@ def fail_first_download(args, timeout):
         assert '--no-download' in args and '--download-only' not in args
         cache = Path(next(v.split('=', 1)[1] for v in args if v.startswith('Dir::Cache::archives=')))
         assert any(cache.glob('*.deb')), 'No packages staged for offline install'
-    return real_apt(args, timeout)
+    started = time.monotonic()
+    try:
+        return real_apt(args, timeout)
+    finally:
+        print('Ubuntu recovery', stage, 'elapsed seconds', round(time.monotonic()-started, 1))
 
 
 # Simulate a stalled download after a successful index update. All recovery

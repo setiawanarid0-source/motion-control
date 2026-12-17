@@ -563,6 +563,74 @@ def ubuntu_suite():
 
 
 def apt_command(args, timeout):
+    # Do not make a slow mirror serve hundreds of requests in a single queue
+    # on recovery. Only use the private, signed Ubuntu package lists here.
+    if '--download-only' in args and any(a.startswith('Dir::Etc::sourcelist=') for a in args):
+        end = time.monotonic() + timeout
+        stage_ubuntu_archives(args, end)
+        timeout = end - time.monotonic()
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(args, 0)
+    # APT resolves the entire transaction again, including any missing files.
+    return apt_process(args, timeout)
+
+
+def stage_ubuntu_archives(args, end):
+    dest = Path(next(x.split('=', 1)[1] for x in args if x.startswith('Dir::Cache::archives=')))
+    plan = apt_process([*args, '--print-uris', '-o', 'Acquire::ForceHash=SHA256'], min(15, end-time.monotonic()))
+    entries = []
+    for line in plan.decode('ascii', 'replace').splitlines():
+        fields = line.split()
+        if len(fields) != 4 or not fields[0].startswith("'"):
+            continue
+        _, name, size, digest = fields
+        match = re.fullmatch(r'([a-z0-9][a-z0-9+.-]*)_([A-Za-z0-9.+:~%-]+)_(?:all|amd64)\.deb', name)
+        if not (match and size.isdecimal() and re.fullmatch(r'SHA256:[0-9a-f]{64}', digest)):
+            continue
+        version = re.sub('%3a', ':', match[2], flags=re.I)
+        if '%' not in version:
+            entries.append((match[1] + '=' + version, name, int(size), digest[7:]))
+    if not entries:
+        return
+
+    # APT downloads exact versions from the same authenticated lists. A batch
+    # may time out after some transfers. Only move size- and SHA-checked files
+    # out of its own staging directory. Never run dpkg from these threads.
+    flags = args[:args.index('install')]
+    stop = end - 12
+
+    def fetch(chunk):
+        if not chunk or time.monotonic() >= stop:
+            return 0
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            try:
+                apt_process([*flags, 'download', '-qq', *(p[0] for p in chunk)],
+                            stop - time.monotonic(), cwd=tmp)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                # An incomplete set will be retried by the single download-only pass.
+                pass
+            count = 0
+            for _, name, size, expected in chunk:
+                path = Path(tmp) / name
+                if not path.is_file() or path.stat().st_size != size:
+                    continue
+                with path.open('rb') as src:
+                    h = hashlib.sha256()
+                    for block in iter(lambda: src.read(1024*1024), b''):
+                        h.update(block)
+                if h.hexdigest() == expected:
+                    path.replace(dest/name)
+                    count += 1
+            return count
+
+    entries.sort(key=lambda p: p[2], reverse=True)
+    lanes = min(6, len(entries))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lanes) as pool:
+        ready = sum(pool.map(fetch, [entries[i::lanes] for i in range(lanes)]))
+    print(f'Ubuntu APT staged {ready}/{len(entries)} packages with verified SHA256', flush=True)
+
+
+def apt_process(args, timeout, cwd=None):
     # APT can leave acquisition helpers holding the cache open on a timeout.
     # Own only this process group. Do not pass the lease credentials to dpkg.
     env = {k: v for k, v in os.environ.items() if not k.startswith('VANTA_')}
@@ -570,7 +638,7 @@ def apt_command(args, timeout):
                LC_ALL='C', NEEDRESTART_MODE='l')
     local = '--no-download' in args
     with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
-        with subprocess.Popen(args, env=env, stdin=subprocess.DEVNULL, stdout=output,
+        with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output,
                               stderr=errors, start_new_session=True) as process:
             end = time.monotonic() + timeout
             idle_end, size = time.monotonic() + 120, 0
@@ -594,6 +662,9 @@ def apt_command(args, timeout):
                         pass
                     process.wait()
                     raise subprocess.TimeoutExpired(args, timeout) from None
+            if not status and '--print-uris' in args:
+                output.seek(0)
+                return output.read(1024*1024)
             if status:
                 errors.seek(max(0, os.fstat(errors.fileno()).st_size - 16384))
                 raise subprocess.CalledProcessError(status, args, stderr=errors.read())

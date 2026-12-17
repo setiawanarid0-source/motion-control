@@ -633,6 +633,43 @@ class SystemPackageTests(unittest.TestCase):
     def failure(self, code=100, log=b'E: repository failure SECRET'):
         return subprocess.CalledProcessError(code, ['apt-get'], stderr=log)
 
+    def test_recovery_stages_exact_packages_and_rejects_incomplete_or_tampered_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dest = Path(temp)/'cache'
+            dest.mkdir()
+            files = {'libx_1%3a2.1_amd64.deb': b'good', 'libbad_1.0_all.deb': b'fake',
+                     'libcut_1.0_all.deb': b'go'}
+            expected = hashlib.sha256(b'good').hexdigest()
+            plan = ''.join(f"'https://archive.ubuntu.com/ubuntu/pool/x.deb' {n} 4 SHA256:{expected}\n"
+                           for n in [*files, '../unexpected.deb', '-bad_1_all.deb']).encode()
+            args = ['apt-get', '-o', 'Dir::Etc::sourcelist=/tmp/example', '-o', 'Dir::Cache::archives='+str(dest),
+                    'install', '-y', 'git', '--download-only']
+            def fake(cmd, timeout, cwd=None):
+                self.assertNotIn('--no-download', cmd)
+                if '--print-uris' in cmd:
+                    self.assertIn('Acquire::ForceHash=SHA256', cmd)
+                    return plan
+                if 'download' in cmd:
+                    self.assertNotIn('install', cmd)
+                    self.assertIn(cmd[-1], ['libx=1:2.1', 'libbad=1.0', 'libcut=1.0'])
+                    for name, data in files.items():
+                        if cmd[-1].split('=')[0] == name.split('_')[0]:
+                            (Path(cwd)/name).write_bytes(data)
+                    raise subprocess.TimeoutExpired(cmd, timeout)
+                self.assertEqual(cmd, args)
+                self.assertEqual([p.name for p in dest.iterdir()], ['libx_1%3a2.1_amd64.deb'])
+            with patch.object(worker, 'apt_process', side_effect=fake) as proc:
+                worker.apt_command(args, 40)
+                self.assertEqual(proc.call_count, 5)
+                self.assertEqual(proc.call_args.args[0], args)
+                self.assertEqual(list(Path(temp).iterdir()), [dest])
+
+    def test_original_download_has_no_parallel_side_effect(self):
+        with patch.object(worker, 'apt_process') as proc:
+            args = ['apt-get', 'install', 'git', '--download-only']
+            worker.apt_command(args, 70)
+            proc.assert_called_once_with(args, 70)
+
     def test_no_apt_when_tools_present(self):
         with patch.object(worker.shutil, 'which', return_value='/bin/tool'), patch.object(worker, 'apt_command') as apt, \
                 patch.object(worker, 'run') as run, patch.object(worker, 'clone'), \
