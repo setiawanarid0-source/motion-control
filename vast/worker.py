@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tarfile
@@ -561,50 +562,205 @@ def ubuntu_suite():
     return None
 
 
-def install_system_tools(recover):
-    apt = ['apt-get', '-o', 'Acquire::Retries=2', '-o', 'Acquire::http::Timeout=20',
-           '-o', 'Acquire::https::Timeout=20']
-    install = ['install', '-y', '-qq', '--no-install-recommends',
-               'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++']
-    try:
-        # Reserve time for one recovery without increasing the 420 s update budget.
-        run([*apt, 'update', '-qq'], timeout=180 if recover else 420, stderr=subprocess.PIPE)
-    except (OSError, subprocess.SubprocessError) as exc:
-        reason = install_reason(exc)
-        retryable = (isinstance(exc, subprocess.TimeoutExpired) or
-                     isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 100)
-        suite = ubuntu_suite() if recover and retryable and 'disk penuh' not in reason else None
-        if not suite:
-            raise InstallError(f'Pembaruan daftar paket sistem gagal ({reason}).') from None
-    else:
-        # Do not repeat a partially completed dpkg transaction.
-        install_command('Pemasangan alat sistem', [*apt, *install], 480)
+def apt_command(args, timeout):
+    # Do not make a slow mirror serve hundreds of requests in a single queue
+    # on recovery. Only use the private, signed Ubuntu package lists here.
+    if '--download-only' in args and any(a.startswith('Dir::Etc::sourcelist=') for a in args):
+        end = time.monotonic() + timeout
+        stage_ubuntu_archives(args, end)
+        timeout = end - time.monotonic()
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(args, 0)
+    # APT resolves the entire transaction again, including any missing files.
+    return apt_process(args, timeout)
+
+
+def stage_ubuntu_archives(args, end):
+    dest = Path(next(x.split('=', 1)[1] for x in args if x.startswith('Dir::Cache::archives=')))
+    plan = apt_process([*args, '--print-uris', '-o', 'Acquire::ForceHash=SHA256'], min(15, end-time.monotonic()))
+    entries = []
+    for line in plan.decode('ascii', 'replace').splitlines():
+        fields = line.split()
+        if len(fields) != 4 or not fields[0].startswith("'"):
+            continue
+        _, name, size, digest = fields
+        match = re.fullmatch(r'([a-z0-9][a-z0-9+.-]*)_([A-Za-z0-9.+:~%-]+)_(?:all|amd64)\.deb', name)
+        if not (match and size.isdecimal() and re.fullmatch(r'SHA256:[0-9a-f]{64}', digest)):
+            continue
+        version = re.sub('%3a', ':', match[2], flags=re.I)
+        if '%' not in version:
+            entries.append((match[1] + '=' + version, name, int(size), digest[7:]))
+    if not entries:
         return
 
-    start_stage('apt-retry')
-    # A broken extra repository must not block the Ubuntu tools. Use the same
-    # private source and fresh list directory for both APT calls. No global edits.
-    try:
-        with tempfile.TemporaryDirectory(prefix='vanta-apt-', dir='/tmp') as folder:
-            root = Path(folder)
-            lists, parts, source = root / 'lists', root / 'parts', root / 'ubuntu.list'
-            lists.mkdir()
-            parts.mkdir()
-            source.write_text(''.join(
-                f'deb [arch=amd64 signed-by={UBUNTU_KEYRING}] https://{host}.ubuntu.com/ubuntu '
-                f'{suite}{suffix} main universe\n'
-                for host, suffix in [('archive', ''), ('archive', '-updates'), ('security', '-security')]))
-            # _apt needs traversal. These are only public index files.
-            root.chmod(0o755)
-            isolated = [*apt, '-o', f'Dir::Etc::sourcelist={source}', '-o', f'Dir::Etc::sourceparts={parts}',
-                        '-o', f'Dir::State::lists={lists}', '-o', 'Dir::Cache::pkgcache=',
-                        '-o', 'Dir::Cache::srcpkgcache=', '-o', 'APT::Update::Error-Mode=any']
-            install_command('Pembaruan daftar paket dari Ubuntu', [*isolated, 'update', '-qq'], 240)
-            install_command('Pemasangan alat dari Ubuntu', [*isolated, *install, '--no-remove'], 480)
-    except OSError as exc:
-        raise InstallError(f'Persiapan daftar paket Ubuntu gagal ({install_reason(exc)}).') from None
-    if not all(shutil.which(p) for p in SYSTEM_TOOLS):
-        raise InstallError('Alat sistem belum lengkap setelah pemasangan dari Ubuntu.')
+    # APT downloads exact versions from the same authenticated lists. A batch
+    # may time out after some transfers. Only move size- and SHA-checked files
+    # out of its own staging directory. Never run dpkg from these threads.
+    flags = args[:args.index('install')]
+    stop = end - 12
+
+    def fetch(chunk):
+        if not chunk or time.monotonic() >= stop:
+            return 0
+        with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
+            try:
+                apt_process([*flags, 'download', '-qq', *(p[0] for p in chunk)],
+                            stop - time.monotonic(), cwd=tmp)
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                # An incomplete set will be retried by the single download-only pass.
+                pass
+            count = 0
+            for _, name, size, expected in chunk:
+                path = Path(tmp) / name
+                if not path.is_file() or path.stat().st_size != size:
+                    continue
+                with path.open('rb') as src:
+                    h = hashlib.sha256()
+                    for block in iter(lambda: src.read(1024*1024), b''):
+                        h.update(block)
+                if h.hexdigest() == expected:
+                    path.replace(dest/name)
+                    count += 1
+            return count
+
+    entries.sort(key=lambda p: p[2], reverse=True)
+    lanes = min(6, len(entries))
+    with concurrent.futures.ThreadPoolExecutor(max_workers=lanes) as pool:
+        ready = sum(pool.map(fetch, [entries[i::lanes] for i in range(lanes)]))
+    print(f'Ubuntu APT staged {ready}/{len(entries)} packages with verified SHA256', flush=True)
+
+
+def apt_process(args, timeout, cwd=None):
+    # APT can leave acquisition helpers holding the cache open on a timeout.
+    # Own only this process group. Do not pass the lease credentials to dpkg.
+    env = {k: v for k, v in os.environ.items() if not k.startswith('VANTA_')}
+    env.update(DEBIAN_FRONTEND='noninteractive', APT_LISTCHANGES_FRONTEND='none',
+               LC_ALL='C', NEEDRESTART_MODE='l')
+    local = '--no-download' in args
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        with subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=output,
+                              stderr=errors, start_new_session=True) as process:
+            end = time.monotonic() + timeout
+            idle_end, size = time.monotonic() + 120, 0
+            while True:
+                try:
+                    status = process.wait(timeout=max(0, min(5, end - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    now = time.monotonic()
+                    # Observe normal dpkg output. Using fd 1 as APT's progress
+                    # descriptor closes stdout for package post-install scripts.
+                    # A slow disk can keep working, but a silent installer must
+                    # not consume the entire original eight-minute allowance.
+                    current = os.fstat(output.fileno()).st_size
+                    if current != size:
+                        idle_end, size = now + 120, current
+                    if now < end and (not local or now < idle_end):
+                        continue
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+                    raise subprocess.TimeoutExpired(args, timeout) from None
+            if not status and '--print-uris' in args:
+                output.seek(0)
+                return output.read(1024*1024)
+            if status:
+                errors.seek(max(0, os.fstat(errors.fileno()).st_size - 16384))
+                output.seek(max(0, os.fstat(output.fileno()).st_size - 16384))
+                raise subprocess.CalledProcessError(status, args, output=output.read(), stderr=errors.read())
+
+
+def ubuntu_options(root, suite):
+    lists, parts, source = root / 'lists', root / 'parts', root / 'ubuntu.list'
+    lists.mkdir()
+    parts.mkdir()
+    source.write_text(''.join(
+        f'deb [arch=amd64 signed-by={UBUNTU_KEYRING}] https://{host}.ubuntu.com/ubuntu '
+        f'{suite}{suffix} main universe\n'
+        for host, suffix in [('archive', ''), ('archive', '-updates'), ('security', '-security')]))
+    return ['-o', f'Dir::Etc::sourcelist={source}', '-o', f'Dir::Etc::sourceparts={parts}',
+            '-o', f'Dir::State::lists={lists}', '-o', 'Dir::Cache::pkgcache=',
+            '-o', 'Dir::Cache::srcpkgcache=']
+
+
+def system_issue(exc):
+    info = (getattr(exc, 'stderr', None) or b'').lower()
+    for term, reason in ((b'could not get lock', 'pengelola paket sedang dipakai'),
+                         (b'unable to acquire the dpkg', 'pengelola paket sedang dipakai'),
+                         (b'not enough free space', 'disk penuh'), (b'no space left', 'disk penuh'),
+                         (b'read-only file system', 'disk tidak dapat ditulis'),
+                         (b'dpkg was interrupted', 'pemasangan sebelumnya terputus'),
+                         (b'i/o error', 'gagal membaca atau menulis data'),
+                         (b'hash sum mismatch', 'isi paket tidak cocok'),
+                         (b'not signed', 'tanda tangan paket tidak valid')):
+        if term in info:
+            return reason
+    return install_reason(exc)
+
+
+def install_system_tools(recover):
+    apt = ['apt-get', '-o', 'Acquire::Retries=1', '-o', 'Acquire::http::Timeout=15',
+           '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Languages=none',
+           '-o', 'APT::Update::Error-Mode=any', '-o', 'DPkg::Lock::Timeout=15',
+           '-o', 'Dpkg::Use-Pty=0', '-o', 'Dpkg::Options::=--force-confdef',
+           '-o', 'Dpkg::Options::=--force-confold']
+    install = ['install', '-y', '-qq', '--no-install-recommends', '--no-remove',
+               'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++']
+    # Reuse only a private, per-attempt cache for the matching offline install.
+    # A failed download cannot have run dpkg. Discard partial files before
+    # switching to signed Ubuntu lists, never repeating a real transaction.
+    deadline = time.monotonic() + 300
+    suite = None
+    for attempt in range(2):
+        phase = 'Persiapan alat sistem'
+        fetching = False
+        try:
+            with tempfile.TemporaryDirectory(prefix='vanta-apt-', dir='/tmp') as folder:
+                root = Path(folder)
+                root.chmod(0o755)  # allow _apt to traverse the public package cache
+                archives = root / 'archives'
+                archives.mkdir()
+                command = [*apt, '-o', f'Dir::Cache::archives={archives}']
+                if suite:
+                    command.extend(ubuntu_options(root, suite))
+                    start_stage('apt-retry')
+                suffix = ' dari Ubuntu' if suite else ''
+                fetching = True
+                for code, label, args, limit in (
+                    ('apt-index', 'Pembaruan daftar paket', ['update', '-qq'], 100 if suite else 75),
+                    ('apt-download', 'Unduhan alat sistem', [*install, '--download-only'], 150 if suite else 105)
+                ):
+                    phase = label + suffix
+                    start_stage(code)
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise subprocess.TimeoutExpired(command, 300)
+                    apt_command([*command, *args], min(limit, remaining))
+
+                fetching = False
+                phase = 'Pemasangan lokal alat sistem'
+                start_stage('apt-install')
+                apt_command([*command, *install, '--no-download'], 480)
+                break
+        except (OSError, subprocess.SubprocessError) as exc:
+            reason = system_issue(exc)
+            retryable = isinstance(exc, subprocess.TimeoutExpired) or (
+                isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 100)
+            if (attempt == 0 and recover and fetching and retryable and time.monotonic() < deadline
+                    and not any(s in reason for s in ('disk', 'sedang dipakai', 'sebelumnya terputus'))):
+                suite = ubuntu_suite()
+                if suite:
+                    continue
+            raise InstallError(f'{phase} gagal ({reason}).') from None
+
+    start_stage('apt-check')
+    for tool in SYSTEM_TOOLS:
+        if not shutil.which(tool):
+            raise InstallError(f'Alat sistem belum lengkap setelah pemasangan ({tool}).')
+        flag = '-version' if tool in ('ffmpeg', 'ffprobe') else '--version'
+        install_command(f'Pemeriksaan alat sistem {tool}', [tool, flag], 10)
 
 
 def prepare_tools(manifest):

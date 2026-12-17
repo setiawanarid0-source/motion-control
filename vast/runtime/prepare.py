@@ -15,27 +15,46 @@ import worker
 from unittest.mock import patch
 
 real_run = worker.run
+real_apt = worker.apt_command
 apt_steps = []
 
 
-def fail_first_update(args, **kwargs):
-    if args[0] == 'apt-get':
-        if not apt_steps:
-            assert 'update' in args
-            apt_steps.append('update-100')
-            raise subprocess.CalledProcessError(100, args, stderr=b'E: Failed to fetch package indexes')
-        assert any(str(v).startswith('Dir::Etc::sourcelist=/tmp/vanta-apt-') for v in args)
-        apt_steps.append('update' if 'update' in args else 'install')
-    return real_run(args, **kwargs)
+def fail_first_download(args, timeout):
+    stage = ('index' if 'update' in args else
+             'download' if '--download-only' in args else 'offline')
+    apt_steps.append(stage)
+    if len(apt_steps) == 1:
+        assert stage == 'index'
+        return  # simulate successful index update on the host
+    if len(apt_steps) == 2:
+        assert stage == 'download'
+        raise subprocess.TimeoutExpired(args, timeout)
+    assert any(str(v).startswith('Dir::Etc::sourcelist=/tmp/vanta-apt-') for v in args)
+    if stage == 'offline':
+        assert '--no-download' in args and '--download-only' not in args
+        cache = Path(next(v.split('=', 1)[1] for v in args if v.startswith('Dir::Cache::archives=')))
+        assert any(cache.glob('*.deb')), 'No packages staged for offline install'
+    started = time.monotonic()
+    try:
+        return real_apt(args, timeout)
+    except subprocess.CalledProcessError as error:
+        # Diagnostics for this public Ubuntu-only test container. Never send
+        # subprocess output to a job, a lease log or the owner's browser.
+        for stream in (error.stdout, error.stderr):
+            print((stream or b'')[-6000:].decode('utf-8', 'replace'))
+        raise
+    finally:
+        print('Ubuntu recovery', stage, 'elapsed seconds', round(time.monotonic()-started, 1))
 
 
-# Only the original update is simulated. Fetch signed indexes, install the
-# actual packages and exercise those binaries below, in the production image.
-with patch.object(worker, 'run', fail_first_update), patch.object(worker, 'start_stage') as recovery:
+# Simulate a stalled download after a successful index update. All recovery
+# commands use real signed Ubuntu indexes, downloads and offline dpkg.
+with patch.object(worker, 'apt_command', fail_first_download), patch.object(worker, 'start_stage') as recovery:
     worker.install_system_tools(recover=True)
-    recovery.assert_called_once_with('apt-retry')
-assert apt_steps == ['update-100', 'update', 'install'], apt_steps
-print('Verified system package recovery after APT update code 100')
+    assert [s.args[0] for s in recovery.call_args_list] == [
+        'apt-index', 'apt-download', 'apt-retry', 'apt-index', 'apt-download', 'apt-install', 'apt-check']
+assert apt_steps == ['index', 'download', 'index', 'download', 'offline'], apt_steps
+print('PASS: timed-out tool download recovered, signed Ubuntu packages staged and installed offline once')
 
 
 def unavailable_git(args, **kwargs):

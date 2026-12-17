@@ -1151,3 +1151,69 @@ test('Model download bytes allow the same extension during setup even before the
   assert.equal(events.length,1);
   assert.equal(j.state,'setup');
 });
+// Replay separate workers on the same physical host without sending a paid request.
+function toolIncident(jobs, instance, changes={}){
+  const plan=akatzPlan();
+  const offer=candidate(row(42,24564,.30));
+  const j=jobs.createQuote({...plan,offer,choices:[offer],maxMinutes:60,sourceId:'source-'+instance});
+  const now=Date.now();
+  jobs.save(j,{state:'setup',started:now-610000,deadline:now+900000,instance});
+  jobs.event(j,'failed','Pemasangan alat sistem gagal (batas waktu terlampaui). Vanta meminta pelepasan GPU.');
+  jobs.save(j,{state:'failed',releasedAt:now-3000,...changes});
+  return j;
+}
+
+test('two OS setup failures across E profiles prefer another host without a second search or paid retry',async t=>{
+  const {jobs,j,puts,reads,fleet,restart}=await rentalFixture(t,()=>{throw Error('unexpected rent')});
+  const initial=toolIncident(jobs,1001,{releasedAt:Date.now()-3600000});
+  assert.equal((await jobs.marketOptions('new-source',spec,60)).offer.id,42);
+  toolIncident(jobs,1002,{spec:{...initial.spec,revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',eProfile:'e-fl2va-1'}});
+  const restored=restart(),before=reads.length;
+  fleet.push(row(91,24564,.28,{machine_id:142}),row(92,32560,.65));
+  const options=await restored.marketOptions('other-upload',spec,60);
+  assert.equal(reads.length,before+1);
+  assert.deepEqual(options.choices.map(o=>o.id),[77,92]);
+  assert.equal(options.offer.comparison.avoidedMachine,142);
+  assert.equal(options.choices[1].comparison.avoidedMachine,undefined);
+  const changed=await restored.generate(restored.get(j.id),1,false,42);
+  assert.equal(changed.state,'quoted');
+  assert.equal(changed.quoteVersion,2);
+  assert.equal(changed.offer.id,77);
+  assert.match(changed.notice,/belum disewa/);
+  assert.equal(puts.length,0);
+  assert.equal(restored.get(initial.id).instance,1001);
+  assert.equal(restored.get(initial.id).state,'failed');
+});
+
+test('no silent upgrade or paid transfer if only an affected host is available',async t=>{
+  const {jobs,puts,fleet}=await rentalFixture(t,()=>Response.json({success:true,new_contract:1005}));
+  const one=toolIncident(jobs,1001);
+  const two=toolIncident(jobs,1002,{error:'Unduhan alat sistem dari Ubuntu gagal (batas waktu terlampaui).'});
+  fleet[1].inet_down_cost=.5;
+  const quoted=await jobs.marketOptions('other',spec,60);
+  assert.deepEqual(quoted.choices.map(o=>o.id),[42]);
+  assert.equal(quoted.offer.comparison.toolRiskAt,two.releasedAt);
+  assert.equal(puts.length,0);
+  const pick=jobs.createQuote({...akatzPlan(),...quoted,maxMinutes:60,sourceId:'other'});
+  await jobs.generate(pick,1,false,42);
+  assert.equal(pick.instance,1005);
+  assert.equal(pick.deadline-pick.started,3600000);
+  assert.equal(puts.length,1);
+  assert.equal(one.instance,1001);
+});
+
+test('the OS setup warning expires, clears after successful preparation and ignores unrelated errors',async t=>{
+  const {jobs,puts}=await rentalFixture(t,()=>{throw Error('unexpected rent')});
+  toolIncident(jobs,1000,{releasedAt:Date.now()-86400001});
+  toolIncident(jobs,1001,{releasedAt:Date.now()-8000});
+  toolIncident(jobs,1001,{releasedAt:Date.now()-7000});
+  toolIncident(jobs,1002,{error:'Proses ComfyUI berhenti (kode -15).'});
+  toolIncident(jobs,1003,{releaseReason:'owner'});
+  toolIncident(jobs,1004,{releasedAt:null,state:'releasing'});
+  assert.equal((await jobs.marketOptions('before',spec,60)).offer.id,42);
+  toolIncident(jobs,1005,{error:'Pemasangan lokal alat sistem gagal (kode 100).'});
+  assert.equal((await jobs.marketOptions('after',spec,60)).offer.id,77);
+  toolIncident(jobs,1006,{releasedAt:Date.now()-500,error:'Pengambilan ComfyUI gagal.',startupLog:[{code:'source'}]});
+  assert.equal((await jobs.marketOptions('passed',spec,60)).offer.id,42);
+  assert.equal(puts.length,0);
+});

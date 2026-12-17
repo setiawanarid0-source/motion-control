@@ -219,11 +219,57 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     }
     return skip;
   }
+  // Distinct leases on the same physical machine, even across profiles, upload
+  // IDs and fresh ask IDs. Only OS-tool failures count. Forget them once the
+  // machine passes that stage again or the 24-hour observation window closes.
+  function toolRisks() {
+    const cutoff=clock()-24*3600000;
+    const history=[...jobs.values()].filter(j=>currentMarket(j.spec) && j.started &&
+      j.instance && j.releasedAt>cutoff && j.offer?.machineId).sort((a,b)=>a.releasedAt-b.releasedAt);
+    const failures=new Map(), risks=new Map();
+    for(const j of history){
+      const machine=String(j.offer.machineId);
+      if(j.verified || j.preparation?.installMs || j.startupLog?.some(x=>x.code==='source')){
+        failures.delete(machine);
+        risks.delete(machine);
+      }else if(j.state==='failed' && j.releaseReason==='worker' &&
+          /^(?:Pemasangan alat (?:sistem|dari Ubuntu)|Pembaruan daftar paket|Unduhan alat sistem|Pemasangan lokal alat sistem|Pemeriksaan alat sistem|Alat sistem belum lengkap)\b/.test(j.error || '')){
+        if(!failures.has(machine))failures.set(machine,new Set());
+        const seen=failures.get(machine);
+        seen.add(String(j.instance));
+        if(seen.size>=2)risks.set(machine,j.releasedAt);
+      }
+    }
+    return risks;
+  }
+
+  async function reviewedOptions(spec,cap,minutes,excluded,rows,budget){
+    if(!currentMarket(spec))return findGpuOptions(provider,spec,cap,minutes,excluded,[],rows,budget);
+    // Run the existing eligibility and price checks against a single snapshot.
+    rows??=await provider.search(spec,hourlyLimit(cap,budget,spec),undefined,minutes,budget);
+    const rank=skip=>findGpuOptions(provider,spec,cap,minutes,skip,[],rows,budget);
+    const result=await rank(excluded);
+    const risks=toolRisks();
+    if(!result.choices?.some(o=>risks.has(String(o.machineId))))return result;
+    const skip=new Set(excluded instanceof Set?excluded:[excluded]);
+    for(const o of rows)if(risks.has(String(o.machineId)))skip.add(o.id);
+    const other=await rank(skip);
+    const choices=result.choices.map(o=>{
+      const riskAt=risks.get(String(o.machineId));
+      if(!riskAt)return o;
+      const alternative=other.choices?.find(x=>x.vramClass===o.vramClass);
+      // Never switch to another class or rent the substitute automatically.
+      if(alternative)return {...alternative,comparison:{...alternative.comparison,avoidedMachine:o.machineId}};
+      return {...o,comparison:{...o.comparison,toolRiskAt:riskAt}};
+    });
+    return {...result,choices,offer:choices[0]};
+  }
+
   async function marketOptions(sourceId,spec,maxMinutes) {
     // Read once. A refusal can arrive from another tab during this search.
     const rows=await provider.search(spec,Infinity,undefined,maxMinutes);
     const skip=rejectedOffers(sourceId);
-    const options=()=>findGpuOptions(provider,spec,null,maxMinutes,skip,[],rows);
+    const options=()=>reviewedOptions(spec,null,maxMinutes,skip,rows);
     let result=await options();
     // A pre-upgrade generic rejection stored the selected offer on the failed
     // job itself. Prefer another ask only on the next search of that source,
@@ -278,7 +324,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     const skip=j.rejectedAskIds ? new Set([...j.rejectedAskIds,excludedId]) : excludedId;
     let result;
     try {
-      result=await findGpuOptions(provider,j.spec,j.maxHour,j.maxMinutes,skip,[],checkedRows,j.maxBudget);
+      result=await reviewedOptions(j.spec,j.maxHour,j.maxMinutes,skip,checkedRows,j.maxBudget);
     } catch(error) {
       if(!reset)throw error;
       // Failure of a subsequent availability check cannot undo a rejection.
@@ -396,6 +442,9 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     // and the durable renting record, even across two different quote IDs.
     const concurrent=activeRental(j);
     if(concurrent)return concurrent;
+    const riskAt=market && toolRisks().get(String(offer.machineId));
+    if(riskAt && riskAt!==selected.comparison?.toolRiskAt)
+      return await replaceOffer(j,'Persiapan mesin ini baru saja gagal lagi. GPU belum disewa.');
     const token=randomBytes(32).toString('base64url');
     const started=clock(), deadline=started+rentalWindowMs(offer,j.maxMinutes,j.maxBudget,started);
     if(guard && deadline-started<offer.estimatedSeconds*1000)

@@ -296,6 +296,10 @@
         info.append(elem('strong',o.vramClass+' GB VRAM'),elem('b',rate(o.hour)+'/jam'),
           elem('small',o.name+' · Mesin #'+o.machineId+(o.ram>0?' · RAM '+number(o.ram)+' GiB':'')+(o.region?' · '+o.region:'')),
           elem('small','Unduh '+number(o.down)+' · unggah '+number(o.up)+' Mbps'));
+        if(o.comparison?.avoidedMachine)
+          info.append(elem('small','Mesin #'+o.comparison.avoidedMachine+' mengalami dua kegagalan pemasangan dalam 24 jam. Vanta menampilkan alternatif di kelas ini.'));
+        if(o.comparison?.toolRiskAt)
+          info.append(elem('small','Pemasangan alat sistem di mesin ini gagal dua kali dalam 24 jam. Pilih mesin lain atau cari lagi.'));
         if(o.vramClass===16)
           info.append(elem('small','Render 1080p bisa gagal jika VRAM 16 GB tidak cukup.'));
         // Keep every quote. A multi-segment ImageBatch can hold its input
@@ -332,7 +336,9 @@
       el('GpuName').textContent=gpuName(o);
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
-      el('LeaseNote').textContent='Dengan menekan Generate, Anda menyetujui sewa dan perpanjangan otomatis setiap 10 menit selama tugas berjalan (sekitar '+
+      el('LeaseNote').textContent=(o.comparison?.toolRiskAt?
+        'Mesin ini sudah dua kali gagal memasang alat sistem. Biaya sewa tetap berjalan selama persiapan. ':'')+
+        'Dengan menekan Generate, Anda menyetujui sewa dan perpanjangan otomatis setiap 10 menit selama tugas berjalan (sekitar '+
         usd(Math.ceil(o.hour/6*10000)/10000)+' per 10 menit penuh). Vanta langsung meminta pelepasan GPU setelah MP4 diterima dan terverifikasi. Waktu persiapan juga termasuk dalam sewa.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
@@ -1117,7 +1123,7 @@
     if(last)forecast.push(['Progres terakhir','Segmen '+last.segment+'/'+last.segments+
       (last.max?' · langkah '+last.value+'/'+last.max:'')+
       (last.stepMs>0?' · '+number(last.stepMs/1000)+' detik per langkah':'')+' · '+stamp(last.at)]);
-    const machine=[['GPU',gpuName(offer)],...hardware,['ID mesin',job.instance?'#'+job.instance:rejected?'Tidak ada':'Menunggu konfirmasi']];
+    const machine=[['GPU',gpuName(offer)],...hardware,...(offer.machineId?[['ID mesin','#'+offer.machineId]]:[]),['ID sewa',job.instance?'#'+job.instance:rejected?'Tidak ada':'Menunggu konfirmasi']];
     if(offer.vramClass)machine.push(['Kelas VRAM',offer.vramClass+' GB']);
     if(job.lastContact)machine.push(['Kontak terakhir',when(job.lastContact)]);
     const startup=preparationRows(job.startup?.preparation);
