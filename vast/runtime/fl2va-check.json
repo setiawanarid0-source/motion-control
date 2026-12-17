@@ -1,0 +1,586 @@
+{
+  "graph": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_fl2va_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "lora_name": "pika_h3_flex_fl2va_v1_bf16.safetensors",
+        "strength_model": 1
+      }
+    },
+    "3": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "2",
+          0
+        ],
+        "lora_name": "h3_character_swap_v1.5.safetensors",
+        "strength_model": 1
+      }
+    },
+    "4": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "5": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    "9": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "lcm"
+      }
+    },
+    "10": {
+      "class_type": "ManualSigmas",
+      "inputs": {
+        "sigmas": "1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0"
+      }
+    },
+    "11": {
+      "class_type": "LoadVideo",
+      "inputs": {
+        "file": "guide.mp4"
+      }
+    },
+    "12": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "photo.png"
+      }
+    },
+    "13": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    "22": {
+      "class_type": "H3RelayTextMemory",
+      "inputs": {
+        "clip": [
+          "4",
+          0
+        ]
+      }
+    },
+    "24": {
+      "class_type": "VantaFL2VADriver",
+      "inputs": {
+        "video": [
+          "11",
+          0
+        ],
+        "width": 160,
+        "height": 90,
+        "frames": 176,
+        "audio": true
+      }
+    },
+    "26": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "12",
+          0
+        ],
+        "upscale_method": "bicubic",
+        "width": 1088,
+        "height": 1920,
+        "crop": "center"
+      }
+    },
+    "490": {
+      "class_type": "VantaRifeEncode",
+      "inputs": {
+        "segments": [
+          "fl2va_part_1",
+          0
+        ],
+        "frames": 176,
+        "output_frames": 440,
+        "audio": true,
+        "crf": 12,
+        "model_name": "flownet.pkl",
+        "batch_size": 2
+      }
+    },
+    "1000": {
+      "class_type": "VantaFL2VAWindow",
+      "inputs": {
+        "source": [
+          "24",
+          0
+        ],
+        "start": 0,
+        "count": 107,
+        "length": 107
+      }
+    },
+    "1005": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "22",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "audio_vae": [
+          "13",
+          0
+        ],
+        "width": 1088,
+        "height": 1920,
+        "length": 107,
+        "prompt": "Replace the person in <Video 1> with the character in <Picture 1>. Match the timing and full range of torso, shoulder, hand and head movements, facial expressions and camera motion in <Video 1>. Keep the face, body proportions, clothing, accessories, skin tone, lighting and background of <Picture 1> throughout. Do not add objects or markings.",
+        "ref_image_size": "match",
+        "ref_images.ref_image_0": [
+          "12",
+          0
+        ],
+        "ref_videos.ref_video_0": [
+          "1000",
+          0
+        ],
+        "ref_video_audios.ref_video_audio_0": [
+          "1000",
+          1
+        ]
+      }
+    },
+    "1006": {
+      "class_type": "EmptyMiniMaxH3LatentAV",
+      "inputs": {
+        "width": 1088,
+        "height": 1920,
+        "length": 107
+      }
+    },
+    "1009": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 904239
+      }
+    },
+    "1010": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "1023",
+          0
+        ],
+        "conditioning": [
+          "1005",
+          0
+        ]
+      }
+    },
+    "1011": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "1009",
+          0
+        ],
+        "guider": [
+          "1010",
+          0
+        ],
+        "sampler": [
+          "9",
+          0
+        ],
+        "sigmas": [
+          "10",
+          0
+        ],
+        "latent_image": [
+          "1006",
+          0
+        ]
+      }
+    },
+    "1012": {
+      "class_type": "LTXVSeparateAVLatent",
+      "inputs": {
+        "av_latent": [
+          "1011",
+          0
+        ]
+      }
+    },
+    "1013": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "1012",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ]
+      }
+    },
+    "1014": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "1013",
+          0
+        ],
+        "batch_index": 102,
+        "length": 5
+      }
+    },
+    "1015": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "1013",
+          0
+        ],
+        "batch_index": 0,
+        "length": 107
+      }
+    },
+    "1016": {
+      "class_type": "ImageCrop",
+      "inputs": {
+        "image": [
+          "1015",
+          0
+        ],
+        "width": 1080,
+        "height": 1920,
+        "x": 4,
+        "y": 0
+      }
+    },
+    "1023": {
+      "class_type": "H3RelaySamplingMemory",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "latent": [
+          "1006",
+          0
+        ],
+        "conditioning": [
+          "1005",
+          0
+        ],
+        "activation_memory_gib": 17
+      }
+    },
+    "1040": {
+      "class_type": "VantaFL2VAWindow",
+      "inputs": {
+        "source": [
+          "24",
+          0
+        ],
+        "start": 102,
+        "count": 74,
+        "length": 90,
+        "after": [
+          "fl2va_part_0",
+          1
+        ]
+      }
+    },
+    "1045": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "22",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "audio_vae": [
+          "13",
+          0
+        ],
+        "width": 1088,
+        "height": 1920,
+        "length": 90,
+        "prompt": "Replace the person in <Video 1> with the character in <Picture 1>. Match the timing and full range of torso, shoulder, hand and head movements, facial expressions and camera motion in <Video 1>. Keep the face, body proportions, clothing, accessories, skin tone, lighting and background of <Picture 1> throughout. Do not add objects or markings.",
+        "ref_image_size": "match",
+        "ref_images.ref_image_0": [
+          "12",
+          0
+        ],
+        "ref_videos.ref_video_0": [
+          "1040",
+          0
+        ],
+        "ref_video_audios.ref_video_audio_0": [
+          "1040",
+          1
+        ]
+      }
+    },
+    "1046": {
+      "class_type": "EmptyMiniMaxH3LatentAV",
+      "inputs": {
+        "width": 1088,
+        "height": 1920,
+        "length": 90
+      }
+    },
+    "1047": {
+      "class_type": "MiniMaxH3AddGuide",
+      "inputs": {
+        "positive": [
+          "1045",
+          0
+        ],
+        "latent": [
+          "1046",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "image": [
+          "1014",
+          0
+        ],
+        "frame_idx": 0
+      }
+    },
+    "1048": {
+      "class_type": "MiniMaxH3AddGuide",
+      "inputs": {
+        "positive": [
+          "1047",
+          0
+        ],
+        "latent": [
+          "1046",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ],
+        "image": [
+          "26",
+          0
+        ],
+        "frame_idx": 12
+      }
+    },
+    "1049": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 904240
+      }
+    },
+    "1050": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "1063",
+          0
+        ],
+        "conditioning": [
+          "1048",
+          0
+        ]
+      }
+    },
+    "1051": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "1049",
+          0
+        ],
+        "guider": [
+          "1050",
+          0
+        ],
+        "sampler": [
+          "9",
+          0
+        ],
+        "sigmas": [
+          "10",
+          0
+        ],
+        "latent_image": [
+          "1046",
+          0
+        ]
+      }
+    },
+    "1052": {
+      "class_type": "LTXVSeparateAVLatent",
+      "inputs": {
+        "av_latent": [
+          "1051",
+          0
+        ]
+      }
+    },
+    "1053": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "1052",
+          0
+        ],
+        "vae": [
+          "5",
+          0
+        ]
+      }
+    },
+    "1055": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "1053",
+          0
+        ],
+        "batch_index": 5,
+        "length": 69
+      }
+    },
+    "1056": {
+      "class_type": "ImageCrop",
+      "inputs": {
+        "image": [
+          "1055",
+          0
+        ],
+        "width": 1080,
+        "height": 1920,
+        "x": 4,
+        "y": 0
+      }
+    },
+    "1063": {
+      "class_type": "H3RelaySamplingMemory",
+      "inputs": {
+        "model": [
+          "3",
+          0
+        ],
+        "latent": [
+          "1046",
+          0
+        ],
+        "conditioning": [
+          "1048",
+          0
+        ],
+        "activation_memory_gib": 17
+      }
+    },
+    "fl2va_part_0": {
+      "class_type": "VantaStoreSegment",
+      "inputs": {
+        "images": [
+          "1016",
+          0
+        ],
+        "next_start": 102,
+        "start_frame": 0,
+        "frame_count": 107
+      }
+    },
+    "fl2va_part_1": {
+      "class_type": "VantaStoreSegment",
+      "inputs": {
+        "images": [
+          "1056",
+          0
+        ],
+        "next_start": 171,
+        "start_frame": 0,
+        "frame_count": 69,
+        "previous": [
+          "fl2va_part_0",
+          0
+        ]
+      }
+    }
+  },
+  "spec": {
+    "revision": "akatz-v1.5-pika-fl2va.1+vast-rife60.1",
+    "directE": true,
+    "photoGrid": true,
+    "width": 1080,
+    "height": 1920,
+    "nativeWidth": 1088,
+    "nativeHeight": 1920,
+    "padLeft": 4,
+    "padTop": 0,
+    "pixelFormat": "yuv420p",
+    "photoWidth": 1152,
+    "photoHeight": 2048,
+    "native1080": true,
+    "sourceWidth": 160,
+    "sourceHeight": 90,
+    "driverWidth": 160,
+    "driverHeight": 96,
+    "frames": 176,
+    "hasAudio": true,
+    "duration": 7.333333333333333,
+    "outputFrames": 440,
+    "fps": 60,
+    "h3Segments": 2,
+    "peakFrames": 107,
+    "h3ModelFrames": 197,
+    "h3Padding": 16,
+    "motionBytes": 13000381285,
+    "photoEncoderBytes": 0,
+    "guideFrames": [
+      114
+    ],
+    "driverContentWidth": 160,
+    "driverContentHeight": 90,
+    "classMarket": true,
+    "eProfile": "e-fl2va-1",
+    "anchorFrame": 114,
+    "modelBytes": 57650381285
+  },
+  "models": [
+    "diffusion_models/minimax_h3_fl2va_int8_convrot.safetensors",
+    "loras/pika_h3_flex_fl2va_v1_bf16.safetensors",
+    "loras/h3_character_swap_v1.5.safetensors",
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "vae/minimax_h3_video_vae_fp16.safetensors",
+    "vae/minimax_h3_audio_vae_fp32.safetensors"
+  ],
+  "memoryProfile": true
+}

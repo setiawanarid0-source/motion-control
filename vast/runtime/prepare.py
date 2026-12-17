@@ -145,6 +145,13 @@ env['PYTHONPATH'] = os.pathsep.join([str(worker.COMFY),str(worker.COMFY/'custom_
 subprocess.run([sys.executable,str(Path('check_photo.py').resolve())],env=env,check=True)
 print('ComfyUI CPU startup succeeded, required nodes present')
 
+# Exercise FL2VA in an isolated CPU process before installing original E's nodes.
+pika = json.loads(Path('fl2va-check.json').read_text())
+pika_env = worker.render_env(pika)
+pika_env['PYTHONPATH'] = str(worker.COMFY)
+subprocess.run([sys.executable, str(Path('check_fl2va.py').resolve()), '--cpu', *worker.memory_flags(pika)],
+               cwd=worker.COMFY, env=pika_env, check=True, timeout=160)
+
 # Start the original E profile separately. A Relay-only catalog can pass even
 # when VHS, the seed adapter or the pinned context implementation is missing.
 original = {'graph': {}, 'spec': {'originalE': True, 'directE': True, 'visualProfile': 'e-visual-1'}, 'memoryProfile': True}

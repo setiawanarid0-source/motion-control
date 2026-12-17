@@ -29,6 +29,32 @@ class Frames(np.ndarray):
     def numpy(self): return np.asarray(self)
 
 
+class Fl2vaWindowTest(unittest.TestCase):
+    def test_timed_rgb_audio_and_padding(self):
+        count = 181
+        frames = np.broadcast_to(np.arange(count, dtype=np.uint8)[:, None, None, None],
+                                 (count, 9, 11, 3)).copy().view(Frames)
+        wave = np.repeat(np.arange(count, dtype=np.float32), 2000)
+        track = {'sample_rate': 48000, 'waveform': np.tile(wave, (1, 2, 1)).view(Frames)}
+        runner = compact.VantaFL2VAWindow()
+        with patch.dict(sys.modules, {'torch': SimpleNamespace(from_numpy=lambda x: x)}):
+            def read(*args):
+                return runner.window((frames, track), *args)
+            first, audio = read(0, 175, 175)
+            tail, end = read(170, 11, 22, 170)
+            self.assertEqual(first.shape, (175, 32, 32, 3))
+            np.testing.assert_allclose(first[-5:], tail[:5])
+            np.testing.assert_allclose(tail[11:], 180/255)
+            self.assertFalse(end['waveform'][..., 22000:].any())
+            joined = np.concatenate((audio['waveform'], end['waveform'][..., 10000:22000]), axis=-1)
+            np.testing.assert_array_equal(joined, track['waveform'])
+            np.testing.assert_allclose(np.r_[first[:, 0, 0, 0], tail[5:11, -1, -1, 2]]*255,
+                                       np.arange(count), atol=0.00002)
+            for bad in [(170, 11, 22), (170, 11, 22, 171), (170, 12, 22, 170),
+                        (0, 174, 175), (170, 11, 21, 170), (170, 11, 39, 170)]:
+                self.assertRaises(ValueError, read, *bad)
+
+
 class PhotoMotionTest(unittest.TestCase):
     def test_shape_recovers_internal_position_without_changing_background(self):
         images = np.zeros((12, 96, 64, 3), dtype=np.float32)

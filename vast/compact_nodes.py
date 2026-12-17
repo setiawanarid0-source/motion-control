@@ -219,7 +219,7 @@ def _file_frames(prefix, count, h, w, *, rgb8=False):
     return torch.from_file(path, shared=True, size=count*h*w*3, dtype=torch.uint8 if rgb8 else torch.float32).view(count, h, w, 3)
 
 
-def _photo_guide(path, width, height, count, audio, *, direct=False):
+def _photo_guide(path, width, height, count, audio, *, direct=False, trim=False):
     """Fit the motion guide only. The still and generated pixels never enter this filter."""
     import numpy as np
     import torch
@@ -234,7 +234,7 @@ def _photo_guide(path, width, height, count, audio, *, direct=False):
                f"scale=w='max(1,round(min({width},{height}*dar)))':"
                f"h='max(1,round(min({height},{width}/dar)))':flags=bicubic,"
                f'format=rgb24,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:black')
-    cmd = base+['-map','0:v:0','-an','-vf',filters,'-frames:v',str(count+1),
+    cmd = base+['-map','0:v:0','-an','-vf',filters,'-frames:v',str(count if trim else count+1),
                 '-threads:v','1','-f','rawvideo','-pix_fmt','rgb24','pipe:1']
     buf = bytearray(width*height*3)
     frame = np.frombuffer(buf, dtype=np.uint8).reshape(height,width,3)
@@ -281,11 +281,61 @@ class VantaEDriver:
     FUNCTION = 'decode'
     CATEGORY = 'Vanta'
 
+    trim = False
+
     def decode(self, video, width, height, frames, audio):
         path = video.get_stream_source()
         if not isinstance(path, str) or any(video.get_active_trim_window()):
             raise ValueError('E memerlukan video referensi utuh.')
-        return (_photo_guide(path,width,height,frames,audio,direct=True),)
+        return (_photo_guide(path,width,height,frames,audio,direct=True,trim=self.trim),)
+
+
+class VantaFL2VADriver(VantaEDriver):
+    # Staging caps the timestamp count by the actual stream duration.
+    # Ignore surplus VFR tail frames. A short decode remains an error.
+    trim = True
+
+
+class VantaFL2VAWindow:
+    """Read just one AV window from the authenticated 24 fps source."""
+    @classmethod
+    def INPUT_TYPES(cls):
+        size = ('INT', {'min': 6, 'max': 175})
+        return {'required': {'source': ('VANTA_E_SOURCE',), 'start': ('INT', {'min': 0, 'max': 3591}),
+                             'count': size, 'length': size},
+                'optional': {'after': ('INT', {'forceInput': True})}}
+
+    RETURN_TYPES = ('IMAGE', 'AUDIO')
+    FUNCTION = 'window'
+    CATEGORY = 'Vanta'
+
+    def window(self, source, start, count, length, after=None):
+        import numpy as np
+        import torch
+        frames, track = source
+        end = start + count
+        if (not 6 <= count <= length <= 175 or start < 0 or end > len(frames)
+                or length % 17 != 5 or length - count >= 17
+                or (end != len(frames) and length != count)
+                or (after != start if start else after is not None)
+                or track['sample_rate'] != 48000 or track['waveform'].shape[-1] != 2000 * len(frames)):
+            raise ValueError('Jendela E FL2VA tidak sesuai dengan video atau audio.')
+        # Preserve all driver pixels. Extend only the 32 px grid margins and
+        # the short tail, or H3 will round the reference DOWN by up to 16 frames.
+        _, h, w, _ = frames.shape
+        pad_h, pad_w = (-h) % 32, (-w) % 32
+        y, x = pad_h // 2, pad_w // 2
+        pixels = np.empty((length, h + pad_h, w + pad_w, 3), dtype=np.float32)
+        visible = pixels[:count, y:y+h, x:x+w]
+        np.multiply(frames[start:end].numpy(), 1/255, out=visible, dtype=np.float32)
+        pixels[:count, y:y+h, :x] = visible[:, :, :1]
+        pixels[:count, y:y+h, x+w:] = visible[:, :, -1:]
+        pixels[:count, :y] = pixels[:count, y:y+1]
+        pixels[:count, y+h:] = pixels[:count, y+h-1:y+h]
+        pixels[count:] = pixels[count-1:count]
+        audio = np.zeros((1, 2, length * 2000), dtype=np.float32)
+        audio[..., :count*2000] = track['waveform'][..., start*2000:end*2000].numpy()
+        return torch.from_numpy(pixels), {'waveform': torch.from_numpy(audio), 'sample_rate': 48000}
 
 
 class VantaEWindow:
@@ -757,6 +807,10 @@ class VantaOriginalESeed:
 NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
                        'VantaPhotoRelaySource':VantaPhotoRelaySource,
                        'VantaAppendRelay':VantaAppendRelay,'VantaStoreSegment': VantaStoreSegment, 'VantaRifeEncode': VantaRifeEncode}
+
+
+if os.environ.get('VANTA_FL2VA') == '1':
+    NODE_CLASS_MAPPINGS.update(VantaFL2VAWindow=VantaFL2VAWindow, VantaFL2VADriver=VantaFL2VADriver)
 
 
 if os.environ.get('VANTA_ORIGINAL_E') == '1':

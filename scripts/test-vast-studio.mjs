@@ -1055,7 +1055,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-for(const photoMotion of [false,true,'shape','motion'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
+for(const photoMotion of [false,true,'shape','motion','fl2va'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file};
@@ -1083,7 +1083,10 @@ for(const photoMotion of [false,true,'shape','motion'])test('cached Akatz upload
     body:JSON.stringify({...terms,...patch})});
   assert.equal((await post('quotes',{sourceId,photoMotion:'true'})).status,400);
   assert.equal((await post('quotes',{sourceId,photoMotion:'e-shape-motion-1'})).status,400);
-  const quote=await post('quotes',{sourceId,photoMotion,eProfile:'e-short-tail-1',visualProfile:photoMotion?'e-visual-1':'off'});
+  const pika=photoMotion==='fl2va', timing=pika?{anchorFrame:200}:{};
+  if(pika)for(const anchorFrame of [null,-1,1.2,'1',spec.frames])
+    assert.equal((await post('quotes',{sourceId,photoMotion,anchorFrame})).status,400);
+  const quote=await post('quotes',{sourceId,photoMotion,...timing,eProfile:'e-short-tail-1',visualProfile:photoMotion?'e-visual-1':'off'});
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
@@ -1092,8 +1095,10 @@ for(const photoMotion of [false,true,'shape','motion'])test('cached Akatz upload
   assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
   assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
-  const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,photoMotion,...patch});
-  for(const wrong of [true,false,'shape','motion','invalid'].filter(v=>v!==photoMotion))
+  const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,photoMotion,...timing,...patch});
+  if(pika)for(const anchorFrame of [undefined,0,201])
+    assert.equal((await order({anchorFrame})).status,409);
+  for(const wrong of [true,false,'shape','motion','fl2va','invalid'].filter(v=>v!==photoMotion))
     assert.equal((await order({photoMotion:wrong})).status,409);
   if(photoMotion)assert.equal((await order({photoMotion:undefined})).status,409);
   assert.deepEqual(rentals,[]);
@@ -1126,11 +1131,11 @@ for(const photoMotion of [false,true,'shape','motion'])test('cached Akatz upload
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  const expected=trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
+  const expected=pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
-  assert.deepEqual(manifest.graph,(trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
-  assert.deepEqual(manifest.models,trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+  assert.deepEqual(manifest.graph,(pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
+  assert.deepEqual(manifest.models,pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
     photoMotion?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
@@ -3347,6 +3352,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
 });
 
 import {motionQuote,motionDelivery} from '../vast/e-motion.js';
+import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaWindows} from '../vast/fl2va.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
 import {texturePlan as legacyTexturePlan,textureDelivery as legacyTextureDelivery} from '../vast/texture-e.js';
 const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
@@ -3883,9 +3889,9 @@ test('photo motion isolates every video edge before padding and reuses the exact
 });
 
 test('automatic deployments keep the approved runtime and instance, even before the first worker fetch',async t=>{
-  for(const mode of ['original','motion','e-photo-motion-1','e-shape-motion-1']){
+  for(const mode of ['original','motion','e-photo-motion-1','e-shape-motion-1','fl2va']){
     const plan=texturePlan({photoWidth:1080,photoHeight:1926,sourceWidth:360,sourceHeight:640,frames:384,hasAudio:true});
-    const {spec,graph}=mode==='motion'?motionQuote(plan):textureQuote(plan,mode);
+    const {spec,graph}=mode==='fl2va'?fl2vaQuote(plan):mode==='motion'?motionQuote(plan):textureQuote(plan,mode);
     const gpu=offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5090',gpu_ram:32560,inet_up:500,
       compute_cap:1200,cuda_max_good:13,verification:'verified',reliability:.99},spec);
     const dataDir=root(t),app=express(),server=app.listen(0,'127.0.0.1');
@@ -3922,7 +3928,7 @@ test('automatic deployments keep the approved runtime and instance, even before 
     const first=await request('manifest');
     assert.equal(first.status,200);
     const manifest=await first.json();
-    assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
+    assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
     for(const script of ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py']){
       const r=await request(script);
@@ -3999,4 +4005,115 @@ test('a removed temporary upload after restart accepts only the same output and 
   assert.equal((await put(sha)).status,200);
   assert.equal(verified,1);assert.equal(releases,1);
   assert.equal(s.jobs.get(j.id).state,'done');
+});
+
+test('Pika FL2VA preserves every 24 fps source frame, one timed pose and the 60 fps E export',()=>{
+  for(let frames=6;frames<=3592;frames++){
+    const windows=fl2vaWindows(frames);
+    let covered=0;
+    for(const {offset,context,count,length} of windows){
+      assert.equal(offset+context,covered);
+      assert.equal(context,covered?5:0);
+      assert.equal(length%17,5);
+      assert.ok(length<=175 && count>context && count<=length && length-count<17);
+      covered+=count-context;
+      if(covered!==frames)assert.equal(count,length);
+    }
+    assert.equal(covered,frames);
+  }
+  assert.equal(fl2vaWindows(175).length,1);
+  const names=fl2vaModels.map(m=>m.path.split('/').at(-1));
+  assert.equal(names.length,6);
+  for(const m of fl2vaModels){
+    assert.match(m.url,/\/resolve\/[0-9a-f]{40}\//);
+    assert.match(m.sha256,/^[0-9a-f]{64}$/);
+    assert.ok(m.bytes>0);
+  }
+  for(const frames of [6,124,174,175,176,360,384,480,3592]){
+    const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,
+      frames,hasAudio:frames%2===1});
+    const saved=structuredClone(staged);
+    const windows=fl2vaWindows(frames);
+    for(const anchor of new Set([0,frames-1,windows[0].count-1,Math.min(frames-1,windows[0].count)])){
+      const {graph:g,spec}=fl2vaQuote(staged,anchor);
+      assert.equal(spec.h3Segments,windows.length);
+      assert.equal(spec.h3ModelFrames,windows.reduce((s,w)=>s+w.length,0));
+      assert.equal(spec.anchorFrame,anchor);
+      assert.equal(spec.originalE,undefined);
+      assert.equal(spec.visualProfile,undefined);
+      assert.equal(spec.photoEncoderBytes,0);
+      assert.deepEqual([g[1].inputs.unet_name,g[2].inputs.lora_name,g[3].inputs.lora_name,
+        g[4].inputs.clip_name,g[5].inputs.vae_name,g[13].inputs.vae_name],names);
+      assert.equal(names[0],'minimax_h3_fl2va_int8_convrot.safetensors');
+      assert.equal(names[1],'pika_h3_flex_fl2va_v1_bf16.safetensors');
+      assert.equal(names[2],'h3_character_swap_v1.5.safetensors');
+      assert.equal(g[2].inputs.strength_model,1);
+      assert.equal(g[3].inputs.strength_model,1);
+      assert.equal(g[9].inputs.sampler_name,'lcm');
+      assert.equal(g[10].inputs.sigmas,'1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0');
+      assert.equal(g[22].class_type,'H3RelayTextMemory');
+      assert.equal(g[24].class_type,'VantaFL2VADriver');
+      assert.ok(!Object.values(g).some(n=>/SAM3|SigmaShift|CFGGuider|VantaEShapeGuide|Upscale|Refine/.test(n.class_type)));
+      assert.deepEqual(g[490].inputs,{...staged.graph[490].inputs,segments:['fl2va_part_'+(windows.length-1),0]});
+      let poseCount=0;
+      for(const [i,w] of windows.entries()){
+        const b=1000+40*i,ref=g[b+5].inputs;
+        assert.deepEqual(ref['ref_images.ref_image_0'],['12',0]);
+        assert.deepEqual(ref['ref_videos.ref_video_0'],[String(b),0]);
+        assert.deepEqual(ref['ref_video_audios.ref_video_audio_0'],[String(b),1]);
+        assert.equal(g[b].inputs.start,w.offset);
+        assert.equal(g[b].inputs.length,w.length);
+        assert.equal(ref.ref_image_size,'match');
+        assert.equal(ref.length,w.length);
+        assert.equal(g[b+6].class_type,'EmptyMiniMaxH3LatentAV');
+        assert.equal(g[b+6].inputs.length,w.length);
+        if(i){
+          assert.deepEqual(g[b].inputs.after,['fl2va_part_'+(i-1),1]);
+          assert.deepEqual(g[b+7].inputs.image,[String(b-40+14),0]);
+          assert.equal(g[b-40+14].inputs.batch_index,windows[i-1].count-5);
+        }
+        if(g[b+8]){
+          assert.equal(g[b+8].inputs.frame_idx+w.offset,anchor);
+          assert.deepEqual(g[b+8].inputs.image,['26',0]);
+          poseCount++;
+        }
+        assert.equal(g[b+23].class_type,'H3RelaySamplingMemory');
+        assert.equal(g[b+10].class_type,'BasicGuider');
+        assert.deepEqual(g[b+10].inputs.conditioning,g[b+23].inputs.conditioning);
+        assert.deepEqual(g[b+11].inputs.latent_image,[String(b+6),0]);
+        assert.equal(g[b+15].inputs.batch_index,w.context);
+        assert.equal(g[b+15].inputs.length,w.count-w.context);
+        assert.equal(g['fl2va_part_'+i].inputs.frame_count,w.count-w.context);
+      }
+      assert.equal(poseCount,1);
+      assert.deepEqual(fl2vaDelivery(g,spec),g);
+      assert.deepEqual(staged,saved);
+    }
+  }
+});
+
+test('Pika cannot borrow a different quote, drop its guide or weaken its model checks',()=>{
+  const staged=texturePlan({photoWidth:1080,photoHeight:1926,sourceWidth:640,sourceHeight:480,
+    frames:384,hasAudio:false});
+  const {graph,spec}=fl2vaQuote(staged,280);
+  for(const anchor of [null,'3',-1,384,8.1])assert.throws(()=>fl2vaQuote(staged,anchor));
+  for(const change of [{anchorFrame:0},{eProfile:'e-motion-trial-1'},{originalE:true},{modelBytes:0},
+    {h3Segments:5},{revision:staged.spec.revision},{visualProfile:'e-visual-1'}])
+    assert.throws(()=>fl2vaDelivery(graph,{...spec,...change}));
+  for(const key of [1,2,3,10,22,1005,1011,1047,1088,490]){
+    const bad=structuredClone(graph);
+    delete bad[key];
+    assert.throws(()=>fl2vaDelivery(bad,spec));
+  }
+  assert.throws(()=>textureDelivery(graph,spec));
+  assert.throws(()=>motionDelivery(graph,spec));
+  assert.throws(()=>fl2vaDelivery(staged.graph,spec));
+});
+
+test('FL2VA CPU validation uses the current deployed graph and exact six-file model set',()=>{
+  const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:160,sourceHeight:90,frames:176,hasAudio:true});
+  const {graph,spec}=fl2vaQuote(staged,114);
+  assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/fl2va-check.json','utf8')),{
+    graph:fl2vaDelivery(graph,spec),spec,models:fl2vaModels.map(m=>m.path),memoryProfile:true
+  });
 });

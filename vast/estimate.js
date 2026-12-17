@@ -297,6 +297,7 @@ export function liveForecast(job, phases, now) {
     return null;
   const spent=now-job.started, handoff=o.deliveryMinutes*minute, render=o.renderMinutes*minute;
   const tail=(o.estimate?.tailMinutes ?? (o.estimate?.rife-(o.estimate?.overlap||0)))*minute;
+  const windowLength=spec?.eProfile==='e-fl2va-1'?spec.peakFrames:windowFrames;
   let left, basis='plan';
   if(state==='setup'){
     left=o.setupMinutes*minute-spent;
@@ -305,8 +306,8 @@ export function liveForecast(job, phases, now) {
   } else if(state==='render'){
     if(p?.stepMs>0 && p.segment>0 && p.segments===(spec.h3Segments??segmentsFor(spec.frames)) && p.max>=p.value){
       const target=work(spec);
-      const prior=(p.segment-1)*windowFrames;
-      const current=Math.min(windowFrames,target.modelFrames-prior);
+      const prior=(p.segment-1)*windowLength;
+      const current=Math.min(windowLength,target.modelFrames-prior);
       const future=Math.max(0,target.modelFrames-prior-current);
       const stepLeft=(p.max-p.value)*p.stepMs-(now-p.at);
       if(stepLeft<0 && p.value<p.max)return null;
@@ -323,7 +324,7 @@ export function liveForecast(job, phases, now) {
       // cold quote. Use padded model frames so a short tail is not a full pass.
       const start=p.baseline?.at;
       if(p.baseline?.value!==0 || !positive(job.phaseStarted) || !(start>job.phaseStarted && start<=now))return null;
-      const prior=(p.segment-1)*windowFrames;
+      const prior=(p.segment-1)*windowLength;
       const remaining=(work(spec).modelFrames-prior)*(start-job.phaseStarted)/prior-(now-start);
       if(remaining<=0)return null;
       left=remaining+tail+handoff;
