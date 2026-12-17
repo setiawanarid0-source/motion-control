@@ -375,3 +375,10 @@ with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
     print('Verified visual E CPU controls, native VHS, photo stripes and H3 AV continuity')
 print('CPU lookahead matches native VHS, including reordered reads and fallback')
 """, '--cpu'], cwd=worker.COMFY, check=True, timeout=120)
+
+# Same original E installation, separate graph and full-length guide.
+single = json.loads(Path('single-check.json').read_text())
+single_env = worker.render_env(single)
+single_env['PYTHONPATH'] = str(worker.COMFY)
+subprocess.run([sys.executable, str(Path('check_single.py').resolve()), '--cpu', *worker.memory_flags(single)],
+               cwd=worker.COMFY, env=single_env, check=True, timeout=160)

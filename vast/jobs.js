@@ -1,4 +1,5 @@
 import {revision} from './workflow.js';
+import {singleRevision,singleProfile} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
@@ -14,7 +15,9 @@ export const RETENTION = 72 * 3600000;
 export const QUOTE_LIFE = 5 * 60000;
 export const bad = (message, status = 400) => Object.assign(Error(message), {status});
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export const currentMarket = spec => spec?.classMarket===true && (spec.revision===revision ||
+export const currentMarket = spec => spec?.classMarket===true && (
+  (spec.revision===revision && spec.eProfile!==singleProfile) ||
+  (spec.revision===singleRevision && spec.eProfile===singleProfile && spec.h3Segments===1) ||
   (spec.revision===fl2vaRevision && spec.eProfile===fl2vaProfile));
 // Existing leases retain the policy the owner selected. Old quotes cannot start.
 const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && j.spec.revision===legacyRevision);
@@ -377,7 +380,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     source(j.id);
     const market=currentMarket(j.spec);
     // Never reinterpret an older approval under new rental terms, even after a restart.
-    if(!market && (!akatzSpec(j.spec) || j.spec.classMarket || j.offer?.classMarket || j.spec.revision===revision || j.spec.revision===fl2vaRevision))
+    if(!market && (!akatzSpec(j.spec) || j.spec.classMarket || j.offer?.classMarket || j.spec.revision===revision || j.spec.revision===fl2vaRevision || j.spec.revision===singleRevision))
       throw bad('Workflow sudah berubah. Cari GPU lagi dengan referensi tersimpan.',410);
     if(market && (j.maxBudget!=null || j.maxHour!=null))
       throw bad('Penawaran lama sudah tidak berlaku. Cari GPU lagi dengan referensi tersimpan.',409);

@@ -1,0 +1,490 @@
+{
+  "graph": {
+    "1": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "2": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "3": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    "4": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    "6": {
+      "class_type": "LoraLoader",
+      "inputs": {
+        "model": [
+          "1",
+          0
+        ],
+        "clip": [
+          "2",
+          0
+        ],
+        "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "strength_model": 1,
+        "strength_clip": 0
+      }
+    },
+    "7": {
+      "class_type": "LoraLoader",
+      "inputs": {
+        "strength_model": 1,
+        "strength_clip": 0,
+        "model": [
+          "6",
+          0
+        ],
+        "clip": [
+          "2",
+          0
+        ],
+        "lora_name": "h3_character_swap_v1.5.safetensors"
+      }
+    },
+    "8": {
+      "class_type": "MiniMaxH3SigmaShift",
+      "inputs": {
+        "shift_video": 6,
+        "shift_audio": 3,
+        "model": [
+          "9",
+          0
+        ]
+      }
+    },
+    "9": {
+      "class_type": "ModelAttentionBackend",
+      "inputs": {
+        "attention": "comfy kitchen attention",
+        "model": [
+          "7",
+          0
+        ]
+      }
+    },
+    "30": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "photo.png"
+      }
+    },
+    "31": {
+      "class_type": "ImagePadForOutpaint",
+      "inputs": {
+        "image": [
+          "34",
+          0
+        ],
+        "left": 4,
+        "top": 0,
+        "right": 4,
+        "bottom": 0,
+        "feathering": 0
+      }
+    },
+    "32": {
+      "class_type": "ImagePadForOutpaint",
+      "inputs": {
+        "image": [
+          "33",
+          0
+        ],
+        "left": 4,
+        "top": 0,
+        "right": 4,
+        "bottom": 0,
+        "feathering": 0
+      }
+    },
+    "33": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "30",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1080,
+        "height": 1920,
+        "crop": "disabled"
+      }
+    },
+    "34": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "30",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1144,
+        "height": 2048,
+        "crop": "disabled"
+      }
+    },
+    "40": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "er_sde"
+      }
+    },
+    "41": {
+      "class_type": "BasicScheduler",
+      "inputs": {
+        "scheduler": "normal",
+        "steps": 8,
+        "denoise": 1,
+        "model": [
+          "8",
+          0
+        ]
+      }
+    },
+    "85": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3.5_9b_w4a8_gptq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "86": {
+      "class_type": "TextGenerate",
+      "inputs": {
+        "prompt": "Describe only the attached photo in concise English: visible facial details, hair colour, style and length, skin colour, visible garments and their exact colours, neckline, sleeves, material and pattern, visible accessories and hand coverings, and visible scene and illumination. Describe only what can actually be seen. Do not invent watches, jewellery, clothing, hidden body parts, identity, age or ethnicity. Do not estimate, reshape or beautify the body. Do not describe a different photo or a video. Return only the visible appearance description, without headings, instructions or reasoning.",
+        "max_length": 512,
+        "sampling_mode": "off",
+        "thinking": false,
+        "use_default_template": true,
+        "mtp": "auto",
+        "clip": [
+          "85",
+          0
+        ],
+        "image": [
+          "30",
+          0
+        ]
+      }
+    },
+    "87": {
+      "class_type": "StringConcatenate",
+      "inputs": {
+        "string_a": "Animate the subject and scene shown in <Picture 1> using the performance and camera trajectory in <Video 1>. Use the current photo as the appearance reference throughout: the same face and individual facial features, hair style, colour and length, skin tone, natural shadows, body proportions and volume, exact outfit, accessories and natural skin and fabric texture. Do not borrow the video performer identity, hair, body shape, clothes, wrist accessories or other appearance details. Keep the photo scene and illumination character; do not import unrelated video objects, add jewellery, alter garments, smooth textures or apply artificial bokeh. Transfer the video body and hand motion, head movement, gaze and performance timing. Follow the source camera, including genuine shake, roll and framing changes; At every corresponding video moment, reproduce the source facial expression and its intensity: eyebrow raises and furrows, eyelid opening and blinks, eye direction, cheek movement, smiles, mouth corners, lip shape, mouth opening and speech articulation, with the same onset and release timing. The photo defines facial identity and texture, not a frozen expression. Let those same facial features move with the video performance; do not keep the photo smile or neutral mouth when the video expression changes. keep a stationary source camera stationary. Do not stabilize, add drift or replace the moving pose with the photo pose. Keep the same character and materials from the first frame to the last. Visible photo appearance: ",
+        "string_b": [
+          "86",
+          0
+        ],
+        "delimiter": ""
+      }
+    },
+    "490": {
+      "class_type": "VantaRifeEncode",
+      "inputs": {
+        "segments": [
+          "vast_part_0",
+          0
+        ],
+        "frames": 720,
+        "output_frames": 1800,
+        "audio": true,
+        "crf": 12,
+        "model_name": "flownet.pkl",
+        "batch_size": 2
+      }
+    },
+    "1000": {
+      "class_type": "VantaEGuide",
+      "inputs": {
+        "custom_height": 0,
+        "force_rate": 24,
+        "custom_width": 0,
+        "select_every_nth": 1,
+        "frame_load_cap": 720,
+        "format": "None",
+        "video": "guide.mp4",
+        "skip_first_frames": 0,
+        "single_segment": true
+      }
+    },
+    "1001": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "batch_index": 719,
+        "length": 1,
+        "image": [
+          "1000",
+          0
+        ]
+      }
+    },
+    "1002": {
+      "class_type": "RepeatImageBatch",
+      "inputs": {
+        "amount": 16,
+        "image": [
+          "1001",
+          0
+        ]
+      }
+    },
+    "1003": {
+      "class_type": "ImageBatch",
+      "inputs": {
+        "image1": [
+          "1000",
+          0
+        ],
+        "image2": [
+          "1002",
+          0
+        ]
+      }
+    },
+    "1004": {
+      "class_type": "VHS_LoadAudioUpload",
+      "inputs": {
+        "audio": "guide.mp4",
+        "start_time": 0,
+        "duration": 30
+      }
+    },
+    "1005": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "prompt": [
+          "87",
+          0
+        ],
+        "width": 1088,
+        "height": 1920,
+        "length": 736,
+        "ref_image_size": "max",
+        "clip": [
+          "2",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ],
+        "audio_vae": [
+          "4",
+          0
+        ],
+        "ref_images.ref_image_1": [
+          "31",
+          0
+        ],
+        "ref_videos.ref_video_1": [
+          "1003",
+          0
+        ],
+        "ref_video_audios.ref_video_audio_1": [
+          "1004",
+          0
+        ]
+      }
+    },
+    "1008": {
+      "class_type": "MiniMaxH3AddGuide",
+      "inputs": {
+        "frame_idx": 0,
+        "positive": [
+          "1005",
+          0
+        ],
+        "latent": [
+          "1005",
+          1
+        ],
+        "audio_vae": [
+          "4",
+          0
+        ],
+        "audio": [
+          "1004",
+          0
+        ],
+        "image": [
+          "32",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      }
+    },
+    "1009": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": [
+          "1016",
+          0
+        ]
+      }
+    },
+    "1010": {
+      "class_type": "CFGGuider",
+      "inputs": {
+        "cfg": 1,
+        "model": [
+          "8",
+          0
+        ],
+        "positive": [
+          "1008",
+          0
+        ],
+        "negative": [
+          "1008",
+          0
+        ]
+      }
+    },
+    "1011": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "1009",
+          0
+        ],
+        "guider": [
+          "1010",
+          0
+        ],
+        "sampler": [
+          "40",
+          0
+        ],
+        "sigmas": [
+          "41",
+          0
+        ],
+        "latent_image": [
+          "1005",
+          1
+        ]
+      }
+    },
+    "1012": {
+      "class_type": "LTXVSeparateAVLatent",
+      "inputs": {
+        "av_latent": [
+          "1011",
+          0
+        ]
+      }
+    },
+    "1013": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "1012",
+          0
+        ],
+        "vae": [
+          "3",
+          0
+        ]
+      }
+    },
+    "1015": {
+      "class_type": "ImageCrop",
+      "inputs": {
+        "width": 1080,
+        "height": 1920,
+        "x": 4,
+        "y": 0,
+        "image": [
+          "1013",
+          0
+        ]
+      }
+    },
+    "1016": {
+      "class_type": "MathExpression|pysssss",
+      "inputs": {
+        "expression": "1874"
+      }
+    },
+    "vast_part_0": {
+      "class_type": "VantaStoreSegment",
+      "inputs": {
+        "images": [
+          "1015",
+          0
+        ],
+        "next_start": 0,
+        "start_frame": 0,
+        "frame_count": 720
+      }
+    }
+  },
+  "spec": {
+    "revision": "akatz-v1.5-texture-e-single.1+vast-rife60.1",
+    "directE": true,
+    "photoGrid": true,
+    "width": 1080,
+    "height": 1920,
+    "nativeWidth": 1088,
+    "nativeHeight": 1920,
+    "padLeft": 4,
+    "padTop": 0,
+    "pixelFormat": "yuv420p",
+    "photoWidth": 1152,
+    "photoHeight": 2048,
+    "native1080": true,
+    "sourceWidth": 96,
+    "sourceHeight": 128,
+    "driverWidth": 96,
+    "driverHeight": 128,
+    "frames": 720,
+    "hasAudio": true,
+    "duration": 30,
+    "outputFrames": 1800,
+    "fps": 60,
+    "h3Segments": 1,
+    "peakFrames": 736,
+    "h3ModelFrames": 736,
+    "h3Padding": 16,
+    "motionBytes": 7343591088,
+    "photoEncoderBytes": 7343591088,
+    "originalE": true,
+    "guideFrames": [],
+    "driverContentWidth": 96,
+    "driverContentHeight": 128,
+    "classMarket": true,
+    "visualProfile": "e-visual-1",
+    "eProfile": "e-single-1"
+  },
+  "models": [
+    "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "vae/minimax_h3_video_vae_fp16.safetensors",
+    "vae/minimax_h3_audio_vae_fp32.safetensors",
+    "loras/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+    "loras/h3_character_swap_v1.5.safetensors",
+    "text_encoders/qwen3.5_9b_w4a8_gptq.safetensors"
+  ],
+  "memoryProfile": true
+}

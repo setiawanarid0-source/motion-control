@@ -88,7 +88,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.ok([false,true,'shape','motion','fl2va'].includes(req.body.photoMotion));
+  assert.ok([false,true,'shape','motion','fl2va','single'].includes(req.body.photoMotion));
   if(req.body.photoMotion==='fl2va' && prepareMotion){
     prepareMotion=false;
     return res.status(202).json({state:'preparing_motion'});
@@ -100,6 +100,9 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
       req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
+  if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.1+vast-rife60.1',
+    eProfile:'e-single-1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
+    h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
   spec.requirements=photoRequirements(spec);
   const provider={search:async(spec,cap)=>{
     marketReads++;
@@ -771,6 +774,22 @@ try{
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'motion');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await guide.selectOption('single');
+  assert.ok(await generate.isHidden());
+  assert.ok(await page.locator('#vastPoseTime').isHidden());
+  assert.match(await page.locator('#vastGuideHint').innerText(),/patokan pose awal/);
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.eProfile,'e-single-1');
+  await choose(24);
+  assert.match(await page.locator('#vastHardware').textContent(),/E Satu Segmen.*1 segmen · 8 langkah/s);
+  assert.match(await page.locator('#vastLeaseNote').textContent(),/VRAM kurang/);
+  await page.reload();
+  await offers.first().waitFor();
+  assert.equal(await guide.inputValue(),'single');
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await choose(24);
+  assert.equal(uploads.length,2);
+  assert.equal(generationRequests,priorGenerateRequests);
   const time=page.locator('#vastPoseTime');
   assert.ok(await time.isHidden());
   await guide.selectOption('fl2va');
