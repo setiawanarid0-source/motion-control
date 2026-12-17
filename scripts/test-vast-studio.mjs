@@ -1055,7 +1055,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-for(const photoMotion of [false,true,'shape'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
+for(const photoMotion of [false,true,'shape','motion'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file};
@@ -1087,11 +1087,13 @@ for(const photoMotion of [false,true,'shape'])test('cached Akatz upload with 16 
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
-  assert.equal(first.spec.visualProfile,photoMotion?undefined:'e-visual-1');
+  const trial=photoMotion==='motion';
+  assert.equal(first.spec.visualProfile,!photoMotion||trial?'e-visual-1':undefined);
+  assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
   assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
   const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,photoMotion,...patch});
-  for(const wrong of [true,false,'shape','invalid'].filter(v=>v!==photoMotion))
+  for(const wrong of [true,false,'shape','motion','invalid'].filter(v=>v!==photoMotion))
     assert.equal((await order({photoMotion:wrong})).status,409);
   if(photoMotion)assert.equal((await order({photoMotion:undefined})).status,409);
   assert.deepEqual(rentals,[]);
@@ -1124,11 +1126,12 @@ for(const photoMotion of [false,true,'shape'])test('cached Akatz upload with 16 
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  const expected=textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
+  const expected=trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
-  assert.equal(manifest.spec.visualProfile,photoMotion?undefined:'e-visual-1');
-  assert.deepEqual(manifest.graph,textureDelivery(expected.graph,expected.spec,true));
-  assert.deepEqual(manifest.models,photoMotion?[...models,samModel]:models);
+  assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
+  assert.deepEqual(manifest.graph,(trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
+  assert.deepEqual(manifest.models,trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+    photoMotion?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
 
@@ -3340,6 +3343,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
+import {motionQuote,motionDelivery} from '../vast/e-motion.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
 import {texturePlan as legacyTexturePlan,textureDelivery as legacyTextureDelivery} from '../vast/texture-e.js';
 const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
@@ -3758,6 +3762,54 @@ test('the separate continuation profile fits the last window while preserving ev
       }
     }
   }
+});
+
+test('E Gerak keeps the original visual pass, exact photo links, timing, audio and shape-only video edges',()=>{
+  for(const frames of [6,124,125,175,243,244,360,480,3592])for(const hasAudio of [false,true]){
+    const staged=texturePlan({...directInputs,frames,hasAudio});
+    const original=textureQuote(staged);
+    const shape=textureQuote(staged,'e-shape-motion-1');
+    const before=structuredClone({staged,original,shape});
+    const trial=motionQuote(staged);
+    const {spec,graph}=JSON.parse(JSON.stringify(trial));
+    assert.deepEqual(motionQuote(original),trial);
+    assert.deepEqual(spec,{...original.spec,eProfile:'e-motion-trial-1',photoEncoderBytes:0,motionBytes:samModel.bytes});
+    assert.deepEqual(graph,withoutPhotoText(shape.graph));
+    assert.equal(Object.values(graph).filter(n=>n.class_type==='VantaEShapeGuide').length,spec.h3Segments);
+    for(const [id,node] of Object.entries(original.graph)){
+      if(node.class_type==='MiniMaxH3ReferenceToVideo'||id==='490')assert.deepEqual(graph[id],node);
+    }
+    assert.deepEqual(textureModels(graph),[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]);
+    for(const small of [true,false]){
+      const expected=withoutPhotoText(textureDelivery(shape.graph,shape.spec,small));
+      assert.deepEqual(motionDelivery(graph,spec,small),expected);
+    }
+    assert.deepEqual({graph,spec},trial);
+    assert.deepEqual({staged,original,shape},before);
+    assert.deepEqual(textureQuote(staged),original);
+    assert.throws(()=>textureDelivery(graph,spec));
+    assert.throws(()=>motionDelivery(original.graph,spec));
+    assert.throws(()=>motionDelivery(shape.graph,spec));
+  }
+});
+
+test('E Gerak rejects swapped profiles, raw video bypass, lost photo and modified caption or seed',()=>{
+  const staged=texturePlan(directInputs);
+  const {spec,graph}=motionQuote(staged);
+  for(const change of [{eProfile:'e-shape-motion-1'},{visualProfile:undefined},{classMarket:false},
+    {originalE:false},{motionBytes:1},{photoEncoderBytes:photoEncoderBytes},{h3Segments:1},{samBytes:0}])
+    assert.throws(()=>motionDelivery(graph,{...spec,...change}));
+  for(const id of ['1001','1003','87']){
+    assert.throws(()=>motionDelivery({...graph,[id]:staged.graph[id]},spec));
+  }
+  const lost=structuredClone(graph);
+  delete lost[1005].inputs['ref_images.ref_image_1'];
+  assert.throws(()=>motionDelivery(lost,spec));
+  const altered=structuredClone(graph);
+  Object.values(altered).find(n=>n.class_type==='MathExpression|pysssss').inputs.expression='0';
+  assert.throws(()=>motionDelivery(altered,spec));
+  assert.throws(()=>motionQuote({graph,spec}));
+  assert.throws(()=>textureQuote(staged,'e-motion-trial-1'));
 });
 
 test('photo motion isolates every video edge before padding and reuses the exact overlap',()=>{

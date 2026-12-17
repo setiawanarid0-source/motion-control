@@ -14,6 +14,7 @@ import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
+import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -30,7 +31,8 @@ const errorHandler = (err,req,res,next) => {
 };
 // Keep false / true on the wire for the two existing choices. An older
 // server will reject the new literal instead of renting with the wrong graph.
-const guideFor=profile=>profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
+const guideFor=profile=>profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
+const deliverE=(graph,spec,smallGpu)=>(spec.eProfile===motionTrialProfile?motionDelivery:textureDelivery)(graph,spec,smallGpu);
 function trustedOrigin(env) {
   try {
     const u = new URL(env.VANTA_VAST_ORIGIN || 'https://'+(env.RAILWAY_PUBLIC_DOMAIN || ''));
@@ -255,14 +257,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
     const {photoMotion}=req.body;
-    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && photoMotion!=='shape')
+    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && photoMotion!=='shape' && photoMotion!=='motion')
       throw bad('Pilih panduan gerak yang tersedia.',400);
     // Only the owner can opt in at quote time. Clients cannot supply a
     // profile name or change a committed graph during a rental.
-    const profile=env.VANTA_E_PROFILE ?? (photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
-    if(photoMotion!==undefined && photoMotion!==guideFor(profile))
+    const profile=env.VANTA_E_PROFILE ?? (photoMotion==='motion'?motionTrialProfile:
+      photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
+    if((photoMotion!==undefined || profile===motionTrialProfile) && photoMotion!==guideFor(profile))
       throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
-    const {spec,graph}=textureQuote(await planFor(src),profile);
+    const staged=await planFor(src);
+    const {spec,graph}=profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
@@ -298,7 +302,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       if(!Number.isSafeInteger(req.body.quoteVersion) ||
           (req.body.refreshOnly!==true && !Number.isSafeInteger(req.body.offerId)))
         throw bad('Pilih GPU dari penawaran terbaru.',409);
-      textureDelivery(jobs.graph(selected),selected.spec);
+      deliverE(jobs.graph(selected),selected.spec);
     }
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
@@ -378,7 +382,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
     const legacy=j.spec.revision===legacyRevision,direct=j.spec.revision===revision||legacy;
-    const toRun=direct?(legacy?legacyTextureDelivery:textureDelivery)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
+    const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,caption:!!toRun[86],
@@ -406,7 +410,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         console.info('Vanta Akatz visual graph',JSON.stringify({job:j.id.slice(0,8),
           profile:j.spec.visualProfile,photo,guide,joins}));
     }
-    if(watch && req.body?.stage==='transfer' && j.spec.eProfile===shapeMotionProfile){
+    if(watch && req.body?.stage==='transfer' && [shapeMotionProfile,motionTrialProfile].includes(j.spec.eProfile)){
       const counts=progress?.shapeCounts;
       if(Array.isArray(counts) && counts.length===3 && counts.every(Number.isSafeInteger) &&
           counts[0]===j.spec.frames && counts[0]>=counts[1] && counts[1]>=counts[2] && counts[2]>=0)

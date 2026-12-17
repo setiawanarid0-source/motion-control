@@ -86,9 +86,10 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.ok([false,true,'shape'].includes(req.body.photoMotion));
+  assert.ok([false,true,'shape','motion'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
-    ...(req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
+    ...(req.body.photoMotion==='motion'?{eProfile:'e-motion-trial-1',visualProfile:'e-visual-1',originalE:true}:
+      req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
   spec.requirements=photoRequirements(spec);
@@ -642,7 +643,7 @@ try{
     if(process.env.CI)await page.screenshot({path:'/tmp/vanta-rh-export-motion-history-'+width+'.png',animations:'disabled'});
   }
   await page.setViewportSize(previousViewport);
-  jobs.push({...jobs[0],id:'crash-test',state:'failed',output:null,error:'Proses ComfyUI berhenti (kode -9, node 1011).',
+  jobs.push({...jobs[0],id:'crash-test',spec:{...jobs[0].spec,eProfile:'e-motion-trial-1',visualProfile:'e-visual-1'},state:'failed',output:null,error:'Proses ComfyUI berhenti (kode -9, node 1011).',
     lastRenderProgress:{segment:1,segments:2,value:6,max:8,stepMs:195000,at:Date.now()}});
   assert.deepEqual(legacySubmissions,[]);assert.deepEqual(errors,[]);
   await page.goto(base+'/?view=history');
@@ -650,6 +651,7 @@ try{
   await page.locator('#motionGalleryGrid [data-gallery-open="offer-2"]').waitFor();
   await page.locator('#motionGalleryGrid [data-gallery-open="crash-test"]').click({timeout:5000});
   assert.match(await page.locator('#noraViewerMeta').innerText(),/Segmen 1\/2 · langkah 6\/8 · 195 detik per langkah/);
+  assert.equal(await page.locator('#noraViewerTitle').innerText(),'Akatz V1.5 · E Gerak (uji coba)');
   assert.equal(await page.locator('#noraViewerMedia video').count(),0);
   assert.equal(await historyMeta.locator('details[open]').count(),0);
   assert.match(await page.locator('#noraViewerError').innerText(),/Proses ComfyUI berhenti/);
@@ -709,6 +711,17 @@ try{
   await page.reload();
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'shape');
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await guide.selectOption('motion');
+  assert.ok(await generate.isHidden());
+  assert.match(await page.locator('#vastGuideHint').innerText(),/foto yang sama di setiap segmen/);
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.eProfile,'e-motion-trial-1');
+  await choose(24);
+  assert.match(await page.locator('#vastHardware').textContent(),/E Gerak .*uji coba/);
+  await page.reload();
+  await offers.first().waitFor();
+  assert.equal(await guide.inputValue(),'motion');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
   await guide.selectOption('photo');
   assert.ok(await generate.isHidden());

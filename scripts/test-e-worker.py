@@ -451,15 +451,18 @@ class VisualJoinTest(unittest.TestCase):
             self.assertIs(worker.match_e_joins(graph, nodes), graph)
 
 
-    def test_original_quote_replays_the_four_segment_visual_profile_only(self):
+    def test_original_and_motion_trial_replay_the_four_segment_visual_profile_only(self):
         quotes = json.loads(subprocess.check_output(['node', '--input-type=module', '-e', """
             import {texturePlan,textureQuote,textureDelivery} from './vast/original-e.js';
             const source=texturePlan({photoWidth:1439,photoHeight:2560,sourceWidth:360,sourceHeight:640,
                                       frames:480,hasAudio:true});
+            import {motionQuote,motionDelivery} from './vast/e-motion.js';
             const jobs=['original','e-photo-motion-1','e-shape-motion-1'].map(profile=>{
                 const {spec,graph}=textureQuote(source,profile);
                 return {spec,graph:textureDelivery(graph,spec),memoryProfile:true,gpuCount:1};
             });
+            const {spec,graph}=motionQuote(source);
+            jobs.push({spec,graph:motionDelivery(graph,spec),memoryProfile:true,gpuCount:1});
             console.log(JSON.stringify(jobs));
         """], cwd=ROOT))
         nodes = dict(catalog(manifest()), VantaEPhoto={}, VantaEGuide={})
@@ -469,13 +472,24 @@ class VisualJoinTest(unittest.TestCase):
                 hybrid = worker.hybrid_graph(job, nodes)
                 active = worker.visual_graph(job, hybrid, nodes)
                 self.assertEqual(active['490']['inputs']['output_frames'], 1200)
-                if idx:
+                if idx in (1, 2):
                     self.assertNotIn('VANTA_E_VISUAL', worker.render_env(job))
                     self.assertIs(active, hybrid)
                     continue
                 self.assertEqual(worker.render_env(job)['VANTA_E_VISUAL'], '1')
                 self.assertEqual(worker.visual_counts(active), {'photo': 2, 'guide': 4, 'joins': 3})
                 self.assertEqual(active['1005']['inputs']['ref_images.ref_image_1'], ['31', 0])
+                if idx == 3:
+                    self.assertNotIn('86', active)
+                    self.assertEqual(sum(n['class_type'] == 'VantaEShapeGuide' for n in active.values()), 4)
+                    for key, node in active.items():
+                        if node['class_type'] == 'MiniMaxH3ReferenceToVideo':
+                            self.assertEqual(node['inputs'], original[key]['inputs'])
+                            batch = node['inputs']['ref_videos.ref_video_1'][0]
+                            guide = active[batch]['inputs']['image1'][0]
+                            self.assertEqual(active[guide]['class_type'], 'VantaEShapeGuide')
+                else:
+                    original = active
 
     def test_execution_branches(self):
         nodes = dict(catalog(manifest()), VantaEPhoto={}, VantaEGuide={})

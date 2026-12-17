@@ -1551,7 +1551,7 @@ def run_job():
                 stop_sample.set()
         else:
             render(manifest).replace(final)
-    if manifest and manifest.get('spec', {}).get('eProfile') == 'e-shape-motion-1':
+    if manifest and manifest.get('spec', {}).get('eProfile') in ('e-shape-motion-1', 'e-motion-trial-1'):
         return deliver(final, guide_counts=shape_counts())
     deliver(final)
 
