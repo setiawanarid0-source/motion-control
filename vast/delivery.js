@@ -118,9 +118,15 @@ export function createDelivery({dir,jobs,results,verify,updateLease}) {
     if(locks.has(j.id) || archives.has(j.id))throw bad('Transfer sebelumnya masih diproses.',409);
     locks.add(j.id);
     try {
-      if(j.upload && !j.pendingProof && !fs.existsSync(location(j)))jobs.save(j,{upload:null});
       if((j.upload && (j.upload.sha!==sha || j.upload.total!==total)) || (j.sha256 && j.sha256!==sha))
         throw bad('MP4 percobaan ulang berbeda.',409);
+      if(j.upload && !fs.existsSync(location(j))){
+        // A replacement container may have lost /tmp after verification but
+        // before the bucket confirmed it. The receipt already advertises 0.
+        // Only the same MP4 may restart, and it must pass verification again.
+        if(start!==0)throw bad('Periksa posisi pengiriman MP4.',409);
+        jobs.save(j,{upload:null,pendingProof:null,progress:null,archiveRetry:null,finishedAt:null});
+      }
       if(!part && j.pendingProof && j.upload) {
         await finish(j);
         return res.status(j.verified?200:503).json(receipt(j));

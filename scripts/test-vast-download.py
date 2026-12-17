@@ -54,10 +54,50 @@ class DispatchTest(unittest.TestCase):
                 with patch.object(http, 'get', return_value=Reply(code, [])) as get:
                     self.assertRaises(RuntimeError, worker.fetch_manifest)
                     self.assertEqual(get.call_count, 1)
+            wait.reset_mock()
             with patch.object(http, 'get', return_value=Reply(503, [])) as get:
                 self.assertRaises(RuntimeError, worker.fetch_manifest)
-                self.assertEqual(get.call_count, 3)
+                self.assertEqual(get.call_count, 10)
+                self.assertLessEqual(sum(c.args[0] for c in wait.call_args_list), 60)
+            with patch.object(http, 'get', side_effect=[Reply(502, [])] * 8 + [good]) as get:
+                self.assertEqual(worker.fetch_manifest(), {'graph': {}})
+                self.assertEqual(get.call_count, 9)
             post.assert_not_called()
+
+    def test_terminal_event_survives_rollout_but_never_delays_render_progress(self):
+        unavailable = Mock(status_code=503)
+        unavailable.raise_for_status.side_effect = ConnectionError()
+        revoked = Mock(status_code=403)
+        revoked.raise_for_status.side_effect = ConnectionError()
+        with patch.object(worker.time, 'sleep') as wait, patch.object(http, 'post') as post:
+            post.side_effect = [ConnectionError(), unavailable, Mock(status_code=200)]
+            worker.event('failed', 'test')
+            self.assertEqual(post.call_count, 3)
+            self.assertTrue(all(c.args[0].endswith('/event') and c.kwargs['json']['stage'] == 'failed'
+                                for c in post.call_args_list))
+            self.assertEqual(wait.call_count, 2)
+            post.reset_mock()
+            wait.reset_mock()
+            post.side_effect = [revoked, unavailable]
+            worker.event('failed')
+            worker.event('render', progress={'value': 2})
+            self.assertEqual(post.call_count, 2)
+            wait.assert_not_called()
+
+    def test_private_reference_resumes_after_server_rollout(self):
+        data = b'abcdef'
+        with tempfile.TemporaryDirectory() as root, patch.object(worker.time, 'sleep'):
+            path = Path(root) / 'file'
+            responses = [Reply(200, [data[:3], ConnectionError()])] + [ConnectionError()] * 5
+            responses.append(Reply(206, [data[3:]], 'bytes 3-5/6'))
+            with patch.object(http, 'get', side_effect=responses) as get:
+                worker.download('https://example.invalid/input', path, hashlib.sha256(data).hexdigest(), True)
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(get.call_args.kwargs['headers']['Range'], 'bytes=3-')
+                self.assertFalse(get.call_args.kwargs['allow_redirects'])
+            with patch.object(http, 'get', return_value=Reply(403, [])) as get:
+                self.assertRaises(RuntimeError, worker.download, 'https://example.invalid/input', path, None, True)
+                get.assert_called_once()
 
     def test_retry_fetch_keeps_pinned_commit_and_only_checks_out_once(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(worker, 'WORK', Path(temp)), \

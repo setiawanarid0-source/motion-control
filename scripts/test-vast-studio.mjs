@@ -1464,7 +1464,10 @@ test('Start is an owner action and can only target its original inactive instanc
     provider,media:{ready:true},results:{ready:true}});
   const app=express();app.use(express.json());app.use('/owner',studio.owner);app.use('/worker',studio.worker);
   const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));t.after(()=>server.close());
-  const j=await studio.jobs.generate(studio.jobs.createQuote(quote()));
+  // The runtime is now materialized before dispatch, even in this legacy fixture.
+  const graph=nativeGraph({...h3PhotoPlan(1080,1080),inferenceProfile:'akatz-v1.5-native4-ref2v',
+    fps:24,totalFrames:spec.frames,hasAudio:spec.hasAudio,seed:1});
+  const j=await studio.jobs.generate(studio.jobs.createQuote({...quote(),graph}));
   await studio.jobs.tick();studio.jobs.save(j,{startupAt:Date.now()-30000});
   const post=async(instance,custom={},prefix='owner')=>fetch('http://127.0.0.1:'+server.address().port+'/'+prefix+'/jobs/'+j.id+'/start',{
     method:'POST',headers:{'Content-Type':'application/json',...custom},body:JSON.stringify({instance})});
@@ -3877,4 +3880,123 @@ test('photo motion isolates every video edge before padding and reuses the exact
       }
     }
   }
+});
+
+test('automatic deployments keep the approved runtime and instance, even before the first worker fetch',async t=>{
+  for(const mode of ['original','motion','e-photo-motion-1','e-shape-motion-1']){
+    const plan=texturePlan({photoWidth:1080,photoHeight:1926,sourceWidth:360,sourceHeight:640,frames:384,hasAudio:true});
+    const {spec,graph}=mode==='motion'?motionQuote(plan):textureQuote(plan,mode);
+    const gpu=offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5090',gpu_ram:32560,inet_up:500,
+      compute_cap:1200,cuda_max_good:13,verification:'verified',reliability:.99},spec);
+    const dataDir=root(t),app=express(),server=app.listen(0,'127.0.0.1');
+    await new Promise(r=>server.once('listening',r));t.after(()=>server.close());
+    const base='http://127.0.0.1:'+server.address().port, storage={ready:true,verify:async f=>f};
+    let token,rents=0,stops=0,pinAtRent;
+    const provider={search:async()=>[gpu],rent:async(o,label,url,bearer)=>{
+      rents++;token=bearer;
+      const jobPath=path.join(dataDir,'vast-e3',url.split('/').pop());
+      const saved=JSON.parse(fs.readFileSync(path.join(jobPath,'job.json')));
+      pinAtRent=saved.state==='renting' && saved.runtimeHash===hash(fs.readFileSync(path.join(jobPath,'lease-runtime.json')));
+      return 817;
+    },destroy:async()=>{stops++;}};
+    const opts={dataDir,provider,media:storage,results:storage,watch:false,env:{VANTA_VAST_ORIGIN:'https://example.org'},
+      callbackRequest:(u,init)=>fetch(u.replace('https://example.org',base),init)};
+    let s=createVastStudio(opts);
+    app.use(express.json());app.use('/api/vast-worker',(req,res,next)=>s.worker(req,res,next));
+    const j=s.jobs.createQuote({spec,graph,offer:gpu,choices:[gpu],maxMinutes:60,autoExtend:true,
+      photo:{sha256:hash('photo'),size:5},video:{sha256:hash('video'),size:5}});
+    const folder=path.join(dataDir,'vast-e3',j.id),runtime=path.join(folder,'lease-runtime.json');
+    fs.mkdirSync(runtime);
+    await assert.rejects(s.jobs.generate(j,1,false,gpu.id),/GPU belum disewa/);
+    assert.equal(rents,0);assert.equal(j.started,undefined);fs.rmdirSync(runtime);
+    await s.jobs.generate(j,1,false,gpu.id);
+    assert.equal(j.instance,817);assert.equal(pinAtRent,true);
+    assert.ok(!fs.readFileSync(runtime,'utf8').includes(token));
+    assert.ok(!('runtimeHash' in s.jobs.publicJob(j)));
+    const request=(file,body)=>fetch(base+'/api/vast-worker/'+j.id+'/'+file,{
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      ...(body?{method:'POST',body:JSON.stringify(body)}:{})});
+    // Emulate a new compiler that cannot load the original staging graph.
+    fs.writeFileSync(path.join(folder,'graph.json'),'{}');
+    s=createVastStudio(opts);
+    const first=await request('manifest');
+    assert.equal(first.status,200);
+    const manifest=await first.json();
+    assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
+    assert.equal(manifest.spec.visualProfile,spec.visualProfile);
+    for(const script of ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py']){
+      const r=await request(script);
+      assert.equal(r.status,200);
+      assert.equal(await r.text(),fs.readFileSync(new URL('../vast/'+script,import.meta.url),'utf8'));
+    }
+    for(const stage of ['setup','render','rife','encode','transfer']){
+      assert.equal((await request('event',{stage})).status,200);
+      s=createVastStudio(opts);
+      const restored=s.jobs.get(j.id);
+      assert.equal(restored.state,stage);
+      assert.equal(restored.instance,817);assert.equal(restored.deadline,j.deadline);
+      assert.deepEqual(await (await request('manifest')).json(),manifest);
+      assert.equal((await request('heartbeat',{})).status,204);
+      assert.equal(await s.jobs.generate(restored),restored);
+      assert.equal(rents,1);assert.equal(stops,0);
+    }
+    fs.appendFileSync(runtime,' ');
+    assert.equal((await request('worker.py')).status,503);
+    assert.equal((await request('manifest')).status,503);
+    assert.equal(stops,0);assert.equal(rents,1);
+    server.close();
+  }
+});
+
+test('server replacement protects against stale host status, never against a stop or a confirmed end',async t=>{
+  for(const reason of ['reconnect','offline','deadline','cancel','worker','delivered','transfer fee']){
+    let now=1e12,rents=0,stops=0,starts=0;
+    const opts={dir:root(t),origin:'https://example.org',clock:()=>now,
+      provider:{search:async()=>[offer],rent:async()=>{rents++;return 71;},start:async()=>{starts++;},
+        listLabel:async label=>[{id:71,label,actual_status:'offline',inet_down_cost:reason==='transfer fee'?1:0}],
+        destroy:async id=>{assert.equal(id,71);stops++;}}};
+    let jobs=createVastJobs(opts),j=await jobs.generate(jobs.createQuote(quote()));
+    const deadline=j.deadline;
+    jobs.event(j,'render','',{segment:1,segments:4,value:5,max:8});
+    if(reason==='transfer fee')jobs.save(j,{spec:{...j.spec,motionBytes:1}});
+    now+=95000;
+    jobs=createVastJobs(opts);j=jobs.get(j.id);
+    if(reason==='deadline')now=deadline;
+    if(reason==='cancel')jobs.cancel(j);
+    if(reason==='worker')jobs.event(j,'failed','failed');
+    if(reason==='delivered')jobs.save(j,{verified:{fps:60},state:'releasing'});
+    await jobs.tick();
+    if(['reconnect','offline'].includes(reason)){
+      assert.equal(stops,0);assert.equal(j.progress.value,5);assert.equal(j.state,'render');
+      now+=42000;
+      if(reason==='reconnect')jobs.heartbeat(j);
+      now+=20000;await jobs.tick();
+    }
+    assert.equal(stops,reason==='reconnect'?0:1,reason);
+    assert.equal(rents,1);assert.equal(starts,0);assert.equal(j.deadline,deadline);
+  }
+});
+
+test('a removed temporary upload after restart accepts only the same output and verifies it again',async t=>{
+  const dataDir=root(t),token='t'.repeat(43),bytes=Buffer.from('mp4-fixture'),sha=hash(bytes);
+  let verified=0,releases=0;
+  const opts={dataDir,env:{},provider:{destroy:async()=>{releases++;}},watch:false,
+    results:{mirror:async()=>{},exists:async()=>true,open:async()=>({body:Readable.from([bytes])})},
+    verify:async()=>{verified++;return {fps:60}}};
+  const {jobs}=createVastStudio(opts),j=jobs.createQuote(quote());
+  jobs.save(j,{started:Date.now(),deadline:Date.now()+120000,state:'returning',instance:1,tokenHash:hash(token),
+    sha256:sha,pendingProof:{bytes:bytes.length,fps:60},upload:{durable:false,tmp:randomUUID(),sha,
+      offset:bytes.length,total:bytes.length}});
+  const s=createVastStudio(opts),app=express();
+  app.use('/w',s.worker);
+  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>server.close());
+  const base='http://127.0.0.1:'+server.address().port+'/w/'+j.id;
+  const headers={authorization:'Bearer '+token};
+  const put=actual=>fetch(base+'/result',{method:'PUT',headers:{...headers,'content-range':'bytes 0-10/11',
+    'x-content-sha256':actual,'x-part-sha256':sha},body:bytes});
+  assert.equal((await (await fetch(base+'/receipt',{headers})).json()).offset,0);
+  assert.equal((await put(hash('wrong'))).status,409);assert.equal(releases,0);
+  assert.equal((await put(sha)).status,200);
+  assert.equal(verified,1);assert.equal(releases,1);
+  assert.equal(s.jobs.get(j.id).state,'done');
 });

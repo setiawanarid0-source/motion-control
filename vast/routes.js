@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, MEMORY_PROFILE, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
 import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
+import { leaseRuntime, scripts as runtimeScripts } from './lease-runtime.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
@@ -113,7 +114,19 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       }
     }
   }
-  const jobs=createVastJobs({dir,provider,origin,watch,preflight,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
+  function buildManifest(j) {
+    const compact=j.offer.memoryProfile===MEMORY_PROFILE;
+    const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
+    const legacy=j.spec.revision===legacyRevision,direct=j.spec.revision===revision||legacy;
+    const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
+    return {revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
+      memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
+      graph:toRun,models:j.spec.revision===revision?textureModels(toRun):
+        [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
+      photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}};
+  }
+  const runtime=leaseRuntime(dir,buildManifest);
+  const jobs=createVastJobs({dir,provider,origin,watch,preflight,pinRuntime:runtime.pin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
     onLease:(j,notice)=>{if(watch)void notifications.notifyLease(j,notice).catch(()=>{});},
     onAlert:(j,alert)=>{if(watch)void notifications.warn(j,alert).catch(()=>{});}});
   const owner=express.Router(),worker=express.Router();
@@ -364,9 +377,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     jobs.renewDue(j);
     req.vastJob=j;next();
   });
-  worker.get('/:id/worker.py',(req,res)=>{
-    jobs.startup(req.vastJob,'fetch');
-    res.type('text/plain').sendFile(workerFile);
+  for(const name of runtimeScripts)worker.get('/:id/'+name,(req,res)=>{
+    const j=req.vastJob;
+    const script=runtime.get(j,name);
+    if(name==='worker.py')jobs.startup(j,'fetch');
+    res.type('text/plain').send(script);
   });
   worker.post('/:id/startup/:code',(req,res)=>{
     const j=req.vastJob;
@@ -375,24 +390,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.sendStatus(204);
     if(j.state==='releasing')updateLease(j);
   });
-  worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
-  worker.get('/:id/e_visual.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./e_visual.py',import.meta.url))));
-  worker.get('/:id/motion_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./motion_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
-    const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
-    const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
-    const legacy=j.spec.revision===legacyRevision,direct=j.spec.revision===revision||legacy;
-    const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
+    const j=req.vastJob, manifest=runtime.get(j), toRun=manifest.graph;
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,caption:!!toRun[86],
       motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide'||n.class_type==='VantaEShapeGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
-    res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
-      memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
-      graph:toRun,models:j.spec.revision===revision?textureModels(toRun):
-        [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
-      photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
+    res.json(manifest);
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{
     await streamMedia(await media.open(req.vastJob[role].key,req.headers.range),req,res);
