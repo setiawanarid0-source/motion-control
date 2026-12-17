@@ -229,6 +229,22 @@ class DispatchTest(unittest.TestCase):
 
 
 class RenderProcessTest(unittest.TestCase):
+    def test_pika_loads_pinned_relay_memory_only_in_its_own_worker(self):
+        spec = {'directE': True, 'revision': 'akatz-v1.5-pika-fl2va.1+vast-rife60.1', 'eProfile': 'e-fl2va-1'}
+        m = {'spec': spec, 'memoryProfile': 'disk', 'graph': {'1': {'class_type': 'UNETLoader'}}}
+        self.assertTrue(worker.fl2va(m))
+        self.assertFalse(worker.is_relay(m))
+        self.assertFalse(worker.original_e(m))
+        self.assertFalse(worker.visual_e(m))
+        self.assertEqual({Path(x).name for x in worker.node_repos(m)}, {'h3-relay', 'ComfyUI-VFI'})
+        self.assertIn('h3-relay', worker.memory_flags(m))
+        self.assertEqual(worker.render_env(m)['VANTA_FL2VA'], '1')
+        self.assertNotIn('VANTA_PHOTO_CROP', worker.render_env(m))
+        with patch.dict(os.environ, {'VANTA_FL2VA': '1'}):
+            self.assertNotIn('VANTA_FL2VA', worker.render_env({'spec': {'directE': True, 'originalE': True}}))
+        self.assertIs(worker.hybrid_graph(m, {}), m['graph'])
+        self.assertIs(worker.visual_graph(m, m['graph'], {}), m['graph'])
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

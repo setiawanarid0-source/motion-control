@@ -6,25 +6,35 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
-  const currentMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
+  const currentMotion=job=>usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
   const photoMotion=()=>{
     const mode=el('Guide').value;
-    return mode==='motion'||mode==='shape'?mode:mode==='photo';
+    return mode==='fl2va'||mode==='motion'||mode==='shape'?mode:mode==='photo';
   };
   const usesMotionTrial=job=>job?.spec?.eProfile==='e-motion-trial-1';
   const usesPhotoMotion=job=>job?.spec?.eProfile==='e-photo-motion-1';
   const usesShape=job=>job?.spec?.eProfile==='e-shape-motion-1';
-  const guideMatches=job=>usesMotionTrial(job)
+  function poseFrame(){
+    const seconds=el('PoseTime').valueAsNumber;
+    return seconds>=0?Math.floor(seconds*24):null;
+  }
+  const poseTerms=()=>photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
+  const guideMatches=job=>usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
+    usesMotionTrial(job)
     ?photoMotion()==='motion' && job.spec.visualProfile==='e-visual-1'
     :(usesShape(job)?'shape':usesPhotoMotion(job))===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
   const photoHint=el('GuideHint').textContent;
   function renderGuideHint(){
     el('GuideHint').hidden=!photoMotion();
-    el('GuideHint').textContent=photoMotion()==='motion'
+    el('PoseTiming').hidden=photoMotion()!=='fl2va';
+    el('GuideHint').textContent=photoMotion()==='fl2va'
+      ?'MiniMax H3 dan Pika Flex mengikuti gerak, mimik, dan kamera dari video. Foto menjadi acuan tampilan di setiap segmen. Detail video masih bisa ikut terbawa.'
+      :photoMotion()==='motion'
       ?'Vanta memakai foto yang sama di setiap segmen tanpa membuat deskripsi otomatis. Bentuk dan gerak subjek dari video menjadi panduan. Detail pakaian masih bisa terbawa. Unduhan tambahan 1,75 GB jika model belum tersedia.'
       :photoMotion()==='shape'
       ?'Vanta memakai bentuk tubuh untuk melacak gerakan lambat. Detail pakaian dari video bisa ikut terlihat. Model tambahan perlu diunduh jika belum tersedia (1,75 GB).'
@@ -38,7 +48,8 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesMotionTrial(job)?'Akatz V1.5 · E Gerak (uji coba) · 1080p · 60 FPS':
+  const workflow=job=>usesFl2va(job)?'E FL2VA · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
+    usesMotionTrial(job)?'Akatz V1.5 · E Gerak (uji coba) · 1080p · 60 FPS':
     usesShape(job)?'Akatz V1.5 · Gerak dan bentuk · 1080p · 60 FPS':usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
     legacyMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
     motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':
@@ -80,7 +91,9 @@
     else if(stored)sessionStorage.removeItem(sourceKey);
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
-  el('Guide').value=['motion','shape'].includes(savedSource?.photoMotion)?savedSource.photoMotion:savedSource?.photoMotion===true?'photo':'original';
+  if(savedSource?.photoMotion==='fl2va' && Number.isFinite(savedSource.poseSeconds) && savedSource.poseSeconds>=0)
+    el('PoseTime').value=String(savedSource.poseSeconds);
+  el('Guide').value=['motion','shape','fl2va'].includes(savedSource?.photoMotion)?savedSource.photoMotion:savedSource?.photoMotion===true?'photo':'original';
   renderGuideHint();
   let videoDuration=savedSource?.duration || 0;
   function rememberSource(record) {
@@ -89,7 +102,8 @@
     else sessionStorage.removeItem(sourceKey);
   }
   function rememberLease(){
-    if(savedSource)rememberSource({...savedSource,initialMinutes:initialMinutes(),photoMotion:photoMotion()});
+    if(savedSource)rememberSource({...savedSource,initialMinutes:initialMinutes(),photoMotion:photoMotion(),
+      poseSeconds:photoMotion()==='fl2va'?el('PoseTime').valueAsNumber:undefined});
   }
   function useMeasuredDuration(duration){
     if(!Number.isFinite(duration) || duration<=0)return;
@@ -183,6 +197,7 @@
     el('Generate').disabled=!selected || !ready || busy || el('Generate').hidden;
     el('Minutes').disabled=busy;
     el('Guide').disabled=busy;
+    el('PoseTime').disabled=busy;
   }
   function pairs(list,rows) {
     list.replaceChildren();
@@ -322,8 +337,11 @@
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
         ['Subjek',usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
-        ['Panduan foto',job.spec.originalE?'Satu foto utuh yang sama di setiap segmen':job.spec.guideFrames?.length?'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):
-          'Awal · foto tetap menjadi referensi di setiap segmen'],
+        ...(usesFl2va(job)?[['Model','MiniMax H3 FL2VA · Pika Flex · Akatz V1.5'],
+          ['Proses H3',job.spec.h3Segments+' segmen · 6 langkah per segmen'],
+          ['Pose foto','Frame '+(job.spec.anchorFrame+1)+' pada 24 FPS · '+(job.spec.anchorFrame/24).toLocaleString('id-ID',{maximumFractionDigits:3})+' detik']]:
+          [['Panduan foto',job.spec.originalE?'Satu foto utuh yang sama di setiap segmen':job.spec.guideFrames?.length?'Awal dan '+job.spec.guideFrames.map(f=>number(f/24)+' dtk').join(', '):
+          'Awal · foto tetap menjadi referensi di setiap segmen']]),
         ['Output',job.spec.width+' × '+job.spec.height+' · '+number(job.spec.duration)+' detik · 60 FPS'],
         ['Foto',job.spec.photoName],['Video',job.spec.videoName],...offerRows(o).slice(1),
         ...(o.storageHour>0?[['Disk termasuk dalam tarif',rate(o.storageHour)+'/jam']]:[]),
@@ -527,6 +545,10 @@
     clearQuote();
     controls();
   });
+  el('PoseTime').addEventListener('input',()=>{
+    rememberLease();
+    clearQuote();
+  });
   el('Minutes').addEventListener('input',()=>{
     rememberLease();
     clearQuote();
@@ -534,6 +556,11 @@
   el('Search').onclick=async()=>{
     const {photo,video}=sources();
     if(!selected || busy || !ready || (!savedSource && (!photo || !video)))return;
+    if(photoMotion()==='fl2va' && (!Number.isSafeInteger(poseFrame()) ||
+        (savedSource?.durationFromFrames && poseFrame()>=Math.round(videoDuration*24)))){
+      el('PoseTime').focus();
+      return message('Feedback','Isi waktu pose dalam durasi video. Gunakan 0 untuk frame pertama.',true);
+    }
     const limit=100;
     if(photo?.size>20*1024**2 || video?.size>limit*1024**2)return message('Feedback','Foto maksimum 20 MB dan video maksimum '+limit+' MB.',true);
     if(!validMinutes(initialMinutes())){
@@ -556,7 +583,7 @@
         controls();
       }
       if(version!==inputVersion || !selected)return;
-      const terms={...marketOptions,photoMotion:photoMotion(),includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
+      const terms={...marketOptions,photoMotion:photoMotion(),...poseTerms(),includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
       message('Feedback',renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
       const job=await api('quotes','POST',terms);
       if(version!==inputVersion || !selected)return;
@@ -614,7 +641,7 @@
     generateStatus('Memeriksa referensi, penyimpanan, '+gpuName(quote.offer)+' dan tarif '+rate(quote.offer.hour)+'/jam…');
     try{
       const job=await api('jobs/'+encodeURIComponent(id)+'/generate','POST',{...marketOptions,
-        photoMotion:photoMotion(),quoteVersion:quote.quoteVersion,refreshOnly:false,offerId:quote.offer.id});
+        photoMotion:photoMotion(),...poseTerms(),quoteVersion:quote.quoteVersion,refreshOnly:false,offerId:quote.offer.id});
       if(job.existingRental && job.started && job.id && job.offer){
         showQuote(null);
         acceptJob(job);
@@ -1114,7 +1141,7 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
+      historyTitle:usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
         usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),

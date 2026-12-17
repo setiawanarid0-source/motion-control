@@ -86,9 +86,11 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.ok([false,true,'shape','motion'].includes(req.body.photoMotion));
+  assert.ok([false,true,'shape','motion','fl2va'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
-    ...(req.body.photoMotion==='motion'?{eProfile:'e-motion-trial-1',visualProfile:'e-visual-1',originalE:true}:
+    ...(req.body.photoMotion==='fl2va'?{revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',
+        eProfile:'e-fl2va-1',anchorFrame:req.body.anchorFrame}:
+      req.body.photoMotion==='motion'?{eProfile:'e-motion-trial-1',visualProfile:'e-visual-1',originalE:true}:
       req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
@@ -723,7 +725,26 @@ try{
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'motion');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
+  const time=page.locator('#vastPoseTime');
+  assert.ok(await time.isHidden());
+  await guide.selectOption('fl2va');
+  assert.ok(await time.isVisible());
+  assert.equal(await time.inputValue(),'0');
+  await time.fill('3.25');
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.anchorFrame,78);
+  await choose(24);
+  assert.match(await page.locator('#vastHardware').textContent(),/E FL2VA .*Akatz V1.5/);
+  assert.match(await page.locator('#vastHardware').textContent(),/Frame 79 pada 24 FPS/);
+  await page.reload();
+  await offers.first().waitFor();
+  assert.equal(await guide.inputValue(),'fl2va');
+  assert.equal(await time.inputValue(),'3.25');
+  await choose(24);
+  await time.fill('0');
+  assert.ok(await generate.isHidden());
   await guide.selectOption('photo');
+  assert.ok(await time.isHidden());
   assert.ok(await generate.isHidden());
   assert.match(await page.locator('#vastGuideHint').innerText(),/siluet/);
   await guide.selectOption('original');

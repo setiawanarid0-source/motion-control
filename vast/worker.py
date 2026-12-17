@@ -519,6 +519,12 @@ def is_relay(manifest):
     return manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
 
 
+def fl2va(manifest):
+    spec = manifest.get('spec', {})
+    return (spec.get('eProfile') == 'e-fl2va-1'
+            and spec.get('revision') == 'akatz-v1.5-pika-fl2va.1+vast-rife60.1')
+
+
 def original_e(manifest):
     spec = manifest.get('spec', {})
     return spec.get('directE') is True and spec.get('originalE') is True and not is_relay(manifest)
@@ -530,7 +536,7 @@ def visual_e(manifest):
 
 def node_repos(manifest):
     # Keep the two H3 layout implementations out of one process.
-    allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
+    allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) or fl2va(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
     # The previous direct version used its own reader. Original E consumes
     # both VHS_LoadVideo and VHS_LoadAudioUpload from the pinned suite.
     if manifest.get('spec', {}).get('directE') and not original_e(manifest):
@@ -604,7 +610,7 @@ def install_system_tools(recover):
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in SYSTEM_TOOLS):
-        install_system_tools(original_e(manifest))
+        install_system_tools(original_e(manifest) or fl2va(manifest))
     start_stage('source')
     clone('ComfyUI')
     start_stage('nodes')
@@ -1328,6 +1334,9 @@ def render_env(manifest):
     env.pop('VANTA_RELAY_EXPORT', None)
     env.pop('VANTA_PHOTO_CROP', None)
     env.pop('VANTA_ORIGINAL_E', None)
+    env.pop('VANTA_FL2VA', None)
+    if fl2va(manifest):
+        env['VANTA_FL2VA'] = '1'
     env.pop('VANTA_E_VISUAL', None)
     if visual_e(manifest):
         env['VANTA_E_VISUAL'] = '1'
