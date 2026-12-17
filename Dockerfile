@@ -7,10 +7,13 @@ RUN python3 -m venv --system-site-packages /opt/vanta-face && /opt/vanta-face/bi
     && /opt/vanta-face/bin/python -c "from mediapipe.tasks.python import vision; detector=vision.FaceLandmarker.create_from_model_path('/opt/vanta-face/face_landmarker.task'); detector.close()"
 COPY scripts/rh-e60-torso.py scripts/install-e60-models.py /opt/vanta-face/
 RUN /opt/vanta-face/bin/python /opt/vanta-face/install-e60-models.py
+COPY scripts/install-fl2va-models.py /opt/vanta-face/
+RUN /opt/vanta-face/bin/python /opt/vanta-face/install-fl2va-models.py
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY . .
+RUN /opt/vanta-face/bin/python -B scripts/test-fl2va-guide.py /opt/vanta-face
 RUN gzip -dk camera-engine/camera_motion.py.gz && /usr/bin/python3 -c "import cv2,numpy; from PIL import ImageCms; print('camera-engine',cv2.__version__,'colour-engine',ImageCms.core.littlecms_version)"
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8080

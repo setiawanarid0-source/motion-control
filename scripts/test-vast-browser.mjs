@@ -73,6 +73,7 @@ function checkTerms(body){
   assert.equal(body.autoExtend,true);
   for(const key of ['maxBudget','maxHour','role','resolution','recent'])assert.ok(!Object.hasOwn(body,key),key);
 }
+let prepareMotion=true;
 let releaseCheck;
 const holdGenerate=new Promise(resolve=>{releaseCheck=resolve;});
 app.post('/api/vast/sources',upload,(req,res)=>{
@@ -88,9 +89,13 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
   assert.ok([false,true,'shape','motion','fl2va'].includes(req.body.photoMotion));
+  if(req.body.photoMotion==='fl2va' && prepareMotion){
+    prepareMotion=false;
+    return res.status(202).json({state:'preparing_motion'});
+  }
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
     ...(req.body.photoMotion==='fl2va'?{revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',
-        eProfile:'e-fl2va-1',anchorFrame:req.body.anchorFrame}:
+        eProfile:'e-fl2va-1',motionGuide:'landmarks-v1',anchorFrame:req.body.anchorFrame}:
       req.body.photoMotion==='motion'?{eProfile:'e-motion-trial-1',visualProfile:'e-visual-1',originalE:true}:
       req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
@@ -363,8 +368,14 @@ try{
   audit={received:listings.length,compatible:5,incomplete:true,failed:1};
   async function scanMarket(duration=60){
     const previous=marketReads;
-    const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
+    const preparing=(await page.locator('#vastGuide').inputValue())==='fl2va' && prepareMotion;
+    const response=page.waitForResponse(res=>res.url().endsWith('/quotes') && res.status()!==202);
+    const pending=preparing && page.waitForResponse(res=>res.url().endsWith('/quotes') && res.status()===202);
     await search.click();
+    if(pending){
+      assert.equal((await (await pending).json()).state,'preparing_motion');
+      assert.equal(await generate.isHidden(),true);
+    }
     const result=await response;
     assert.equal(result.status(),200);
     assert.equal((await result.json()).maxMinutes,duration);
@@ -767,10 +778,12 @@ try{
   assert.equal(await time.inputValue(),'0');
   await time.fill('3.25');
   await scanMarket();
+  assert.equal(prepareMotion,false);
   assert.equal(quotes.at(-1).spec.anchorFrame,78);
   await choose(24);
   assert.match(await page.locator('#vastHardware').textContent(),/E FL2VA .*Akatz V1.5/);
   assert.match(await page.locator('#vastHardware').textContent(),/Frame 79 pada 24 FPS/);
+  assert.match(await page.locator('#vastHardware').textContent(),/panduan gerak tanpa gambar asli video/);
   await page.reload();
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'fl2va');

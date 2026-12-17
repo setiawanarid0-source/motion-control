@@ -153,7 +153,7 @@
         "width": 1088,
         "height": 1920,
         "length": 107,
-        "prompt": "Replace the person in <Video 1> with the character in <Picture 1>. Match the timing and full range of torso, shoulder, hand and head movements, facial expressions and camera motion in <Video 1>. Keep the face, body proportions, clothing, accessories, skin tone, lighting and background of <Picture 1> throughout. Do not add objects or markings.",
+        "prompt": "Replace the motion mannequin in <Video 1> with the person in <Picture 1>. Animate the photograph with the same body, hand and head movements, gaze, facial expressions, timing and camera motion as the performance. Preserve the face, hair, skin, body proportions, clothing, accessories, lighting and background of <Picture 1> in every frame.",
         "ref_image_size": "match",
         "ref_images.ref_image_0": [
           "12",
@@ -330,7 +330,7 @@
         "width": 1088,
         "height": 1920,
         "length": 90,
-        "prompt": "Replace the person in <Video 1> with the character in <Picture 1>. Match the timing and full range of torso, shoulder, hand and head movements, facial expressions and camera motion in <Video 1>. Keep the face, body proportions, clothing, accessories, skin tone, lighting and background of <Picture 1> throughout. Do not add objects or markings.",
+        "prompt": "Replace the motion mannequin in <Video 1> with the person in <Picture 1>. Animate the photograph with the same body, hand and head movements, gaze, facial expressions, timing and camera motion as the performance. Preserve the face, hair, skin, body proportions, clothing, accessories, lighting and background of <Picture 1> in every frame.",
         "ref_image_size": "match",
         "ref_images.ref_image_0": [
           "12",
@@ -570,6 +570,7 @@
     "driverContentWidth": 160,
     "driverContentHeight": 90,
     "classMarket": true,
+    "motionGuide": "landmarks-v1",
     "eProfile": "e-fl2va-1",
     "anchorFrame": 114,
     "modelBytes": 57650381285

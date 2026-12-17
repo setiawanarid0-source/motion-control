@@ -6,6 +6,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected} from './texture-e.js';
 
+export const fl2vaMotion='landmarks-v1';
 export const fl2vaProfile='e-fl2va-1';
 export const fl2vaRevision='akatz-v1.5-pika-fl2va.1+vast-rife60.1';
 export const fl2vaModels=[
@@ -48,7 +49,7 @@ export const fl2vaModels=[
 ];
 const file=i=>fl2vaModels[i].path.split('/').at(-1);
 const bytes=fl2vaModels.reduce((s,m)=>s+m.bytes,0);
-const instructions='Replace the person in <Video 1> with the character in <Picture 1>. Match the timing and full range of torso, shoulder, hand and head movements, facial expressions and camera motion in <Video 1>. Keep the face, body proportions, clothing, accessories, skin tone, lighting and background of <Picture 1> throughout. Do not add objects or markings.';
+const instructions='Replace the motion mannequin in <Video 1> with the person in <Picture 1>. Animate the photograph with the same body, hand and head movements, gaze, facial expressions, timing and camera motion as the performance. Preserve the face, hair, skin, body proportions, clothing, accessories, lighting and background of <Picture 1> in every frame.';
 
 // Use the smallest common 17k+5 window that keeps the final pass balanced.
 // Above a single 175-frame HD pass, the native guide accepts 5 (not 18)
@@ -75,7 +76,14 @@ export function fl2vaQuote(staged,anchor=0){
     throw Error('Pilih waktu pose di dalam durasi video.');
   const windows=fl2vaWindows(spec.frames);
   const last=windows.at(-1);
-  Object.assign(spec,{revision:fl2vaRevision,eProfile:fl2vaProfile,anchorFrame:anchor,guideFrames:[anchor],
+  // Limit only the geometry guide. The identity photo, canvas and export
+  // retain the full resolution. Keep both preprocessing and decoding in sync.
+  const scale=Math.min(1,768/Math.max(spec.sourceWidth,spec.sourceHeight));
+  const even=n=>Math.max(2,2*Math.round(n*scale/2));
+  const w=even(spec.sourceWidth),h=even(spec.sourceHeight);
+  Object.assign(spec,{motionGuide:fl2vaMotion,driverContentWidth:w,driverContentHeight:h,
+    driverWidth:32*Math.ceil(w/32),driverHeight:32*Math.ceil(h/32),
+    revision:fl2vaRevision,eProfile:fl2vaProfile,anchorFrame:anchor,guideFrames:[anchor],
     h3Segments:windows.length,h3ModelFrames:windows.reduce((s,w)=>s+w.length,0),
     peakFrames:windows[0].length,h3Padding:last.length-last.count,photoEncoderBytes:0,
     // Keep the existing disk allowance for the base weights. Account for
@@ -93,6 +101,7 @@ export function fl2vaQuote(staged,anchor=0){
   const vae=node(5,'VAELoader',{vae_name:file(4)});
   const sampler=node(9,'KSamplerSelect',{sampler_name:'lcm'});
   const sigmas=node(10,'ManualSigmas',{sigmas:'1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0'});
+  // guide.mp4 here is the verified landmark performance, never the source upload.
   const video=node(11,'LoadVideo',{file:'guide.mp4'});
   const photo=node(12,'LoadImage',{image:'photo.png'});
   const audio_vae=node(13,'VAELoader',{vae_name:file(5)});
