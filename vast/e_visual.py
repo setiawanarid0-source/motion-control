@@ -172,7 +172,7 @@ def _localized_mark(rgb, small, warm, lum, kernel):
     return result
 
 
-def guide_corrections(frames, offset):
+def guide_corrections(frames, offset, single_segment=False):
     """Use only immediate neighbors. Repeated context must be identical in
     both reads, even if one of those reads stops inside the overlap.
     """
@@ -193,8 +193,10 @@ def guide_corrections(frames, offset):
         right = detect(frames[i+1]) if i+1 < len(frames) else None
         if current is not None:
             index = offset + i
-            prev = left and not (index >= stride and index % stride == 0)
-            after = right is not None and not (index >= stride and index % stride == context-1)
+            # Only overlapping E windows need identical boundary treatment.
+            overlap = not single_segment and index >= stride
+            prev = left and not (overlap and index % stride == 0)
+            after = right is not None and not (overlap and index % stride == context-1)
             # Discard isolated detections. Fade at the ends of a run.
             if prev or after:
                 mask, tuned = current
@@ -202,7 +204,7 @@ def guide_corrections(frames, offset):
         left, current = current is not None, right
 
 
-def protect_guide(images, offset):
+def protect_guide(images, offset, single_segment=False):
     """Only update affected pixels of the fresh CPU buffer owned by VHS."""
     import torch
     if (images.device.type != 'cpu' or images.ndim != 4 or images.shape[-1] != 3
@@ -210,7 +212,7 @@ def protect_guide(images, offset):
         return images
     frames = images.detach().numpy()
     if frames.flags.writeable:
-        for i, mask, tuned in guide_corrections(frames, offset):
+        for i, mask, tuned in guide_corrections(frames, offset, single_segment):
             frames[i][mask] = tuned
     return images
 
@@ -225,9 +227,12 @@ class VantaEGuide:
     def INPUT_TYPES(cls):
         from nodes import NODE_CLASS_MAPPINGS as catalog
         native = catalog['VHS_LoadVideo'].INPUT_TYPES()
-        return {'required': dict(native['required'], format=native['optional']['format'])}
+        return {'required': dict(native['required'], format=native['optional']['format']),
+                'optional': {'single_segment': ('BOOLEAN', {'default': False})}}
 
-    def read(self, **args):
+    def read(self, single_segment=False, **args):
         from nodes import NODE_CLASS_MAPPINGS as catalog
         images = catalog['VHS_LoadVideo']().load_video(**args)[0]
-        return (protect_guide(images, args['skip_first_frames']),)
+        if single_segment and (args['skip_first_frames'] != 0 or len(images) != args['frame_load_cap']):
+            raise ValueError('Jumlah frame panduan E Satu Segmen tidak sesuai video.')
+        return (protect_guide(images, args['skip_first_frames'], single_segment),)

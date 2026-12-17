@@ -1276,6 +1276,9 @@ def hybrid_graph(manifest, catalog):
     """Only adapt I/O on a disposable execution copy, never on the persisted E plan."""
     graph = manifest['graph']
     spec = manifest.get('spec', {})
+    if spec.get('eProfile') == 'e-single-1':
+        # Already a single bounded input read and a single output spool.
+        return graph
     if (not original_e(manifest) or manifest.get('gpuCount', 1) != 1 or cpu_limit(manifest) < 2
             or not {'VantaEWrite', 'VantaEJoin', 'VantaEVideo'} <= catalog.keys()):
         return graph
@@ -1452,6 +1455,8 @@ def visual_graph(manifest, graph, catalog):
             label = 'e_photo_' + key
             updated[label] = dict(class_type='VantaEPhoto', inputs=dict(image=image))
             updated[key] = dict(node, inputs=dict(node['inputs'], image=[label, 0]))
+    if manifest['spec'].get('eProfile') == 'e-single-1':
+        return updated
     return match_e_joins(updated, catalog)
 
 
