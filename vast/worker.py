@@ -667,7 +667,8 @@ def apt_process(args, timeout, cwd=None):
                 return output.read(1024*1024)
             if status:
                 errors.seek(max(0, os.fstat(errors.fileno()).st_size - 16384))
-                raise subprocess.CalledProcessError(status, args, stderr=errors.read())
+                output.seek(max(0, os.fstat(output.fileno()).st_size - 16384))
+                raise subprocess.CalledProcessError(status, args, output=output.read(), stderr=errors.read())
 
 
 def ubuntu_options(root, suite):

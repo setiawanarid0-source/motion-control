@@ -37,6 +37,12 @@ def fail_first_download(args, timeout):
     started = time.monotonic()
     try:
         return real_apt(args, timeout)
+    except subprocess.CalledProcessError as error:
+        # Diagnostics for this public Ubuntu-only test container. Never send
+        # subprocess output to a job, a lease log or the owner's browser.
+        for stream in (error.stdout, error.stderr):
+            print((stream or b'')[-6000:].decode('utf-8', 'replace'))
+        raise
     finally:
         print('Ubuntu recovery', stage, 'elapsed seconds', round(time.monotonic()-started, 1))
 
