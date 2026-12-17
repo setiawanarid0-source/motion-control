@@ -30,6 +30,42 @@ class Frames(np.ndarray):
 
 
 class PhotoMotionTest(unittest.TestCase):
+    def test_shape_recovers_internal_position_without_changing_background(self):
+        images = np.zeros((12, 96, 64, 3), dtype=np.float32)
+        images[:6, 44:] = 1
+        images[6:, 58:] = 1
+        masks = np.zeros(images.shape[:3], dtype=np.float32)
+        masks[:, 8:88, 8:56] = 1
+        original = compact._motion_planes(images, masks)
+        out = compact._shape_planes(images, masks)
+        np.testing.assert_array_equal(original[4], original[10])
+        self.assertGreater(np.abs(out[4]-out[10]).max(), .05)
+        self.assertTrue(0 <= out.min() <= out.max() <= 1)
+        self.assertLessEqual(np.abs(out-original).max(), 45/255 + 1e-6)
+        np.testing.assert_array_equal(out[masks==0], original[masks==0])
+        other = images.copy()
+        other[:, :, :8] = 1-other[:, :, :8]
+        delta = compact._shape_planes(other, masks)-compact._motion_planes(other, masks)
+        np.testing.assert_allclose(out-original, delta, atol=1e-6)
+        for invalid in (np.zeros_like(masks), np.ones_like(masks)):
+            np.testing.assert_array_equal(compact._shape_planes(images, invalid),
+                                          compact._motion_planes(images, invalid))
+
+    def test_shape_overlap_is_not_corrected_twice(self):
+        rng = np.random.default_rng(192)
+        v = rng.random((175, 32, 64, 3), dtype=np.float32)
+        m = np.zeros(v.shape[:3], dtype=np.float32)
+        m[:, 4:26, 8:55] = 1
+        first = compact._shape_planes(v[:124], m[:124])
+        expected = compact._shape_planes(v[121:], m[121:])[3:]
+        m[119:124] = 0
+        last = compact._shape_planes(v[119:], m[119:], first[-5:])
+        np.testing.assert_array_equal(last[:5], first[-5:])
+        np.testing.assert_array_equal(last[5:], expected)
+        np.testing.assert_array_equal(compact._shape_planes(v[119:125],m[119:125],first[-5:]),last[:6])
+        self.assertIs(compact.VantaEShapeGuide.build,compact._shape_planes)
+        self.assertIs(compact.VantaEMotionGuide.build,compact._motion_planes)
+
     def test_no_static_appearance_even_with_missed_detection(self):
         rng = np.random.default_rng(341)
         static = np.broadcast_to(rng.random((1, 64, 96, 3), dtype=np.float32), (8, 64, 96, 3))

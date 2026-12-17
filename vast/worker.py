@@ -1288,8 +1288,31 @@ def read_receipt(response, sha, size):
     return None
 
 
-def deliver(path):
-    if _memory_high:
+def shape_counts():
+    """Aggregate only frame counts. Diagnostics must never block the MP4."""
+    try:
+        with (WORK / 'comfy.log').open('rb') as f:
+            f.seek(max(0, f.seek(0, 2) - 2**20))
+            tail = f.read()
+    except OSError:
+        return None
+    counts = [0, 0, 0]
+    for row in re.findall(rb'VANTA_SHAPE_COUNTS (\d{1,3}) (\d{1,3}) (\d{1,3})[ \t]*[\r\n]', tail):
+        n, usable, changed = map(int, row)
+        if 0 <= changed <= usable <= n <= 124:
+            counts[0] += n
+            counts[1] += usable
+            counts[2] += changed
+    return counts if 0 < counts[0] <= 3592 else None
+
+
+def deliver(path, guide_counts=None):
+    if guide_counts:
+        report = {'shapeCounts': guide_counts}
+        if _memory_high:
+            report['sampledMiB'] = memory_samples()
+        event('transfer', progress=report)
+    elif _memory_high:
         event('transfer', progress={'sampledMiB': memory_samples()})
     else:
         event('transfer')
@@ -1373,6 +1396,7 @@ def run_job():
     WORK.mkdir(parents=True, exist_ok=True)
     marker = WORK / 'render-started'
     final = WORK / 'final.mp4'
+    manifest = None
     if not final.is_file():
         if marker.exists():
             raise RuntimeError('Worker sempat terputus saat render. GPU akan dilepas.')
@@ -1395,6 +1419,8 @@ def run_job():
                 stop_sample.set()
         else:
             render(manifest).replace(final)
+    if manifest and manifest.get('spec', {}).get('eProfile') == 'e-shape-motion-1':
+        return deliver(final, guide_counts=shape_counts())
     deliver(final)
 
 

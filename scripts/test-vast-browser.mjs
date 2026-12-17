@@ -86,9 +86,9 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.equal(typeof req.body.photoMotion,'boolean');
+  assert.ok([false,true,'shape'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
-    ...(req.body.photoMotion?{eProfile:'e-photo-motion-1'}:{}),
+    ...(req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
   spec.requirements=photoRequirements(spec);
@@ -700,6 +700,19 @@ try{
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'photo');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await guide.selectOption('shape');
+  assert.ok(await generate.isHidden());
+  assert.match(await page.locator('#vastGuideHint').innerText(),/bentuk tubuh/);
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.eProfile,'e-shape-motion-1');
+  await choose(24);
+  await page.reload();
+  await offers.first().waitFor();
+  assert.equal(await guide.inputValue(),'shape');
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await guide.selectOption('photo');
+  assert.ok(await generate.isHidden());
+  assert.match(await page.locator('#vastGuideHint').innerText(),/siluet/);
   await guide.selectOption('original');
   assert.ok(await page.locator('#vastGuideHint').isHidden());
   assert.ok(await generate.isHidden());

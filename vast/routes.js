@@ -13,7 +13,7 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery,textureModels,textureQuote,photoMotionProfile} from './original-e.js';
+import {textureDelivery,textureModels,textureQuote,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -28,6 +28,9 @@ const errorHandler = (err,req,res,next) => {
   res.status(status >= 400 && status <= 599 ? status : 500).json({error:err instanceof multer.MulterError?
     'Ukuran atau jumlah berkas melebihi batas.':String(err.message||'Permintaan gagal.').slice(0,420)});
 };
+// Keep false / true on the wire for the two existing choices. An older
+// server will reject the new literal instead of renting with the wrong graph.
+const guideFor=profile=>profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
 function trustedOrigin(env) {
   try {
     const u = new URL(env.VANTA_VAST_ORIGIN || 'https://'+(env.RAILWAY_PUBLIC_DOMAIN || ''));
@@ -252,12 +255,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
     const {photoMotion}=req.body;
-    if(photoMotion!==undefined && typeof photoMotion!=='boolean')
+    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && photoMotion!=='shape')
       throw bad('Pilih panduan gerak yang tersedia.',400);
     // Only the owner can opt in at quote time. Clients cannot supply a
     // profile name or change a committed graph during a rental.
-    const profile=env.VANTA_E_PROFILE ?? (photoMotion?photoMotionProfile:'original');
-    if(photoMotion!==undefined && photoMotion!==(profile===photoMotionProfile))
+    const profile=env.VANTA_E_PROFILE ?? (photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
+    if(photoMotion!==undefined && photoMotion!==guideFor(profile))
       throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
     const {spec,graph}=textureQuote(await planFor(src),profile);
     spec.requirements=photoRequirements(spec);
@@ -286,8 +289,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       if(!currentMarket(selected.spec) || selected.autoExtend!==true)
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
-      if((req.body.photoMotion!==undefined || selected.spec.eProfile===photoMotionProfile) &&
-          req.body.photoMotion!==(selected.spec.eProfile===photoMotionProfile))
+      const guide=guideFor(selected.spec.eProfile);
+      if((req.body.photoMotion!==undefined || guide!==false) && req.body.photoMotion!==guide)
         throw bad('Panduan gerak berubah. Cari GPU lagi.',409);
       if(!Number.isSafeInteger(req.body.quoteVersion) ||
           (req.body.refreshOnly!==true && !Number.isSafeInteger(req.body.offerId)))
@@ -375,7 +378,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',caption:!!toRun[86],
-      motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide').length,
+      motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide'||n.class_type==='VantaEShapeGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
@@ -393,6 +396,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob,progress=req.body?.progress;
     jobs.event(j,req.body?.stage,String(req.body?.detail || ''),progress);
+    if(watch && req.body?.stage==='transfer' && j.spec.eProfile===shapeMotionProfile){
+      const counts=progress?.shapeCounts;
+      if(Array.isArray(counts) && counts.length===3 && counts.every(Number.isSafeInteger) &&
+          counts[0]===j.spec.frames && counts[0]>=counts[1] && counts[1]>=counts[2] && counts[2]>=0)
+        console.info('Vanta shape guide',JSON.stringify({job:j.id.slice(0,8),frames:counts[0],usable:counts[1],adjusted:counts[2]}));
+    }
     res.json({ok:true});if(j.state==='releasing')updateLease(j);
     if(watch && j.state==='transfer')void notifications.notify(j,jobs.decisionOffer(j)).catch(()=>{});
   });

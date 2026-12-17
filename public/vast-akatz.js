@@ -11,9 +11,17 @@
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
-  const photoMotion=()=>el('Guide').value==='photo';
+  const photoMotion=()=>el('Guide').value==='shape'?'shape':el('Guide').value==='photo';
   const usesPhotoMotion=job=>job?.spec?.eProfile==='e-photo-motion-1';
-  const guideMatches=job=>usesPhotoMotion(job)===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
+  const usesShape=job=>job?.spec?.eProfile==='e-shape-motion-1';
+  const guideMatches=job=>(usesShape(job)?'shape':usesPhotoMotion(job))===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
+  const photoHint=el('GuideHint').textContent;
+  function renderGuideHint(){
+    el('GuideHint').hidden=!photoMotion();
+    el('GuideHint').textContent=photoMotion()==='shape'
+      ?'Vanta memakai bentuk tubuh untuk melacak gerakan lambat. Detail pakaian dari video bisa ikut terlihat. Model tambahan perlu diunduh jika belum tersedia (1,75 GB).'
+      :photoHint;
+  }
   const autoLease=job=>marketJob(job) && job.autoExtend===true;
   const matchesMarket=job=>autoLease(job) && job.maxBudget==null && job.maxHour==null;
   const initialMinutes=()=>el('Minutes').value || el('Minutes').defaultValue;
@@ -22,7 +30,7 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
+  const workflow=job=>usesShape(job)?'Akatz V1.5 · Gerak dan bentuk · 1080p · 60 FPS':usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
     legacyMotion(job) || pose1080(job)?'Akatz V1.5 · Motion Control · 1080p · 60 FPS':
     motionJob(job)?'Akatz V1.5 · Motion Control · Resolusi foto · 60 FPS':
     photoJob(job)?'Akatz V1.5 · H3 Relay · Resolusi foto · 60 FPS':relayJob(job)?'Akatz V1.5 · H3 Relay 2.0 · 60 FPS':
@@ -63,8 +71,8 @@
     else if(stored)sessionStorage.removeItem(sourceKey);
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
-  el('Guide').value=savedSource?.photoMotion===true?'photo':'original';
-  el('GuideHint').hidden=!photoMotion();
+  el('Guide').value=savedSource?.photoMotion==='shape'?'shape':savedSource?.photoMotion===true?'photo':'original';
+  renderGuideHint();
   let videoDuration=savedSource?.duration || 0;
   function rememberSource(record) {
     savedSource=record;
@@ -505,7 +513,7 @@
     finally{button.disabled=false;}
   };
   el('Guide').addEventListener('change',()=>{
-    el('GuideHint').hidden=!photoMotion();
+    renderGuideHint();
     rememberLease();
     clearQuote();
     controls();
@@ -1097,7 +1105,7 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
+      historyTitle:usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
       live:!j.releasedAt && !['done','failed'].includes(j.state)?{

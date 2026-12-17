@@ -34,6 +34,14 @@ def catalog(job):
 
 
 class JobTest(unittest.TestCase):
+    def test_shape_telemetry_only_reports_bounded_counts(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(worker, 'WORK', Path(folder)):
+            self.assertIsNone(worker.shape_counts())
+            path = Path(folder) / 'comfy.log'
+            path.write_bytes(b'VANTA_SHAPE_COUNTS 124 122 117\nVANTA_SHAPE_COUNTS 51 51 49\r\n'
+                             b'VANTA_SHAPE_COUNTS 1 3 2\nVANTA_SHAPE_COUNTS 2 2 2x\n')
+            self.assertEqual(worker.shape_counts(), [175, 173, 166])
+
     def test_new_and_legacy_class_selection(self):
         job = manifest()
         for original in (True, False):
