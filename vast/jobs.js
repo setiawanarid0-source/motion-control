@@ -72,11 +72,8 @@ function matchSelection(rows, selected, maxHour, rejectedIds) {
   return {reason:'Tarif atau biaya transfer mesin belum bisa dikonfirmasi.'};
 }
 
-export function createVastJobs({dir, provider, origin, preflight, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, onLease=()=>{}, clock=Date.now, watch=false}) {
+export function createVastJobs({dir, provider, origin, preflight, pinRuntime, resultExists=async()=>false, onChange=()=>{}, onAlert=()=>{}, onLease=()=>{}, clock=Date.now, watch=false}) {
   fs.mkdirSync(dir,{recursive:true,mode:0o700});
-  // Give a worker two heartbeat intervals to reconnect after a Vanta restart.
-  // A restart never changes the user-approved deadline.
-  const resumeChecksAt=clock()+40000;
   const jobs = new Map(), busy = new Map(), polling = new Set(), billing = new Map();
   // Remove cached graphs for the two retired revisions from persistent
   // storage. Keep the history, receipts, user's inputs and completed MP4s.
@@ -100,6 +97,19 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     }
   }
   if(removed)console.info('Retired Vast cache files removed',removed);
+  // Only a restored lease needs a handoff window. Give an existing worker
+  // three heartbeat intervals before trusting a stale host snapshot. This
+  // never alters the lease, its timer, explicit stops or confirmed delivery.
+  const resumed=new WeakSet();
+  const reconnectUntil=clock()+60000;
+  for(const j of jobs.values()){
+    if(j.started && !j.releasedAt && !j.verified && !terminal.has(j.state) &&
+        !['releasing','unconfirmed'].includes(j.state)){
+      resumed.add(j);
+      if(watch)console.info('Vanta lease restored',JSON.stringify({job:j.id.slice(0,8),stage:j.state,pinned:!!j.runtimeHash}));
+    }
+  }
+  const reconnecting=j=>resumed.has(j) && clock()<reconnectUntil;
   const performance=createPerformanceHistory(dir,jobs.values());
   // A probe can become unavailable after the first running observation.
   // Keep that safety limit without claiming the host is still running.
@@ -111,7 +121,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   function releaseCheckAt(j) {
     const contact=contactDeadline(j);
     const afterStart=j.startRequestedAt && !j.fetchAt;
-    return Math.min(j.deadline,afterStart?contact:Math.max(resumeChecksAt,contact));
+    return Math.min(j.deadline,afterStart || !resumed.has(j)?contact:Math.max(reconnectUntil,contact));
   }
   function contactDetail(j) {
     if(j.fetchAt)return 'Permintaan program render diterima, tetapi program belum mengirim kabar.';
@@ -402,7 +412,9 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       return await replaceOffer(j,'Estimasi terbaru melewati batas sewa awal.');
     // A lost response must reconcile this intent. It must never start a second lease.
     const hostDeadline=!!guard && deadline-started<j.maxMinutes*60000 && deadline===offer.availableUntil-guard.releaseSeconds*1000;
-    save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),notice:null,
+    // Freeze the actual (revalidated) selection before a single paid call.
+    const runtimeHash=pinRuntime?.({...j,offer});
+    save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),runtimeHash,notice:null,
       hostDeadline,budgetDeadline:!hostDeadline && deadline-started<j.maxMinutes*60000,monitorWorker:true,pendingFirstStart:true});
     try {
       const instance=await provider.rent(offer,j.label,origin+'/api/vast-worker/'+j.id,token,j.spec,j.shortCommand===true);
@@ -500,7 +512,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
     if (j.state === 'returning' || j.state === 'releasing' || j.verified) return;
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
-    if (stage === 'failed') save(j,{state:'releasing',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
+    if (stage === 'failed') save(j,{state:'releasing',releaseReason:'worker',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
       const step=report?.value, total=report?.max;
       const valid=['render','rife'].includes(stage) && Number.isSafeInteger(step) && Number.isSafeInteger(total) &&
@@ -535,7 +547,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
   }
   function cancel(j) {
     if (!j?.started || terminal.has(j.state) || j.verified) return;
-    save(j,{state:'releasing',error:'Render dihentikan oleh pemilik.'});
+    save(j,{state:'releasing',releaseReason:'owner',error:'Render dihentikan oleh pemilik.'});
   }
   // An inactive host alone cannot distinguish first boot from an owner's Stop.
   function canStart(j) {
@@ -722,7 +734,7 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
       const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
       save(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')});
     }
-    if(now>=resumeChecksAt && j.monitorWorker && j.state==='setup' && j.lastWorker && now-j.lastWorker>=FIRST_CONTACT_LIMIT)
+    if(!reconnecting(j) && j.monitorWorker && j.state==='setup' && j.lastWorker && now-j.lastWorker>=FIRST_CONTACT_LIMIT)
       save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});
     if(now>=contactDeadline(j) && now>=releaseCheckAt(j)){
       const since=j.startRequestedAt && !j.fetchAt?' setelah Start':'';
@@ -801,20 +813,23 @@ export function createVastJobs({dir, provider, origin, preflight, resultExists=a
         // The probe can straddle the cutoff, a cancellation or a worker callback.
         // Re-read the job before any command, never act on its pre-probe state.
         enforceDeadlines(j);
-        if(canStart(j) && firstStartPending(j,instance)){
+        if(!reconnecting(j) && canStart(j) && firstStartPending(j,instance)){
           try { await startExisting(j,j.instance,true); }
           catch { /* Cannot reconfirm the selected host. Keep manual Start available. */
             save(j,{pendingFirstStart:false});
           }
           enforceDeadlines(j);
         }
-        if(!j.verified && j.state!=='releasing' && !probeError && lastWorker===j.lastWorker && fetchAt===j.fetchAt &&
+        if(!reconnecting(j) && !j.verified && j.state!=='releasing' && !probeError && lastWorker===j.lastWorker && fetchAt===j.fetchAt &&
             (['disk','image','driver'].includes(code) && j.state==='boot' && !j.fetchAt ||
             now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
             ['exited','offline','stopped','error'].includes(code))))
           save(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
       }
       if (j.state==='releasing' || j.state==='unconfirmed' || j.verified) {
+        if(watch)console.info('Vanta lease release requested',JSON.stringify({job:j.id.slice(0,8),
+          reason:j.verified?'delivered':j.leaseExpired?'limit':j.releaseReason || 'safety',
+          restored:resumed.has(j),attempt:(j.releaseAttempts||0)+1}));
         await provider.destroy(j.instance);
         save(j,{state:j.verified?'done':'failed',releasedAt:clock(),tokenHash:null,releaseIssueAt:null,alertKind:null});
       }

@@ -43,15 +43,39 @@ def run(args, **kwargs):
     return subprocess.run([str(v) for v in args], check=True, **kwargs)
 
 
+# Only idempotent traffic to the job endpoint may wait out a deployment.
+# Never retry a render prompt, rental, invalid configuration or revoked token.
+_TRANSIENT = (408, 425, 429, 500, 502, 503, 504)
+_RECONNECT = (1, 2, 4, 8, 10, 10, 10, 10, 5)
+
+
+def retry_callback(attempt, started):
+    remaining = 60 - (time.monotonic() - started)
+    if attempt >= len(_RECONNECT) or remaining <= 0:
+        return False
+    time.sleep(min(_RECONNECT[attempt], remaining))
+    return True
+
+
 def event(stage, detail='', strict=False, progress=None):
     payload = {'stage': stage, 'detail': detail[:380], 'progress': progress}
-    try:
-        r = requests.post(REMOTE + '/event', json=payload, headers=HEADERS,
-                          timeout=3 if progress else 18, allow_redirects=False)
-        r.raise_for_status()
-    except requests.RequestException:
-        if strict:
-            raise
+    started = time.monotonic()
+    for attempt in range(len(_RECONNECT) + 1):
+        response = None
+        try:
+            response = requests.post(REMOTE + '/event', json=payload, headers=HEADERS,
+                                     timeout=3 if progress else 18, allow_redirects=False)
+            response.raise_for_status()
+            return
+        except requests.RequestException:
+            # A missing progress sample must never pause inference. A terminal
+            # event can be repeated safely because a closing lease ignores it.
+            if (stage == 'failed' and (response is None or response.status_code in _TRANSIENT)
+                    and retry_callback(attempt, started)):
+                continue
+            if strict:
+                raise
+            return
 
 
 # One process owns a single job. Report only aggregate public model traffic.
@@ -329,7 +353,8 @@ def download(url, dest, digest=None, private=False, track=False):
             and cached_weight(url) and not partial.exists() and ranged_weight(url, partial, digest)):
         partial.replace(dest)
         return False
-    for attempt in range(3):
+    started = time.monotonic()
+    for attempt in range(len(_RECONNECT) + 1 if private else 3):
         try:
             headers = dict(HEADERS) if private else {}
             headers['Accept-Encoding'] = 'identity'
@@ -340,7 +365,9 @@ def download(url, dest, digest=None, private=False, track=False):
                 return
             if offset:
                 headers['Range'] = f'bytes={offset}-'
-            with requests.get(url, headers=headers, stream=True, timeout=(20, 90)) as r:
+            with requests.get(url, headers=headers, stream=True, timeout=(20, 90), allow_redirects=not private) as r:
+                if private and r.status_code not in (200, 206, 416) and r.status_code not in _TRANSIENT:
+                    raise RuntimeError(f'Vanta menolak unduhan berkas (HTTP {r.status_code}).')
                 if r.status_code == 416:
                     raise ValueError('Rentang unduhan sudah berubah.')
                 r.raise_for_status()
@@ -364,9 +391,13 @@ def download(url, dest, digest=None, private=False, track=False):
         except (OSError, ValueError, requests.RequestException) as error:
             if isinstance(error, ValueError):
                 partial.unlink(missing_ok=True)
-            if attempt == 2:
+            if private and isinstance(error, requests.RequestException):
+                if not retry_callback(attempt, started):
+                    raise
+            elif attempt >= 2:
                 raise
-            time.sleep(2 ** attempt)
+            else:
+                time.sleep(2 ** attempt)
 
 
 # GitHub source archives, checked against the pinned Git checkouts in CI.
@@ -1509,17 +1540,18 @@ def main():
 def fetch_manifest():
     # Only retry a read on the current lease. Never replay a prompt or a
     # rental. A revoked token or an invalid workflow must stop immediately.
-    for attempt in range(3):
+    started = time.monotonic()
+    for attempt in range(len(_RECONNECT) + 1):
         try:
             resp = requests.get(REMOTE + '/manifest', headers=HEADERS, timeout=(5, 12), allow_redirects=False)
             if resp.status_code == 200:
                 return resp.json()
-            if resp.status_code not in (408, 429, 500, 502, 503, 504):
+            if resp.status_code not in _TRANSIENT:
                 raise RuntimeError(f'Vanta menolak konfigurasi render (HTTP {resp.status_code}).')
         except (requests.RequestException, ValueError):
             pass
-        if attempt < 2:
-            time.sleep(2 ** attempt)
+        if not retry_callback(attempt, started):
+            break
     raise RuntimeError('Konfigurasi render belum dapat dibaca dari Vanta.')
 
 
