@@ -13,7 +13,7 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery} from './original-e.js';
+import {textureDelivery,textureModels,textureQuote} from './original-e.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -251,9 +251,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(!validLeaseMinutes(maxMinutes))throw bad('Isi waktu sewa awal dalam menit bulat, misalnya 60, 90 atau 120.');
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
-    const plan=await planFor(src);
-    const spec={...plan.spec,classMarket:true},graph=plan.graph;
-    textureDelivery(graph,spec);
+    const {spec,graph}=textureQuote(await planFor(src),env.VANTA_E_PROFILE);
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
@@ -288,7 +286,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
-      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,state:j.state,version:j.quoteVersion,
+      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,eProfile:j.spec?.eProfile,state:j.state,version:j.quoteVersion,
         started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
       res.status(j.started?202:200).json({...jobs.publicJob(j),existingRental:j.id!==selected.id});
     } catch(error) {
@@ -363,9 +361,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
     const legacy=j.spec.revision===legacyRevision,direct=j.spec.revision===revision||legacy;
     const toRun=direct?(legacy?legacyTextureDelivery:textureDelivery)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
+    // Record what was actually served to the worker, without media or prompts.
+    if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
+      job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',caption:!!toRun[86],
+      frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
-      graph:toRun,models:[poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
+      graph:toRun,models:j.spec.revision===revision?textureModels(toRun):
+        [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}});
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{

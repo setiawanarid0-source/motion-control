@@ -908,7 +908,9 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(downloads,2);
   assert.equal(creates,0);assert.equal(blobs.size,2);
   assert.deepEqual(refreshed.spec,q.spec);
-  assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),studio.jobs.graph(staged));
+  assert.equal(q.spec.eProfile,'e-no-caption-1');
+  assert.deepEqual(studio.jobs.graph(studio.jobs.get(refreshed.id)),withoutPhotoText(studio.jobs.graph(staged)));
+  assert.deepEqual(studio.jobs.graph(studio.jobs.get(q.id)),withoutPhotoText(studio.jobs.graph(staged)));
   assert.deepEqual(studio.jobs.graph(stale),legacyGraph);
   const baseJob='/o/jobs/'+q.id,remote='/w/'+q.id;
   const order=(patch={})=>call(baseJob+'/generate',{method:'POST',headers:{...heads,'Content-Type':'application/json'},
@@ -997,12 +999,15 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(storedBatch.class_type,'VantaStoreSegment');
   assert.deepEqual(storedBatch.inputs.images,['1015',0]);
   assert.equal(manifest.graph[8].inputs.shift_video,6);
-  assert.equal(manifest.graph[86].class_type,'TextGenerate');
+  assert.equal(manifest.spec.eProfile,'e-no-caption-1');
+  assert.deepEqual(manifest.graph,withoutPhotoText(studio.jobs.graph(staged)));
+  assert.equal(manifest.graph[86],undefined);
   assert.deepEqual(manifest.graph[1005].inputs.prompt,['87',0]);
-  assert.deepEqual(manifest.models,models);
+  assert.deepEqual(manifest.models,models.filter(m=>!m.path.includes('qwen3.5')));
   assert.ok(manifest.models.some(m=>m.path==='loras/'+manifest.graph[7].inputs.lora_name));
   assert.equal(manifest.models.some(m=>/sam3|pose|controlnet/i.test(m.path)),false);
-  assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),true);
+  assert.equal(manifest.models.some(m=>m.path.includes('qwen3.5')),false);
+  assert.ok(manifest.models.some(m=>m.path==='text_encoders/'+manifest.graph[2].inputs.clip_name));
   assert.equal(manifest.hostRamGiB,selected.ram);
   assert.ok(manifest.packages.wheels.length>0);
   for(const [url,sha] of manifest.packages.wheels){
@@ -1059,7 +1064,7 @@ test('an existing Akatz upload can select 16 GB, renew a changed price and keep 
   const terms={workflow:'akatz',classMarket:true,autoExtend:true};
   const post=(route,patch)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...patch})});
-  const quote=await post('quotes',{sourceId});
+  const quote=await post('quotes',{sourceId,eProfile:'e-short-tail-1'});
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
@@ -1086,7 +1091,8 @@ test('an existing Akatz upload can select 16 GB, renew a changed price and keep 
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  assert.deepEqual(manifest.graph,textureDelivery(graph,spec,true));
+  assert.equal(manifest.spec.eProfile,'e-no-caption-1');
+  assert.deepEqual(manifest.graph,withoutPhotoText(textureDelivery(graph,spec,true)));
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
 
@@ -3298,7 +3304,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {texturePlan,textureDelivery} from '../vast/original-e.js';
+import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
 import {texturePlan as legacyTexturePlan,textureDelivery as legacyTextureDelivery} from '../vast/texture-e.js';
 const directInputs={photoWidth:862,photoHeight:1536,sourceWidth:720,sourceHeight:1280,frames:206,hasAudio:true};
 
@@ -3597,4 +3603,102 @@ test('CPU Comfy catalog check covers all original E classes and connected output
     }
   }
   assert.deepEqual(minimumPorts,JSON.parse(fs.readFileSync('vast/runtime/e-ports.json','utf8')));
+});
+
+// An independent expectation, including the complete unchanged graph. Compare
+// on JSON values so saved uploads and reloaded quotes get the same checks.
+function withoutPhotoText(original){
+  const expected=structuredClone(original);
+  assert.equal(expected[85].class_type,'CLIPLoader');
+  assert.equal(expected[86].class_type,'TextGenerate');
+  assert.deepEqual(expected[87].inputs.string_b,['86',0]);
+  delete expected[85];delete expected[86];
+  const text=expected[87].inputs;
+  assert.match(text.string_a,/ Visible photo appearance: $/);
+  text.string_a=text.string_a.replace(/ Visible photo appearance: $/,'');
+  text.string_b='';
+  return expected;
+}
+
+test('a new Vast quote changes only the photo caption, never the uploaded plan or an old lease',()=>{
+  for(const [photoWidth,photoHeight] of [[1152,2048],[768,1366],[2048,1152],[4096,1024]]){
+    for(const frames of [6,124,125,175,360,480,3592])for(const hasAudio of [false,true]){
+      const plan=texturePlan({photoWidth,photoHeight,frames,sourceWidth:360,sourceHeight:640,hasAudio});
+      plan.spec.inputBytes=123456;
+      const original=structuredClone(plan);
+      const fresh=textureQuote(plan),control=textureQuote(plan,'original');
+      assert.deepEqual(plan,original);
+      assert.deepEqual(control,{graph:original.graph,spec:{...original.spec,classMarket:true}});
+      assert.deepEqual(fresh.spec,{...control.spec,eProfile:'e-no-caption-1'});
+      assert.deepEqual(photoRequirements(fresh.spec),photoRequirements(control.spec));
+      assert.deepEqual(fresh.graph,withoutPhotoText(original.graph));
+      assert.deepEqual(textureModels(fresh.graph),models.filter(m=>!m.path.includes('qwen3.5')));
+      assert.deepEqual(textureModels(control.graph),models);
+      for(const compact of [true,false]){
+        const stored=JSON.parse(JSON.stringify(fresh));
+        const old=textureDelivery(original.graph,original.spec,compact);
+        assert.deepEqual(textureDelivery(stored.graph,stored.spec,compact),withoutPhotoText(old));
+        assert.equal(old[86].class_type,'TextGenerate');
+      }
+    }
+  }
+});
+
+test('invalid profiles and mismatched quote graphs are rejected before dispatch',()=>{
+  const plan=texturePlan({...directInputs,frames:175});
+  const {spec,graph}=textureQuote(plan);
+  assert.throws(()=>textureQuote(plan,'mixed'));
+  assert.throws(()=>textureQuote({spec,graph}));
+  assert.throws(()=>textureDelivery(plan.graph,spec));
+  assert.throws(()=>textureDelivery(graph,plan.spec));
+  assert.throws(()=>textureDelivery(graph,{...spec,eProfile:'other'}));
+  assert.throws(()=>textureDelivery(graph,{...spec,eProfile:'e-short-tail-1'}));
+  for(const [id,key,v] of [[87,'string_b','extra'],[87,'string_a',''],[1016,'expression','1'],
+    [1005,'ref_videos.ref_video_1',['1000',0]],[1045,'length',56],[490,'audio',false]]){
+    const altered=structuredClone(graph);
+    altered[id].inputs[key]=v;
+    assert.throws(()=>textureDelivery(altered,spec));
+  }
+  plan.graph[86].inputs.prompt='changed';
+  assert.throws(()=>textureQuote(plan));
+});
+
+test('the separate continuation profile fits the last window while preserving every real frame and the original text',()=>{
+  for(const frames of [6,56,123,124,125,140,174,175,176,192,193,225,226,243,244,360,362,363,413,480,504,3592]){
+    for(const hasAudio of [false,true]){
+      const base=texturePlan({...directInputs,frames,hasAudio});
+      const {graph:g,spec:s}=textureQuote(base,'e-short-tail-1');
+      const expected=structuredClone(base.graph);
+      const count=1+Math.ceil(Math.max(0,frames-124)/119);
+      const real=frames-119*(count-1);
+      const length=count===1?124:[56,73,90,107,124].find(n=>n>=real);
+      const last=Object.keys(expected).filter(k=>expected[k].class_type==='MiniMaxH3ReferenceToVideo').at(-1);
+      assert.equal(s.h3Segments,count);
+      assert.equal(s.h3ModelFrames,124*(count-1)+length);
+      assert.equal(s.h3Padding,length-real);
+      if(length<124){
+        const b=Number(last)-5;
+        const inp=expected[last].inputs;
+        inp.length=length;
+        if(length===real){
+          inp['ref_videos.ref_video_1']=[String(b),0];
+          for(const k of [b+1,b+2,b+3])delete expected[k];
+        }else expected[b+2].inputs.amount=length-real;
+        assert.equal(g[b+14].inputs.length,real-5);
+        assert.equal(g[b+14].inputs.batch_index,5);
+      }
+      assert.deepEqual(g,expected);
+      assert.deepEqual(textureDelivery(g,s),expected);
+      assert.equal(g[490].inputs.output_frames,Math.floor(frames*5/2));
+      assert.deepEqual(textureModels(g),models);
+      if(frames===175){
+        assert.equal(g[1045].inputs.length,56);
+        assert.deepEqual(g[1045].inputs['ref_videos.ref_video_1'],['1040',0]);
+        assert.deepEqual(g[1040].inputs,{image:['1000',0],batch_index:119,length:56});
+        assert.equal(s.h3Padding,0);
+        assert.equal(g[1054].inputs.length,51);
+        assert.throws(()=>textureDelivery(g,{...s,h3Padding:68}));
+      }
+    }
+  }
 });
