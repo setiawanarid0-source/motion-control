@@ -697,6 +697,8 @@ class SystemPackageTests(unittest.TestCase):
                 self.assertIn('--download-only', fetch)
                 self.assertIn('--no-download', apply)
                 self.assertEqual(fetch[:-1], apply[:-1])
+                # fd 1 must stay available to fontconfig and ca-certificates.
+                self.assertFalse(any(x.startswith('APT::Status-Fd=') for x in apply))
                 self.assertIn('--no-remove', apply)
                 self.assertNotIn('apt-retry', [c.args[0] for c in stage.call_args_list])
 

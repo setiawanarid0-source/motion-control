@@ -648,7 +648,8 @@ def apt_process(args, timeout, cwd=None):
                     break
                 except subprocess.TimeoutExpired:
                     now = time.monotonic()
-                    # APT::Status-Fd reports dpkg unpack/configure progress.
+                    # Observe normal dpkg output. Using fd 1 as APT's progress
+                    # descriptor closes stdout for package post-install scripts.
                     # A slow disk can keep working, but a silent installer must
                     # not consume the entire original eight-minute allowance.
                     current = os.fstat(output.fileno()).st_size
@@ -691,6 +692,7 @@ def system_issue(exc):
                          (b'not enough free space', 'disk penuh'), (b'no space left', 'disk penuh'),
                          (b'read-only file system', 'disk tidak dapat ditulis'),
                          (b'dpkg was interrupted', 'pemasangan sebelumnya terputus'),
+                         (b'i/o error', 'gagal membaca atau menulis data'),
                          (b'hash sum mismatch', 'isi paket tidak cocok'),
                          (b'not signed', 'tanda tangan paket tidak valid')):
         if term in info:
@@ -702,7 +704,7 @@ def install_system_tools(recover):
     apt = ['apt-get', '-o', 'Acquire::Retries=1', '-o', 'Acquire::http::Timeout=15',
            '-o', 'Acquire::https::Timeout=15', '-o', 'Acquire::Languages=none',
            '-o', 'APT::Update::Error-Mode=any', '-o', 'DPkg::Lock::Timeout=15',
-           '-o', 'Dpkg::Use-Pty=0', '-o', 'APT::Status-Fd=1', '-o', 'Dpkg::Options::=--force-confdef',
+           '-o', 'Dpkg::Use-Pty=0', '-o', 'Dpkg::Options::=--force-confdef',
            '-o', 'Dpkg::Options::=--force-confold']
     install = ['install', '-y', '-qq', '--no-install-recommends', '--no-remove',
                'git', 'ffmpeg', 'ca-certificates', 'libgl1', 'gcc', 'g++']
