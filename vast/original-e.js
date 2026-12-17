@@ -15,6 +15,10 @@ export function texturePlan(inputs){
   return compile(inputs);
 }
 
+// Bind the original E worker pass to each new quote, never to an upload.
+// A saved job without this flag still has its original manifest.
+export const visualProfile='e-visual-1';
+
 // Only the person track and luminance changes are sent to H3 as video.
 // The photo continues to drive both the image encoder and the captioner.
 // Run SAM on real frames only. The pre-existing padding then repeats
@@ -103,7 +107,11 @@ export function textureQuote(staged,profile='original'){
   if(staged.spec.eProfile!==undefined)throw invalid();
   textureDelivery(staged.graph,staged.spec);
   const {spec,graph}=compile(staged.spec,profile==='original'?undefined:profile);
-  return {spec:{...staged.spec,...spec,classMarket:true},graph};
+  const quoted={...staged.spec,...spec,classMarket:true};
+  // Older receipts may also be quote records. Do not inherit their worker mode.
+  if(profile==='original')quoted.visualProfile=visualProfile;
+  else delete quoted.visualProfile;
+  return {spec:quoted,graph};
 }
 
 // Keep the original disk reserve and market rules on both sides of the test.
@@ -116,6 +124,7 @@ export function textureModels(graph){
 }
 
 export function textureDelivery(graph,spec,smallGpu=false){
+  if(spec.visualProfile!==undefined && (spec.visualProfile!==visualProfile || spec.eProfile!==undefined))throw invalid();
   const expected=compile(spec,spec.eProfile);
   if(spec.samBytes!=null||Object.entries(expected.spec).some(([key,value])=>!equal(spec[key],value))||
     !equal(graph,expected.graph))throw invalid();

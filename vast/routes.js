@@ -13,7 +13,7 @@ import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery,textureModels,textureQuote,photoMotionProfile,shapeMotionProfile} from './original-e.js';
+import {textureDelivery,textureModels,textureQuote,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -286,7 +286,10 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     ready();
     const selected=owned(req);
     if(!selected.started){
-      if(!currentMarket(selected.spec) || selected.autoExtend!==true)
+      // Do not start a pre-restore quote under the same E label. A new
+      // search can reuse the upload. Running leases retain their manifest.
+      if(!currentMarket(selected.spec) || selected.autoExtend!==true ||
+          (selected.spec.eProfile===undefined && selected.spec.visualProfile!==visualProfile))
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
@@ -300,7 +303,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const previousId=req.body?.offerId ?? selected.offer?.id;
     try {
       const j=await jobs.generate(selected,req.body?.quoteVersion ?? 1,req.body?.refreshOnly===true,req.body?.offerId);
-      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,eProfile:j.spec?.eProfile,state:j.state,version:j.quoteVersion,
+      console.info('Vanta Akatz Generate',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,eProfile:j.spec?.eProfile,visualProfile:j.spec?.visualProfile,state:j.state,version:j.quoteVersion,
         started:Boolean(j.started),instanceConfirmed:Boolean(j.instance),offerChanged:previousId!==j.offer?.id,notice:j.notice || undefined}));
       res.status(j.started?202:200).json({...jobs.publicJob(j),existingRental:j.id!==selected.id});
     } catch(error) {
@@ -369,6 +372,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(j.state==='releasing')updateLease(j);
   });
   worker.get('/:id/compact_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./compact_nodes.py',import.meta.url))));
+  worker.get('/:id/e_visual.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./e_visual.py',import.meta.url))));
   worker.get('/:id/motion_nodes.py',(_req,res)=>res.type('text/plain').sendFile(fileURLToPath(new URL('./motion_nodes.py',import.meta.url))));
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, compact=j.offer.memoryProfile===MEMORY_PROFILE;
@@ -377,7 +381,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const toRun=direct?(legacy?legacyTextureDelivery:textureDelivery)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
-      job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',caption:!!toRun[86],
+      job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,caption:!!toRun[86],
       motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide'||n.class_type==='VantaEShapeGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
     res.json({revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
@@ -396,6 +400,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.post('/:id/event',(req,res)=>{
     const j=req.vastJob,progress=req.body?.progress;
     jobs.event(j,req.body?.stage,String(req.body?.detail || ''),progress);
+    if(j.spec?.visualProfile===visualProfile && req.body?.stage==='render' && progress?.visualNodes){
+      const {photo,guide,joins}=progress.visualNodes;
+      if([photo,guide,joins].every(n=>Number.isSafeInteger(n) && n>=0 && n<=64))
+        console.info('Vanta Akatz visual graph',JSON.stringify({job:j.id.slice(0,8),
+          profile:j.spec.visualProfile,photo,guide,joins}));
+    }
     if(watch && req.body?.stage==='transfer' && j.spec.eProfile===shapeMotionProfile){
       const counts=progress?.shapeCounts;
       if(Array.isArray(counts) && counts.length===3 && counts.every(Number.isSafeInteger) &&
