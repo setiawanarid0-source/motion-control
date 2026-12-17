@@ -786,6 +786,8 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
+      ...(j.state==='failed' && j.releasedAt && currentMarket(j.spec) && pastGenericRefusal(j)
+        ? {priorRentalRefusal:true} : {}),
       ...(j.autoExtend?{autoExtend:true,leaseNotice:leaseNotice(j)}:{}),
       resources:j.resources,sampledMiB:j.sampledMiB,forecast:activeMarket(j)?null:liveForecast(j,phaseMs,end),lastContact:j.lastWorker || null,releaseAttempts:j.releaseAttempts || 0,reportedAt:Math.max(j.state==='boot'?j.lastProbe || 0:0,j.startupAt || 0,j.stateChangedAt || 0,j.lastWorker || 0,j.phaseStarted || 0,j.started || 0),progress:j.progress,decision:decisionOffer(j),extensions:j.extensions || 0,quoteVersion:j.quoteVersion || 1,notice:j.notice,alternatives:j.alternatives,
       sourceId:j.sourceId ?? j.id,mediaExpires:j.mediaExpires ?? j.created+RETENTION,pricing:j.pricing,maxHour:j.maxHour ?? (j.spec.classMarket || j.maxBudget!=null?null:DEFAULT_MAX_HOUR),availability:j.availability,

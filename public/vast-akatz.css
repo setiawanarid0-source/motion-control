@@ -67,7 +67,8 @@
 #vastList strong, #vastList b { font-size: 14px; }
 #vastCoverage[data-error], #vastExpires[data-error] { color: #ffcf85; }
 #vastSettings p, #vastChoices p, #vastLeaseNote { line-height: 1.5; }
-#vastSavedSource { overflow-wrap: anywhere; }
+#vastSavedSource, #vastReuseSource { overflow-wrap: anywhere; }
+#vastReuseSource button { width: 100%; white-space: normal; margin-bottom: 10px; }
 #vastSelected { font-variant-numeric: tabular-nums; }
 #vastSelection { margin: 0 0 4px; font-weight: 700; color: var(--studio-focus,#bbff52); }
 #vastLeaseNote { color: #ffcf85; }

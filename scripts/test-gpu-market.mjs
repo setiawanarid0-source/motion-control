@@ -793,6 +793,11 @@ test('a pre-fix refused offer with a recorded ID is also excluded for re-uploads
   const again=jobs.createSource({...akatzPlan(),id:randomUUID(),photo,video});
   const other=jobs.createSource({...akatzPlan(),id:randomUUID(),photo,video:{sha256:'3'.repeat(64)}});
   const next=restart(),saved=next.get(j.id),before=JSON.stringify(saved);
+  assert.equal(next.publicJob(saved).priorRentalRefusal,true);
+  for(const update of [{instance:1},{state:'reconcile'},{definitelyRejected:false},{releasedAt:null},
+    {lastRejection:{...saved.lastRejection,field:'disk'}}]){
+    assert.ok(!next.publicJob({...saved,...update}).priorRentalRefusal);
+  }
   for(const id of ['media',again.id]){
     const q=await next.marketOptions(id,j.spec,60);
     assert.equal(q.offer.id,77);assert.deepEqual([...q.rejectedAskIds],[42]);
