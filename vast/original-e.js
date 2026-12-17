@@ -3,7 +3,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {readFileSync} from 'node:fs';
 import {originalEGraph,models} from './workflow.js';
 import {h3ModelFrames} from '../minimax-h3-motion.js';
-import {prepareMedia as prepare,restoreStagedMedia as restore} from './relay.js';
+import {prepareMedia as prepare,restoreStagedMedia as restore,samModel} from './relay.js';
 import {connected,fitStill,layoutFor,invalid} from './texture-e.js';
 
 const rife=JSON.parse(readFileSync(new URL('../workflows/rife60-api.json',import.meta.url)))['2'].inputs;
@@ -13,6 +13,37 @@ export const revision='akatz-v1.5-texture-e-original.1+vast-rife60.1';
 // windows or inject timed photo conditioning between H3 and the output.
 export function texturePlan(inputs){
   return compile(inputs);
+}
+
+// Only the person track and luminance changes are sent to H3 as video.
+// The photo continues to drive both the image encoder and the captioner.
+// Run SAM on real frames only. The pre-existing padding then repeats
+// the final protected frame, never a frame from the original RGB loader.
+export const photoMotionProfile='e-photo-motion-1';
+function protectAppearance(graph,segments,spec){
+  const text=graph[87].inputs;
+  if(!equal(text.string_b,['86',0]) || !equal(graph[86].inputs.image,['30',0]))throw invalid();
+  text.string_a='Use the grayscale motion guide only for movement. Take all colors, lighting, clothing and scenery from <Picture 1>. '+text.string_a;
+  graph.e_sam={class_type:'CheckpointLoaderSimple',inputs:{ckpt_name:samModel.path.slice('checkpoints/'.length)}};
+  graph.e_person={class_type:'CLIPTextEncode',inputs:{clip:['e_sam',1],text:'person'}};
+  let previous;
+  for(const {base:b,contextFrames,inputFrames} of segments){
+    const ref=graph[b+5].inputs, batch=graph[b+3].inputs, last=graph[b+1].inputs;
+    const raw=batch.image1;
+    if(!equal(ref['ref_videos.ref_video_1'],[String(b+3),0]) ||
+       !equal(last.image,raw) || last.batch_index!==inputFrames-1 ||
+       !equal(ref.prompt,['87',0]) || contextFrames!==(previous?5:0))throw invalid();
+    const track='e_track_'+b, mask='e_mask_'+b, guide='e_guide_'+b;
+    graph[track]={class_type:'SAM3_VideoTrack',inputs:{images:raw,model:['e_sam',0],
+      conditioning:['e_person',0],detection_threshold:0.5,max_objects:1,detect_interval:2}};
+    graph[mask]={class_type:'SAM3_TrackToMask',inputs:{track_data:[track,0],object_indices:''}};
+    graph[guide]={class_type:'VantaEMotionGuide',inputs:{images:raw,mask:[mask,0],
+      ...(previous?{previous:[previous,1]}:{})}};
+    batch.image1=[guide,0];
+    last.image=[guide,0];
+    previous=guide;
+  }
+  spec.motionBytes+=samModel.bytes;
 }
 
 function compile(inputs,profile){
@@ -32,7 +63,9 @@ function compile(inputs,profile){
     output_frames:spec.outputFrames,audio:spec.hasAudio,crf,model_name:rife.model_name,batch_size:rife.batch_size}};
   if(profile!==undefined){
     spec.eProfile=profile;
-    if(profile==='e-no-caption-1'){
+    if(profile===photoMotionProfile){
+      protectAppearance(graph,segments,spec);
+    }else if(profile==='e-no-caption-1'){
       // Keep the same visual references, seed and performance instructions.
       // Disconnect only the generated description and its literal introduction.
       const text=graph[87].inputs, label=' Visible photo appearance: ';
@@ -65,7 +98,7 @@ function compile(inputs,profile){
 // Staged uploads always retain the original plan. Bind the server choice once
 // per new quote, including a fresh search on media staged before deployment.
 // Never apply today's setting to a quoted, pending or already running job.
-export function textureQuote(staged,profile='e-no-caption-1'){
+export function textureQuote(staged,profile='original'){
   if(staged.spec.eProfile!==undefined)throw invalid();
   textureDelivery(staged.graph,staged.spec);
   const {spec,graph}=compile(staged.spec,profile==='original'?undefined:profile);
@@ -77,7 +110,8 @@ export function textureQuote(staged,profile='e-no-caption-1'){
 export function textureModels(graph){
   const encoders=new Set(Object.values(graph).filter(n=>n.class_type==='CLIPLoader')
     .map(n=>'text_encoders/'+n.inputs.clip_name));
-  return models.filter(m=>!m.path.startsWith('text_encoders/') || encoders.has(m.path));
+  const selected=models.filter(m=>!m.path.startsWith('text_encoders/') || encoders.has(m.path));
+  return graph.e_sam?[...selected,samModel]:selected;
 }
 
 export function textureDelivery(graph,spec,smallGpu=false){

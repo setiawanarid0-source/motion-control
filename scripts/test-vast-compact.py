@@ -29,6 +29,58 @@ class Frames(np.ndarray):
     def numpy(self): return np.asarray(self)
 
 
+class PhotoMotionTest(unittest.TestCase):
+    def test_no_static_appearance_even_with_missed_detection(self):
+        rng = np.random.default_rng(341)
+        static = np.broadcast_to(rng.random((1, 64, 96, 3), dtype=np.float32), (8, 64, 96, 3))
+        masks = np.zeros(static.shape[:3], dtype=np.float32)
+        masks[:, 8:60, 11:80] = 1
+        for mask in [masks, np.zeros_like(masks), np.ones_like(masks)]:
+            guide = compact._motion_planes(static, mask)
+            np.testing.assert_array_equal(guide, compact._motion_planes(1-static, mask))
+            self.assertTrue((guide[0] == guide[-1]).all())
+            self.assertTrue(0.4 < guide.min() <= guide.max() < 0.7)
+        self.assertGreater(compact._motion_planes(static, masks)[0, 30, 48], .6)
+
+    def test_real_time_order_and_overlap_even_if_tracker_restarts_differently(self):
+        rng = np.random.default_rng(404)
+        video = rng.random((175, 32, 64, 3), dtype=np.float32)
+        masks = np.zeros((175, 32, 64), dtype=np.float32)
+        masks[:, 4:26, 8:55] = 1
+        saved = video.copy()
+        full = np.concatenate([compact._motion_planes(video[:124], masks[:124]),
+                               compact._motion_planes(video[121:], masks[121:])[3:]])
+        first = compact._motion_planes(video[:124], masks[:124])
+        second_masks = masks[119:].copy()
+        second_masks[:5] = 1-second_masks[:5]
+        second = compact._motion_planes(video[119:], second_masks, first[-5:])
+        np.testing.assert_array_equal(second[:5], first[-5:])
+        np.testing.assert_array_equal(np.concatenate([first, second[5:]]), full)
+        np.testing.assert_array_equal(video, saved)
+        self.assertTrue(0 <= full.min() <= full.max() <= 1)
+        self.assertTrue(np.all(np.any(np.diff(full, axis=0),axis=(1,2))))
+
+    def test_motion_survives_outside_the_matte_and_inside_it(self):
+        for mask in [False, True]:
+            v = np.zeros((9, 48, 64, 3), dtype=np.float32)
+            m = np.zeros(v.shape[:3], dtype=np.float32)
+            if mask:
+                m[:, 5:45, 4:60] = 1
+            for i in range(len(v)):
+                v[i, 12:36, 8+i*5:14+i*5] = 1
+            out = compact._motion_planes(v,m)
+            peaks = np.argmax(out[1:,24],axis=-1)
+            np.testing.assert_allclose(np.diff(peaks), 5, atol=1)
+            self.assertGreater(float(out[6,24,40] - out[6,24,25]), .08)
+        for n in (0,5,125):
+            with self.assertRaises(ValueError):
+                compact._motion_planes(np.zeros((n,48,64,3)),np.zeros((n,48,64)))
+        with self.assertRaises(ValueError):
+            compact._motion_planes(v,m[:-1])
+        with self.assertRaises(ValueError):
+            compact._motion_planes(v,m,m[:4])
+
+
 class HybridETest(unittest.TestCase):
     @contextmanager
     def writer(self):

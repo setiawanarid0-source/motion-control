@@ -164,13 +164,18 @@ try:
             time.sleep(1)
     else:
         raise TimeoutError('Original E profile did not start')
-    missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin'}) - catalog.keys()
+    missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin',
+                                'CheckpointLoaderSimple', 'CLIPTextEncode', 'SAM3_VideoTrack',
+                                'SAM3_TrackToMask', 'VantaEMotionGuide'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing original E nodes: {missing}')
     for name, count in ports.items():
         if len(catalog[name]['output']) < count:
             raise RuntimeError(f'Original E needs {count} outputs on {name}')
     for name, keys in {
+        'SAM3_VideoTrack': {'model','images','conditioning','detection_threshold','max_objects','detect_interval'},
+        'SAM3_TrackToMask': {'track_data','object_indices'},
+        'VantaEMotionGuide': {'images','mask','previous'},
         'MiniMaxH3MotionContext': {'hold', 'geiru_drop', 'sound_release', 'context_latent'},
         'VHS_LoadVideo': {'video', 'force_rate', 'frame_load_cap', 'skip_first_frames'},
         'VHS_LoadAudioUpload': {'audio', 'start_time', 'duration'},
@@ -180,6 +185,10 @@ try:
         missing = keys - set(inputs.get('required', {})) - set(inputs.get('optional', {}))
         if missing:
             raise RuntimeError(f'Missing original E inputs at {name}: {missing}')
+    for name, outputs in {'CheckpointLoaderSimple':['MODEL','CLIP'], 'CLIPTextEncode':['CONDITIONING'],
+                          'SAM3_VideoTrack':['SAM3_TRACK_DATA'], 'SAM3_TrackToMask':['MASK'],
+                          'VantaEMotionGuide':['IMAGE','MASK']}.items():
+        assert catalog[name]['output'][:len(outputs)] == outputs, name
     print('Original E CPU startup and output slots verified for', len(ports), 'node classes')
 finally:
     proc.terminate()
@@ -225,6 +234,25 @@ with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
                          frame_load_cap=18, skip_first_frames=i*12)) for i in range(4)}
     assert graph['0']['inputs'].keys() == VantaEVideo.INPUT_TYPES()['required'].keys()
     expected = {k: vhs.LoadVideoUpload().load_video(**n['inputs'])[0] for k, n in graph.items()}
+    # Feed packed masks through the real tracker unpacker, then over a cut.
+    # Synthetic frames only. No model weights or GPU are needed.
+    from comfy_extras.nodes_sam3 import SAM3_TrackToMask
+    from comfy.ldm.sam3.tracker import pack_masks
+    video = expected['0']
+    count, height, width, _ = video.shape
+    mask = torch.zeros((count,1,32,32), dtype=torch.bool)
+    mask[:,:,8:24,8:24] = True
+    packed = torch.stack([pack_masks(m) for m in mask])
+    data = {'packed_masks': packed, 'n_frames': count, 'orig_size': (height,width)}
+    tracked = SAM3_TrackToMask.execute(data).result[0]
+    guide = compact.VantaEMotionGuide()
+    first, tail = guide.guide(video, tracked)
+    rest, _ = guide.guide(expected['1'], torch.zeros_like(tracked), previous=tail)
+    assert first.shape == video.shape and tail.shape == (5,height,width)
+    assert torch.equal(rest[:5], first[-5:]) and torch.equal(first[...,0], first[...,2])
+    assert torch.equal(torch.cat([first,first[-1:]])[:count],first)
+    assert torch.isfinite(first).all() and rest.min() >= 0 and rest.max() <= 1
+    print('Original E motion guide verified with SAM3 masks and native VHS frames on CPU')
     # Validate port types on the production ComfyUI code without queueing.
     check_graph = {key: graph[key] for key in ('0', '1')}
     for i in ('0', '1'):
