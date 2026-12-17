@@ -7,6 +7,7 @@
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
+  const motionClip=job=>usesFl2va(job) && job.spec.motionGuide==='landmarks-v1';
   const currentMotion=job=>usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
@@ -33,7 +34,7 @@
     el('GuideHint').hidden=!photoMotion();
     el('PoseTiming').hidden=photoMotion()!=='fl2va';
     el('GuideHint').textContent=photoMotion()==='fl2va'
-      ?'MiniMax H3 dan Pika Flex mengikuti gerak, mimik, dan kamera dari video. Foto menjadi acuan tampilan di setiap segmen. Detail video masih bisa ikut terbawa.'
+      ?'Foto menjadi acuan orang dan latar. Sebelum sewa, Vanta melacak gerakan, mimik dan kamera untuk membuat panduan tanpa gambar asli video. Gerak yang tertutup atau terlalu cepat bisa meleset.'
       :photoMotion()==='motion'
       ?'Vanta memakai foto yang sama di setiap segmen tanpa membuat deskripsi otomatis. Bentuk dan gerak subjek dari video menjadi panduan. Detail pakaian masih bisa terbawa. Unduhan tambahan 1,75 GB jika model belum tersedia.'
       :photoMotion()==='shape'
@@ -234,7 +235,7 @@
   function eligible(job) {
     const o=job.offer;
     // A restored quote must pass today's terms, just like a fresh response.
-    return matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
+    return (!usesFl2va(job) || motionClip(job)) && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
       Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
       o.gpuCount===1 && o.verified===true && o.cpuArch==='amd64' && o.gpuArch==='nvidia' &&
       Number.isFinite(o.computeCap) && o.computeCap>=800 && Number.isFinite(o.cuda) && o.cuda>=13 &&
@@ -344,7 +345,7 @@
         usd(Math.ceil(o.hour/6*10000)/10000)+' per 10 menit penuh). Vanta langsung meminta pelepasan GPU setelah MP4 diterima dan terverifikasi. Waktu persiapan juga termasuk dalam sewa.';
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
-        ['Subjek',usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
+        ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesFl2va(job)?[['Model','MiniMax H3 FL2VA · Pika Flex · Akatz V1.5'],
           ['Proses H3',job.spec.h3Segments+' segmen · 6 langkah per segmen'],
           ['Pose foto','Frame '+(job.spec.anchorFrame+1)+' pada 24 FPS · '+(job.spec.anchorFrame/24).toLocaleString('id-ID',{maximumFractionDigits:3})+' detik']]:
@@ -592,8 +593,16 @@
       }
       if(version!==inputVersion || !selected)return;
       const terms={...marketOptions,photoMotion:photoMotion(),...poseTerms(),includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
-      message('Feedback',renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
-      const job=await api('quotes','POST',terms);
+      message('Feedback',terms.photoMotion==='fl2va'?'Menyiapkan gerak tubuh, tangan dan wajah sebelum mencari GPU…':
+        renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
+      let job=await api('quotes','POST',terms);
+      while(terms.photoMotion==='fl2va' && job.state==='preparing_motion'){
+        if(version!==inputVersion || !selected)return;
+        message('Feedback','Vanta sedang memisahkan gerakan dari tampilan orang di video. GPU belum disewa.');
+        await new Promise(resolve=>setTimeout(resolve,800));
+        if(version!==inputVersion || !selected)return;
+        job=await api('quotes','POST',terms);
+      }
       if(version!==inputVersion || !selected)return;
       const target=job.photoTarget || job.spec;
       if(savedSource && target?.width && target?.height)

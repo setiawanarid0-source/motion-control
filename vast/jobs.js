@@ -304,13 +304,13 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     }
     return {...result,rejectedAskIds:skip};
   }
-  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires,autoExtend=false,rejectedAskIds}) {
+  function createQuote({id=randomUUID(),offer,choices,spec,graph,photo,video,motionClip,maxHour,maxBudget,maxMinutes,sourceId,mediaExpires,autoExtend=false,rejectedAskIds}) {
     const created=clock();
     const j={id,created,expires:Math.min(created+QUOTE_LIFE,mediaExpires ?? Infinity),state:'quoted',quoteVersion:1,
       ...(rejectedAskIds?.size?{rejectedAskIds:[...rejectedAskIds]}:{}),
       ...(currentMarket(spec) && autoExtend===true && maxHour==null && maxBudget==null?{autoExtend:true}:{}),
       pricing:PRICING_POLICY,spec,offer,choices,maxHour:maxHour ?? (spec.classMarket || maxBudget!=null?null:DEFAULT_MAX_HOUR),maxBudget,maxMinutes,sourceId,mediaExpires,
-      photo,video,resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
+      photo,video,...(motionClip?{motionClip}:{}),resultSource:'vast-comfy-v1',taskId:BigInt('0x'+randomBytes(9).toString('hex')).toString().padStart(22,'0'),
       label:'vanta-e3-'+id};
     return saveGraph(j,graph);
   }

@@ -1066,7 +1066,13 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
 for(const photoMotion of [false,true,'shape','motion','fl2va'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
-  const storage={ready:true,verify:async file=>file};
+  const storage={ready:true,verify:async file=>file,open:async key=>({body:Readable.from([key])})};
+  let builds=0;
+  const prepareMotion=async(src,spec)=>{
+    builds++;
+    return {key:'motion-only',source:src.video.sha256,sha256:hash('motion-only'),size:11,
+      version:'landmarks-v1',frames:spec.frames};
+  };
   const rentals=[];
   let token,hour=.53;
   const provider={
@@ -1076,7 +1082,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va'])test('cached Akat
     rent:async(o,_label,_url,bearer)=>{rentals.push([o.id,o.hour,o.disk,o.ram]);token=bearer;return 123;}
   };
   const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},
-    media:storage,results:storage,provider,encrypt:String,decrypt:String,watch:false,
+    media:storage,results:storage,provider,prepareMotion,encrypt:String,decrypt:String,watch:false,
     callbackRequest:(url,opts)=>fetch(url.replace('https://example.org/api/vast-worker',base+'/w'),opts)});
   // Simulate a source uploaded before the new selection screen was installed.
   const sourceId=randomUUID();
@@ -1115,6 +1121,23 @@ for(const photoMotion of [false,true,'shape','motion','fl2va'])test('cached Akat
       assert.equal((await order({...patch,refreshOnly})).status,409,JSON.stringify(patch));
   }
   const old=studio.jobs.get(first.id);
+  assert.equal(builds,pika?1:0);
+  if(pika){
+    assert.equal(first.motionClip,undefined);
+    assert.equal(first.spec.motionGuide,'landmarks-v1');
+    assert.equal(old.video.sha256,hash('video'));
+    const current=old.spec,clip=old.motionClip;
+    studio.jobs.save(old,{spec:{...current,motionGuide:undefined}});
+    assert.equal((await order()).status,410);
+    studio.jobs.save(old,{spec:current});
+    for(const motionClip of [undefined,{...clip,source:hash('other')},{...clip,sha256:hash('video')},
+                             {...clip,version:'earlier'},{...clip,frames:359}]){
+      studio.jobs.save(old,{motionClip});
+      assert.equal((await order()).status,409);
+    }
+    assert.deepEqual(rentals,[]);
+    studio.jobs.save(old,{motionClip:clip});
+  }
   if(!photoMotion){
     const current=old.spec;
     const earlier={...current};
@@ -1137,6 +1160,11 @@ for(const photoMotion of [false,true,'shape','motion','fl2va'])test('cached Akat
   assert.equal(accepted.status,202,await accepted.text());
   assert.deepEqual(rentals,[[42,.55,140,null]]);
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
+  assert.equal(manifest.video.sha256,hash(pika?'motion-only':'video'));
+  if(pika){
+    const response=await fetch(base+'/w/'+first.id+'/video',{headers:{Authorization:'Bearer '+token}});
+    assert.equal(await response.text(),'motion-only');
+  }
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
   const expected=pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
@@ -3917,7 +3945,9 @@ test('automatic deployments keep the approved runtime and instance, even before 
       callbackRequest:(u,init)=>fetch(u.replace('https://example.org',base),init)};
     let s=createVastStudio(opts);
     app.use(express.json());app.use('/api/vast-worker',(req,res,next)=>s.worker(req,res,next));
-    const j=s.jobs.createQuote({spec,graph,offer:gpu,choices:[gpu],maxMinutes:60,autoExtend:true,
+    const motionClip=mode==='fl2va'?{key:'protected',sha256:hash('protected'),size:9,frames:spec.frames,
+      version:'landmarks-v1',source:hash('video')}:undefined;
+    const j=s.jobs.createQuote({spec,graph,motionClip,offer:gpu,choices:[gpu],maxMinutes:60,autoExtend:true,
       photo:{sha256:hash('photo'),size:5},video:{sha256:hash('video'),size:5}});
     const folder=path.join(dataDir,'vast-e3',j.id),runtime=path.join(folder,'lease-runtime.json');
     fs.mkdirSync(runtime);
@@ -3938,6 +3968,7 @@ test('automatic deployments keep the approved runtime and instance, even before 
     const manifest=await first.json();
     assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
+    assert.equal(manifest.video.sha256,hash(mode==='fl2va'?'protected':'video'));
     for(const script of ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py']){
       const r=await request(script);
       assert.equal(r.status,200);
@@ -4047,6 +4078,9 @@ test('Pika FL2VA preserves every 24 fps source frame, one timed pose and the 60 
       assert.equal(spec.h3Segments,windows.length);
       assert.equal(spec.h3ModelFrames,windows.reduce((s,w)=>s+w.length,0));
       assert.equal(spec.anchorFrame,anchor);
+      assert.equal(spec.motionGuide,'landmarks-v1');
+      assert.deepEqual(g[24].inputs.video,['11',0]);
+      assert.equal(g[12].inputs.image,'photo.png');
       assert.equal(spec.originalE,undefined);
       assert.equal(spec.visualProfile,undefined);
       assert.equal(spec.photoEncoderBytes,0);
@@ -4072,6 +4106,8 @@ test('Pika FL2VA preserves every 24 fps source frame, one timed pose and the 60 
         assert.equal(g[b].inputs.start,w.offset);
         assert.equal(g[b].inputs.length,w.length);
         assert.equal(ref.ref_image_size,'match');
+        assert.deepEqual(g[b].inputs.source,['24',0]);
+        assert.match(ref.prompt,/person in <Picture 1>/);
         assert.equal(ref.length,w.length);
         assert.equal(g[b+6].class_type,'EmptyMiniMaxH3LatentAV');
         assert.equal(g[b+6].inputs.length,w.length);
@@ -4105,7 +4141,7 @@ test('Pika cannot borrow a different quote, drop its guide or weaken its model c
     frames:384,hasAudio:false});
   const {graph,spec}=fl2vaQuote(staged,280);
   for(const anchor of [null,'3',-1,384,8.1])assert.throws(()=>fl2vaQuote(staged,anchor));
-  for(const change of [{anchorFrame:0},{eProfile:'e-motion-trial-1'},{originalE:true},{modelBytes:0},
+  for(const change of [{motionGuide:undefined},{anchorFrame:0},{eProfile:'e-motion-trial-1'},{originalE:true},{modelBytes:0},
     {h3Segments:5},{revision:staged.spec.revision},{visualProfile:'e-visual-1'}])
     assert.throws(()=>fl2vaDelivery(graph,{...spec,...change}));
   for(const key of [1,2,3,10,22,1005,1011,1047,1088,490]){
@@ -4124,4 +4160,28 @@ test('FL2VA CPU validation uses the current deployed graph and exact six-file mo
   assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/fl2va-check.json','utf8')),{
     graph:fl2vaDelivery(graph,spec),spec,models:fl2vaModels.map(m=>m.path),memoryProfile:true
   });
+});
+
+
+import {clipCache,renderVideo} from '../vast/fl2va-guide.js';
+
+test('FL2VA preparation is shared across polls and fails closed without falling back to camera pixels',async()=>{
+  const spec={revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',motionGuide:'landmarks-v1',frames:175};
+  const src={video:{key:'input',sha256:hash('input')}};
+  const guide={key:'motion',source:src.video.sha256,sha256:hash('motion'),size:6,version:'landmarks-v1',frames:175};
+  let wake,attempts=0;
+  const clip=clipCache(async()=>{
+    if(++attempts===1)throw Error('tracking');
+    return new Promise(resolve=>{wake=resolve;});
+  },{},2);
+  await assert.rejects(clip(src,spec),/tracking/);
+  assert.deepEqual(await Promise.all([clip(src,spec),clip(src,spec)]),[null,null]);
+  wake(guide);
+  assert.deepEqual(await clip(src,spec),guide);
+  assert.deepEqual(await clip(src,{...spec,anchorFrame:30}),guide);
+  assert.equal(attempts,2);
+  assert.throws(()=>renderVideo({...src,spec}),/Panduan/);
+  assert.deepEqual(renderVideo({...src,spec,started:1,motionClip:guide}),guide);
+  assert.deepEqual(renderVideo({...src,spec:{...spec,motionGuide:undefined},started:1}),src.video);
+  assert.deepEqual(renderVideo({...src,spec:{revision:'other'}}),src.video);
 });

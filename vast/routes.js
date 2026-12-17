@@ -16,7 +16,8 @@ import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
-import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
+import {clipCache,prepareFl2vaClip,renderVideo} from './fl2va-guide.js';
+import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
 import { models, relayModels, motionModels, textureRevision, prepareMedia, compactGraph, revision, verifyOutput, restoreStagedMedia } from './workflow.js';
@@ -56,11 +57,12 @@ async function streamMedia(object, req, res) {
 }
 
 export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
-  prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
+  prepare=prepareMedia,prepareMotion=prepareFl2vaClip,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
   const provider=override || createVastProvider(getKey,request,()=>jobs.performanceHistory()), origin=trustedOrigin(env);
+  const motionFor=clipCache(prepareMotion,media);
   const viewers=new Set();
   function notifyHistory() {
     for(const res of viewers){
@@ -99,7 +101,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // Check both object receipts again without downloading the user's media.
     // The worker independently hashes the downloaded bytes before generation.
     try{
-      await Promise.all([j.photo,j.video].map(file=>{
+      await Promise.all([j.photo,renderVideo(j)].map(file=>{
         if(!(file?.size>0) || !/^[a-f0-9]{64}$/.test(file.sha256))throw Error();
         return media.verify(file);
       }));
@@ -127,7 +129,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
       graph:toRun,models:j.spec.revision===fl2vaRevision?fl2vaModels:j.spec.revision===revision?textureModels(toRun):
         [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
-      photo:{sha256:j.photo.sha256},video:{sha256:j.video.sha256}};
+      photo:{sha256:j.photo.sha256},video:{sha256:renderVideo(j).sha256}};
   }
   const runtime=leaseRuntime(dir,buildManifest);
   const jobs=createVastJobs({dir,provider,origin,watch,preflight,pinRuntime:runtime.pin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
@@ -289,6 +291,14 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
     const {spec,graph}=profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
+    let motionClip;
+    if(profile===fl2vaProfile){
+      motionClip=await motionFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
+      if(!motionClip)return res.status(202).json({state:'preparing_motion'});
+      jobs.source(src.id);
+      if(watch)console.info('Vanta FL2VA motion',JSON.stringify({guide:spec.motionGuide,frames:spec.frames,
+        body:motionClip.body,face:motionClip.face,hands:motionClip.hands}));
+    }
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
@@ -297,7 +307,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       return res.json({state:'no_match',maxHour:null,maxMinutes,alternatives,availability,
         photoTarget:{native1080:spec.native1080,photoWidth:spec.photoWidth,photoHeight:spec.photoHeight,width:spec.width,height:spec.height,requirements:spec.requirements}});
     }
-    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,rejectedAskIds,
+    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,motionClip,rejectedAskIds,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour:null,maxMinutes,autoExtend:true});
     if(watch){
       const scan=offer.comparison?.scan;
@@ -319,6 +329,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
+      if(guide==='fl2va' && selected.spec.motionGuide!==fl2vaMotion)
+        throw bad('Versi panduan FL2VA sudah berubah. Cari GPU lagi.',410);
       if(guide==='fl2va' && req.body.anchorFrame!==selected.spec.anchorFrame)
         throw bad('Waktu pose berubah. Cari GPU lagi.',409);
       if((req.body.photoMotion!==undefined || guide!==false) && req.body.photoMotion!==guide)
@@ -405,7 +417,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const j=req.vastJob, manifest=runtime.get(j), toRun=manifest.graph;
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===fl2vaRevision)console.info('Vanta FL2VA manifest',JSON.stringify({
-      job:j.id.slice(0,8),revision:j.spec.revision,anchor:j.spec.anchorFrame,segments:j.spec.h3Segments,
+      job:j.id.slice(0,8),revision:j.spec.revision,guide:j.spec.motionGuide,anchor:j.spec.anchorFrame,segments:j.spec.h3Segments,
       frames:j.spec.frames,padding:j.spec.h3Padding,models:manifest.models.length,sampler:toRun[9].inputs.sampler_name}));
     if(watch && j.spec.revision===revision)console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,caption:!!toRun[86],
@@ -414,7 +426,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     res.json(manifest);
   });
   for (const role of ['photo','video']) worker.get('/:id/'+role,async(req,res)=>{
-    await streamMedia(await media.open(req.vastJob[role].key,req.headers.range),req,res);
+    const file=role==='video'?renderVideo(req.vastJob):req.vastJob.photo;
+    await streamMedia(await media.open(file.key,req.headers.range),req,res);
   });
   worker.post('/:id/heartbeat',(req,res)=>{
     jobs.heartbeat(req.vastJob,req.body);
