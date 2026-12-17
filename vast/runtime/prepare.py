@@ -166,7 +166,7 @@ try:
         raise TimeoutError('Original E profile did not start')
     missing = (ports.keys() | {'RIFEInterpolation', 'VantaEVideo', 'VantaEWrite', 'VantaEJoin',
                                 'CheckpointLoaderSimple', 'CLIPTextEncode', 'SAM3_VideoTrack',
-                                'SAM3_TrackToMask', 'VantaEMotionGuide'}) - catalog.keys()
+                                'SAM3_TrackToMask', 'VantaEMotionGuide', 'VantaEShapeGuide'}) - catalog.keys()
     if missing:
         raise RuntimeError(f'Missing original E nodes: {missing}')
     for name, count in ports.items():
@@ -176,6 +176,7 @@ try:
         'SAM3_VideoTrack': {'model','images','conditioning','detection_threshold','max_objects','detect_interval'},
         'SAM3_TrackToMask': {'track_data','object_indices'},
         'VantaEMotionGuide': {'images','mask','previous'},
+        'VantaEShapeGuide': {'images','mask','previous'},
         'MiniMaxH3MotionContext': {'hold', 'geiru_drop', 'sound_release', 'context_latent'},
         'VHS_LoadVideo': {'video', 'force_rate', 'frame_load_cap', 'skip_first_frames'},
         'VHS_LoadAudioUpload': {'audio', 'start_time', 'duration'},
@@ -187,7 +188,7 @@ try:
             raise RuntimeError(f'Missing original E inputs at {name}: {missing}')
     for name, outputs in {'CheckpointLoaderSimple':['MODEL','CLIP'], 'CLIPTextEncode':['CONDITIONING'],
                           'SAM3_VideoTrack':['SAM3_TRACK_DATA'], 'SAM3_TrackToMask':['MASK'],
-                          'VantaEMotionGuide':['IMAGE','MASK']}.items():
+                          'VantaEMotionGuide':['IMAGE','MASK'], 'VantaEShapeGuide':['IMAGE','MASK']}.items():
         assert catalog[name]['output'][:len(outputs)] == outputs, name
     print('Original E CPU startup and output slots verified for', len(ports), 'node classes')
 finally:
@@ -253,6 +254,13 @@ with tempfile.TemporaryDirectory() as tmp, torch.inference_mode():
     assert torch.equal(torch.cat([first,first[-1:]])[:count],first)
     assert torch.isfinite(first).all() and rest.min() >= 0 and rest.max() <= 1
     print('Original E motion guide verified with SAM3 masks and native VHS frames on CPU')
+    shape = compact.VantaEShapeGuide()
+    posed, prev = shape.guide(video, tracked)
+    extra, _ = shape.guide(expected['1'], torch.zeros_like(tracked), previous=prev)
+    assert posed.shape == video.shape and torch.equal(extra[:5], posed[-5:])
+    assert torch.equal(extra[5:], rest[5:]) and torch.equal(posed[...,0], posed[...,2])
+    assert torch.isfinite(posed).all() and posed.min() >= 0 and posed.max() <= 1
+    print('E shape guide CPU ports and exact overlap verified')
     # Validate port types on the production ComfyUI code without queueing.
     check_graph = {key: graph[key] for key in ('0', '1')}
     for i in ('0', '1'):

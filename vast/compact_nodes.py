@@ -534,7 +534,44 @@ def _motion_planes(images, masks, previous=None):
     return planes
 
 
+def _shape_planes(images, masks, previous=None):
+    """Keep the photo guide intact. Add a coarse luminance band only inside
+    the subject so a held pose retains internal position cues. All processing
+    is per frame on the CPU. No raw frame goes to H3 or to the logs.
+    """
+    import numpy as np
+    from PIL import Image, ImageFilter
+    planes = _motion_planes(images, masks, previous)
+    n, h, w = planes.shape
+    scale = max(w, h) / 640.0
+    fine = ImageFilter.GaussianBlur(max(1.0, 4 * scale))
+    coarse = ImageFilter.GaussianBlur(max(2.0, 24 * scale))
+    start = 5 if previous is not None else 0
+    usable = changed = 0
+    for i, frame in enumerate(images):
+        if i < start:
+            continue  # these five outputs already contain the previous correction
+        alpha = np.clip(masks[i], 0, 1).astype(np.float32, copy=False)
+        if not .001 < alpha.mean() < .999:
+            continue
+        usable += 1
+        y = frame[..., 0]*.299 + frame[..., 1]*.587 + frame[..., 2]*.114
+        # Neutralize the outside BEFORE either blur to avoid projecting the
+        # driving background onto the subject near their outline.
+        y = .5 + alpha * (y - .5)
+        base = Image.fromarray(np.clip(y*255+.5, 0, 255).astype(np.uint8))
+        band = np.asarray(base.filter(fine), dtype=np.float32) - np.asarray(base.filter(coarse), dtype=np.float32)
+        np.clip(band, -90, 90, out=band)
+        band *= alpha * (.5 / 255)
+        np.clip(planes[i] + band, 0, 1, out=planes[i])
+        changed += int(np.max(np.abs(band)) >= 1/255)
+    print('VANTA_SHAPE_COUNTS', n - start, usable, changed, flush=True)
+    return planes
+
+
 class VantaEMotionGuide:
+    build = staticmethod(_motion_planes)
+
     @classmethod
     def INPUT_TYPES(cls):
         return {'required': {'images': ('IMAGE',), 'mask': ('MASK',)},
@@ -549,11 +586,15 @@ class VantaEMotionGuide:
         import torch
         def cpu(tensor):
             return tensor.detach().to(device='cpu', dtype=torch.float32).numpy()
-        planes = torch.from_numpy(_motion_planes(cpu(images), cpu(mask),
-                                                None if previous is None else cpu(previous)))
+        overlap = None if previous is None else cpu(previous)
+        planes = torch.from_numpy(self.build(cpu(images), cpu(mask), overlap))
         # H3 accepts a three-channel image. Expand without allocating three
         # copies here. The next node assembles the padded batch as usual.
         return planes.unsqueeze(-1).expand(-1, -1, -1, 3), planes[-5:].clone()
+
+
+class VantaEShapeGuide(VantaEMotionGuide):
+    build = staticmethod(_shape_planes)
 
 
 class VantaEWrite:
@@ -718,6 +759,7 @@ NODE_CLASS_MAPPINGS = {'VantaEDriver':VantaEDriver,'VantaEWindow':VantaEWindow,
 
 if os.environ.get('VANTA_ORIGINAL_E') == '1':
     NODE_CLASS_MAPPINGS['VantaEMotionGuide'] = VantaEMotionGuide
+    NODE_CLASS_MAPPINGS['VantaEShapeGuide'] = VantaEShapeGuide
     NODE_CLASS_MAPPINGS.update(VantaEWrite=VantaEWrite, VantaEJoin=VantaEJoin, VantaEVideo=VantaEVideo)
     # Port 0 only. E's template uses decimal constants here. Never evaluate expressions.
     NODE_CLASS_MAPPINGS['MathExpression|pysssss'] = VantaOriginalESeed

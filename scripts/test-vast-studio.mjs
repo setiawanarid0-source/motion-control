@@ -1038,7 +1038,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-for(const photoMotion of [false,true])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
+for(const photoMotion of [false,true,'shape'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file};
@@ -1065,6 +1065,7 @@ for(const photoMotion of [false,true])test('cached Akatz upload with 16 GB and a
   const post=(route,patch)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...patch})});
   assert.equal((await post('quotes',{sourceId,photoMotion:'true'})).status,400);
+  assert.equal((await post('quotes',{sourceId,photoMotion:'e-shape-motion-1'})).status,400);
   const quote=await post('quotes',{sourceId,photoMotion,eProfile:'e-short-tail-1'});
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
@@ -1072,7 +1073,8 @@ for(const photoMotion of [false,true])test('cached Akatz upload with 16 GB and a
   assert.equal(source.spec.classMarket,undefined);
   assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
   const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,photoMotion,...patch});
-  assert.equal((await order({photoMotion:!photoMotion})).status,409);
+  for(const wrong of [true,false,'shape','invalid'].filter(v=>v!==photoMotion))
+    assert.equal((await order({photoMotion:wrong})).status,409);
   if(photoMotion)assert.equal((await order({photoMotion:undefined})).status,409);
   assert.deepEqual(rentals,[]);
   for(const refreshOnly of [true,false]){
@@ -1095,7 +1097,7 @@ for(const photoMotion of [false,true])test('cached Akatz upload with 16 GB and a
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  const expected=textureQuote({graph,spec},photoMotion?'e-photo-motion-1':'original');
+  const expected=textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.deepEqual(manifest.graph,textureDelivery(expected.graph,expected.spec,true));
   assert.deepEqual(manifest.models,photoMotion?[...models,samModel]:models);
@@ -3716,6 +3718,20 @@ test('photo motion isolates every video edge before padding and reuses the exact
       const staged=texturePlan({...directInputs,frames,hasAudio});
       const expected=structuredClone(staged.graph);
       const {graph:g,spec}=textureQuote(staged,'e-photo-motion-1');
+      const shape=textureQuote(staged,'e-shape-motion-1');
+      const changed=structuredClone(g);
+      let guides=0;
+      for(const n of Object.values(changed))if(n.class_type==='VantaEMotionGuide'){
+        n.class_type='VantaEShapeGuide';
+        guides++;
+      }
+      assert.equal(guides,spec.h3Segments);
+      assert.deepEqual(shape.graph,changed);
+      assert.deepEqual(shape.spec,{...spec,eProfile:'e-shape-motion-1'});
+      assert.deepEqual(textureModels(shape.graph),textureModels(g));
+      assert.deepEqual(textureDelivery(shape.graph,shape.spec),changed);
+      assert.throws(()=>textureDelivery(g,shape.spec));
+      assert.throws(()=>textureDelivery(shape.graph,spec));
       assert.equal(spec.motionBytes,photoEncoderBytes+samModel.bytes);
       assert.deepEqual(textureModels(g),[...models,samModel]);
       assert.equal(g.e_sam.inputs.ckpt_name,samModel.path.split('/').at(-1));

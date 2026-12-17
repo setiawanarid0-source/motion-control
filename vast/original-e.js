@@ -20,7 +20,8 @@ export function texturePlan(inputs){
 // Run SAM on real frames only. The pre-existing padding then repeats
 // the final protected frame, never a frame from the original RGB loader.
 export const photoMotionProfile='e-photo-motion-1';
-function protectAppearance(graph,segments,spec){
+export const shapeMotionProfile='e-shape-motion-1';
+function protectAppearance(graph,segments,spec,guideClass){
   const text=graph[87].inputs;
   if(!equal(text.string_b,['86',0]) || !equal(graph[86].inputs.image,['30',0]))throw invalid();
   text.string_a='Use the grayscale motion guide only for movement. Take all colors, lighting, clothing and scenery from <Picture 1>. '+text.string_a;
@@ -37,7 +38,7 @@ function protectAppearance(graph,segments,spec){
     graph[track]={class_type:'SAM3_VideoTrack',inputs:{images:raw,model:['e_sam',0],
       conditioning:['e_person',0],detection_threshold:0.5,max_objects:1,detect_interval:2}};
     graph[mask]={class_type:'SAM3_TrackToMask',inputs:{track_data:[track,0],object_indices:''}};
-    graph[guide]={class_type:'VantaEMotionGuide',inputs:{images:raw,mask:[mask,0],
+    graph[guide]={class_type:guideClass,inputs:{images:raw,mask:[mask,0],
       ...(previous?{previous:[previous,1]}:{})}};
     batch.image1=[guide,0];
     last.image=[guide,0];
@@ -63,8 +64,8 @@ function compile(inputs,profile){
     output_frames:spec.outputFrames,audio:spec.hasAudio,crf,model_name:rife.model_name,batch_size:rife.batch_size}};
   if(profile!==undefined){
     spec.eProfile=profile;
-    if(profile===photoMotionProfile){
-      protectAppearance(graph,segments,spec);
+    if(profile===photoMotionProfile || profile===shapeMotionProfile){
+      protectAppearance(graph,segments,spec,profile===shapeMotionProfile?'VantaEShapeGuide':'VantaEMotionGuide');
     }else if(profile==='e-no-caption-1'){
       // Keep the same visual references, seed and performance instructions.
       // Disconnect only the generated description and its literal introduction.
