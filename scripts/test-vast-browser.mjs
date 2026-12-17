@@ -131,7 +131,15 @@ app.post('/api/vast/jobs/:id/generate',express.json(),async(req,res)=>{
     q.choices=[q.offer];
     return res.json(q);
   }
-  assert.equal(req.body.quoteVersion,2);assert.equal(req.body.offerId,77);
+  if(generateMode==='refused'){
+    assert.equal(req.body.quoteVersion,2);assert.equal(req.body.offerId,77);
+    q.quoteVersion=3;
+    q.notice='Vast.ai menolak permintaan sewa ini (400 invalid_args). Tinjau penawaran baru sebelum menekan Generate.';
+    q.offer={...q.offer,id:78,machineId:789};
+    q.choices=[q.offer];
+    return res.json({...q,started:null,billedMs:0,estimatedRental:0});
+  }
+  assert.equal(req.body.quoteVersion,3);assert.equal(req.body.offerId,78);
   rentals.push(req.params.id);
   const j={...quotes.find(q=>q.id===req.params.id),started:Date.now(),state:'boot',instance:123,billedMs:0,estimatedRental:0,rentalWindowMs:3600000};
   jobs.push(j);
@@ -429,6 +437,19 @@ try{
   await choose(32);
   assert.match(await page.locator('#vastGpuName').innerText(),/GPU pengganti/);
   assert.ok(await generate.isEnabled());
+  // A definite refusal must show the refreshed quote, not a failed video,
+  // a preselected replacement or an automatic retry.
+  generateMode='refused';
+  await generate.click();
+  await page.locator('#vastList input[value="78"]').waitFor();
+  assert.match(await feedback.innerText(),/GPU belum disewa.*400 invalid_args.*Tinjau/);
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  assert.equal(await page.locator('#vastList input[value="77"]').count(),0);
+  assert.ok(await generate.isHidden());
+  assert.ok(await page.locator('#vastHistoryLink').isHidden());
+  assert.equal(generationRequests,2);assert.equal(rentals.length,0);assert.equal(uploads.length,2);
+  await choose(32);
+  await page.locator('#vastGenerate:enabled').waitFor();
   generateMode='error';
   await page.locator('#vastGenerate').click();
   await page.getByText(/Pemeriksaan Vast.ai gagal/).waitFor();
@@ -445,7 +466,7 @@ try{
   assert.match(await feedback.innerText(),/GPU #123 sudah dilepas.*Belum ada MP4/);
   jobs[0]=rentalSnapshot;
   await page.evaluate(()=>window.vantaVast.refresh());
-  assert.equal(generationRequests,3);
+  assert.equal(generationRequests,4);
   await page.setViewportSize({width:1280,height:900});
   assert.deepEqual(rentals,['offer-2']);
   await page.locator('#vastJob summary').click();

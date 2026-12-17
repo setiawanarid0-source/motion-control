@@ -1,4 +1,6 @@
 import test from 'node:test';
+import {randomUUID} from 'node:crypto';
+import {fl2vaQuote} from '../vast/fl2va.js';
 import {execFileSync} from 'node:child_process';
 import {bootstrap} from '../vast/startup.js';
 import {mkdtempSync,rmSync} from 'node:fs';
@@ -8,7 +10,7 @@ import {createVastJobs} from '../vast/jobs.js';
 import {texturePlan} from '../vast/original-e.js';
 import assert from 'node:assert/strict';
 import {createVastProvider,offerInfo,findGpuOptions,needs,fitsBudget,rentalWindowMs} from '../vast/provider.js';
-import {fitsPhotoHardware} from '../vast/photo-grid.js';
+import {fitsPhotoHardware,photoRequirements} from '../vast/photo-grid.js';
 import {gpuBands,vramClass} from '../vast/gpu-market.js';
 
 function akatzPlan(overrides={}){
@@ -707,14 +709,13 @@ test('400/3471 shortens only the command after new approval, with identical Pyth
   await next.generate(saved,saved.quoteVersion,false,42);assert.equal(puts.length,2);
 });
 
-test('unknown and field-specific rejections retain safe codes, never raw provider data or a second order',async t=>{
+test('account and field-specific rejections retain safe codes, never raw provider data or a second order',async t=>{
   const warnings=[];
   t.mock.method(console,'warn',(...args)=>warnings.push(args));
   for(const [msg,expected] of [
     ['error 400/3899: Invalid args: env fixture-secret',/env .*400\/3899/],
-    ['error 403/3467: Invalid args: id fixture-secret',/400 invalid_args/],
-    ['prefix error 400/3467: fixture-secret',/400 invalid_args/],
-    ['error 400/3601: fixture-secret',/400\/3601/],
+    ['error 403/3586: fixture-secret',/akun.*403\/3586/],
+    ['proxy: error 400/3899: Invalid args: label fixture-secret',/label .*400\/3899/],
   ]){
     const {jobs,j,puts,reads}=await rentalFixture(t,()=>badArgs(msg));
     await jobs.generate(j,1,false,42);
@@ -724,6 +725,100 @@ test('unknown and field-specific rejections retain safe codes, never raw provide
     assert.doesNotMatch(JSON.stringify([j,jobs.publicJob(j),warnings]),/fixture-secret|VANTA_JOB_TOKEN/);
   }
   assert.match(JSON.stringify(warnings),/3899/);
+});
+
+test('wrapped and unrecognized invalid_args retire the exact ask without replay, including after restart',async t=>{
+  const warnings=[];
+  t.mock.method(console,'warn',(...args)=>warnings.push(args));
+  for(const [msg,issue,expected] of [
+    ['prefix error 400/3467: fixture-secret','invalidOffer',/400\/3467/],
+    ['error 403/3467: Invalid args: id fixture-secret','unspecifiedRejection',/403\/3467/],
+    ['error 400/3601: fixture-secret','unspecifiedRejection',/400\/3601/],
+    ['error 404/3603: no_such_ask fixture-secret','invalidOffer',/404\/3603/],
+    ['error 410/3907: no_such_ask fixture-secret','invalidOffer',/410\/3907/],
+    ['gateway 400/3899 - fixture-secret','unspecifiedRejection',/400\/3899/],
+    ['fixture-secret 999/0000','unspecifiedRejection',/400 invalid_args/],
+    ['errors 400/3471 and 400/3467 fixture-secret','unspecifiedRejection',/400 invalid_args/]
+  ]){
+    const {jobs,j,puts,reads,restart}=await rentalFixture(t,()=>badArgs(msg));
+    await Promise.all([jobs.generate(j,1,false,42),jobs.generate(j,1,false,42)]);
+    assert.equal(j.state,'quoted');assert.equal(j.quoteVersion,2);
+    assert.equal(j.lastRejection.issue,issue);
+    assert.equal(j.lastRejection.detailSource,'msg');
+    assert.equal(jobs.publicJob(j).billedMs,0);assert.match(j.notice,expected);
+    assert.ok(!j.started && !j.tokenHash && !j.instance && !j.shortCommand);
+    assert.deepEqual(j.choices.map(o=>o.id),[77]);
+    assert.equal(reads.length,3);assert.equal(puts.length,1);
+    const fresh=restart(),saved=fresh.get(j.id);
+    await assert.rejects(fresh.generate(saved,1,false,42),{status:409});
+    await assert.rejects(fresh.generate(saved,2,false,42),{status:409});
+    assert.equal(puts.length,1);
+    assert.doesNotMatch(JSON.stringify([j,jobs.publicJob(j),warnings]),/fixture-secret|VANTA_JOB_TOKEN/);
+  }
+});
+
+test('FL2VA refuses a 32 GB ask, preserves 175 frames and pose, requires fresh approval and never auto-rents',async t=>{
+  const {jobs,fleet,puts,restart}=await rentalFixture(t,n=>n===1?
+    badArgs('Vast gateway: error 404/3603: no_such_ask'):Response.json({success:true,new_contract:505}));
+  const plan=fl2vaQuote(texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,
+    frames:175,hasAudio:true}),18);
+  plan.spec.requirements=photoRequirements(plan.spec);
+  fleet.push(row(81,32560,.89,{gpu_name:'RTX 5090'}),row(82,32560,.94,{gpu_name:'RTX 5090'}));
+  const o=await jobs.marketOptions('saved',plan.spec,60);
+  const j=jobs.createQuote({...plan,...o,autoExtend:true,maxMinutes:60,sourceId:'saved',photo:{key:'kept'},video:{key:'same'}});
+  const graph=jobs.graph(j);
+  await jobs.generate(j,1,false,81);
+  assert.deepEqual(puts.map(x=>x.id),[81]);
+  assert.equal(j.lastRejection.messageCode,'404/3603');assert.equal(j.lastRejection.offerId,81);
+  assert.deepEqual(j.choices.map(x=>x.id),[42,82]);
+  assert.equal(j.spec.eProfile,'e-fl2va-1');assert.equal(j.spec.frames,175);assert.equal(j.spec.anchorFrame,18);
+  assert.deepEqual(jobs.graph(j),graph);
+  assert.equal(jobs.publicJob(j).estimatedRental,0);
+  const next=restart(),saved=next.get(j.id);
+  assert.equal(saved.sourceId,'saved');assert.equal(saved.photo.key,'kept');assert.equal(saved.video.key,'same');
+  await assert.rejects(next.generate(saved,1,false,81),{status:409});
+  assert.equal(puts.length,1);
+  await next.generate(saved,2,false,82);
+  assert.deepEqual(puts.map(x=>x.id),[81,82]);assert.equal(saved.instance,505);
+  assert.equal(saved.deadline-saved.started,3600000);
+});
+
+test('a pre-fix refused offer with a recorded ID is also excluded for re-uploads of both original files',async t=>{
+  const {jobs,j,puts,restart}=await rentalFixture(t,()=>assert.fail('unexpected rental'));
+  const photo={sha256:'1'.repeat(64)},video={sha256:'2'.repeat(64)};
+  jobs.save(j,{photo,video,state:'failed',started:Date.now()-3000,releasedAt:Date.now()-2000,
+    error:'Vast.ai menolak pengaturan sewa (400 invalid_args).',definitelyRejected:true,
+    lastRejection:{code:'invalid_args',issue:'invalidRequest',status:400,at:Date.now()-2100,
+      offerId:42,machineId:142,shortCommand:false,detailSource:'msg'}});
+  const again=jobs.createSource({...akatzPlan(),id:randomUUID(),photo,video});
+  const other=jobs.createSource({...akatzPlan(),id:randomUUID(),photo,video:{sha256:'3'.repeat(64)}});
+  const next=restart(),saved=next.get(j.id),before=JSON.stringify(saved);
+  for(const id of ['media',again.id]){
+    const q=await next.marketOptions(id,j.spec,60);
+    assert.equal(q.offer.id,77);assert.deepEqual([...q.rejectedAskIds],[42]);
+  }
+  assert.equal((await next.marketOptions(other.id,j.spec,60)).offer.id,42);
+  assert.equal(JSON.stringify(saved),before);
+  next.save(saved,{lastRejection:{...saved.lastRejection,at:Date.now()-600000}});
+  assert.equal((await next.marketOptions(again.id,j.spec,60)).offer.id,77);
+  assert.equal(puts.length,0);
+});
+
+test('a wrapped length limit, a field and a contract use separate handling',async t=>{
+  for(const [payload,state,issue] of [
+    [{msg:'proxy: '+tooLong},'quoted','commandLength'],
+    [{msg:'wrapper 400/3471: fixture-secret',instance_id:99},'reconcile',undefined],
+    [{msg:'403/3586: fixture-secret',new_contract:77},'reconcile',undefined],
+    [{msg:'gateway: error 400/3899: Invalid args: disk fixture-secret'},'failed','invalidRequest'],
+    [{msg:'unclassified 400/3899',detail:'Invalid args: env fixture-secret'},'failed','invalidRequest']
+  ]){
+    const {jobs,j,puts}=await rentalFixture(t,()=>badArgs(undefined,payload));
+    await jobs.generate(j,1,false,42);
+    assert.equal(j.state,state);assert.equal(j.lastRejection?.issue,issue);
+    assert.equal(!!j.shortCommand,issue==='commandLength');
+    assert.equal(puts.length,1);
+    assert.doesNotMatch(JSON.stringify([j,jobs.publicJob(j)]),/fixture-secret/);
+  }
 });
 
 test('contradictory and unreadable rental replies preserve the original label until confirmed',async t=>{

@@ -393,33 +393,49 @@ function launchArgs(viaEnv) {
 function invalidRental(data) {
   const details=['msg','message','detail'].map(key=>{
     const text=typeof data[key]==='string'?data[key].slice(0,512).trim():'';
-    const subcode=/^(?:error\s+)?400\/(\d{4}):/i.exec(text)?.[1];
-    const description=text.replace(/^(?:error\s+)?400\/\d{4}:\s*/i,'');
+    // A gateway may prepend context, omit the colon, or wrap an unavailable
+    // ask in an HTTP 400. Only interpret a single, bounded numeric diagnostic.
+    const codes=[...text.matchAll(/\b(400|403|404|410)\/(\d{4})\b/g)];
+    const code=codes.length===1?codes[0]:undefined;
+    const subcode=code?.[1]==='400'?code[2]:undefined;
+    const messageCode=code && !subcode?code[0]:undefined;
+    const description=subcode?text.slice(code.index+code[0].length).replace(/^[\s:–-]+/,''):text;
     const field=/^invalid args:\s*['"]?(id|args|env|disk|image|label|runtype|target_state|cancel_unavail)['"]?(?=\s|:|$)/i.exec(description)?.[1]?.toLowerCase();
-    return {key,subcode,field,lengthError:/^invalid args:\s*len\(args\)\s*>/i.test(description),
-      embeddedCode:/\b\d{3}\/\d{4}\b/.test(text),present:!!text};
+    return {key,subcode,messageCode,field,lengthError:/^invalid args:\s*len\(args\)\s*>/i.test(description),present:!!text};
   });
-  const detail=details.find(d=>d.subcode || d.field || d.lengthError) || details.find(d=>d.present);
-  const {subcode,field}=detail || {};
-  const ref=subcode?'400/'+subcode:'400 invalid_args';
+  // A specific restriction takes precedence over a generic wrapper. Never
+  // infer a command limit from a 403, a prefix alone or an unrelated number.
+  const detail=details.find(d=>d.messageCode==='403/3586') ||
+    details.find(d=>d.field || d.lengthError || ['3467','3471'].includes(d.subcode) ||
+      ['404/3603','410/3907'].includes(d.messageCode)) ||
+    details.find(d=>d.subcode || d.messageCode) || details.find(d=>d.present);
+  const {subcode,messageCode,field}=detail || {};
+  const ref=subcode?'400/'+subcode:messageCode || '400 invalid_args';
   let issue='invalidRequest', reason='Vast.ai menolak pengaturan sewa';
-  if(subcode==='3467' || (!subcode && field==='id')){
+  if(messageCode==='403/3586'){
+    issue='accountRestriction';
+    reason='Vast.ai membatasi akun ini untuk menyewa mesin milik sendiri';
+  }else if(messageCode==='404/3603' || messageCode==='410/3907'){
+    issue='invalidOffer';
+    reason='Penawaran yang dipilih sudah tidak tersedia di Vast.ai';
+  }else if(subcode==='3467' || (!subcode && !messageCode && field==='id')){
     issue='invalidOffer';
     reason='Vast.ai menolak ID penawaran ini';
-  }else if(subcode==='3471' || (!subcode && detail?.lengthError)){
+  }else if(subcode==='3471' || (!subcode && !messageCode && detail?.lengthError)){
     issue='commandLength';
     reason='Perintah awal melebihi batas panjang Vast.ai';
   }else if(field){
     reason+=' untuk parameter '+field;
-  }else if(!subcode && !details.some(d=>d.embeddedCode)){
-    // checkRentReply has ruled out an ambiguous lease. Generic text and a
-    // missing success flag are both possible. Do not infer a stale ask.
+  }else{
+    // checkRentReply already excluded contradictory contract information.
+    // Unrecognized text (even a code) cannot turn a definite refusal into
+    // a started render. Invalidate the ask and require a new selection.
     issue='unspecifiedRejection';
     reason=detail?'Vast.ai menolak permintaan sewa ini':
       'Vast.ai menolak permintaan sewa tanpa menyebutkan parameternya';
   }
   return Object.assign(Error(reason+' ('+ref+').'),{status:400,providerStatus:400,
-    providerCode:'invalid_args',providerSubcode:subcode,providerIssue:issue,
+    providerCode:'invalid_args',providerSubcode:subcode,providerMessageCode:messageCode,providerIssue:issue,
     providerField:field,detailSource:detail?.key || 'none'});
 }
 

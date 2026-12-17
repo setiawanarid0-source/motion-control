@@ -206,16 +206,34 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       throw bad('Masa simpan referensi berakhir. Pilih kembali foto dan video.',410);
     return record;
   }
+  function sameReferences(j,sourceId) {
+    if(!sourceId || j.state==='source')return false;
+    if(j.sourceId===sourceId)return true;
+    // A re-upload can have a new source ID. Match both verified digests, never filenames.
+    const src=jobs.get(sourceId);
+    return Boolean(src?.photo?.sha256 && src.video?.sha256 &&
+      j.photo?.sha256===src.photo.sha256 && j.video?.sha256===src.video.sha256);
+  }
+  function pastGenericRefusal(j) {
+    const r=j?.lastRejection;
+    return j?.definitelyRejected && !j.instance && r?.issue==='invalidRequest' &&
+      r.code==='invalid_args' && r.status===400 && !r.field && !r.subcode &&
+      (!r.offerId || r.offerId===j.offer?.id) &&
+      j.error==='Vast.ai menolak pengaturan sewa (400 invalid_args).';
+  }
   // A new search creates another quote ID. Keep the declined ask out of
   // fresh searches for the same source for just one normal quote lifetime.
   function rejectedOffers(sourceId) {
     const skip=new Set(),cutoff=clock()-QUOTE_LIFE;
     if(!sourceId)return skip;
     for(const j of jobs.values()){
-      if(j.sourceId!==sourceId || !currentMarket(j.spec) || j.instance)continue;
+      if(!sameReferences(j,sourceId) || !currentMarket(j.spec) || j.instance)continue;
       const r=j.lastRejection;
-      if(r?.at>cutoff && j.rejectedAskIds?.includes(r.offerId))
+      if(!(r?.at>cutoff))continue;
+      if(j.rejectedAskIds?.includes(r.offerId))
         for(const id of j.rejectedAskIds)skip.add(id);
+      // Before this fix, wrapped messages bypassed the skip list altogether.
+      if(pastGenericRefusal(j) && r.offerId)skip.add(r.offerId);
     }
     return skip;
   }
@@ -276,11 +294,9 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     // and only when it still leaves a valid choice in the same VRAM class.
     let last;
     for(const j of jobs.values()){
-      if(j.sourceId===sourceId && currentMarket(j.spec) && (!last || j.created>last.created))last=j;
+      if(sameReferences(j,sourceId) && currentMarket(j.spec) && (!last || j.created>last.created))last=j;
     }
-    if(last?.definitelyRejected && !last.instance && last.lastRejection?.issue==='invalidRequest' &&
-       !last.lastRejection.offerId && last.error==='Vast.ai menolak pengaturan sewa (400 invalid_args).' &&
-       result.choices?.some(o=>o.id===last.offer?.id)){
+    if(pastGenericRefusal(last) && result.choices?.some(o=>o.id===last.offer?.id)){
       skip.add(last.offer.id);
       const alternative=await options();
       if(alternative.choices?.some(o=>o.vramClass===last.offer.vramClass))result=alternative;
@@ -479,12 +495,15 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       }
       const invalid=e.providerStatus===400 && e.providerCode==='invalid_args';
       const rejection=invalid ? {status:400,code:'invalid_args',subcode:e.providerSubcode,issue:e.providerIssue,
-        field:e.providerField,detailSource:e.detailSource,offerId:offer.id,
+        field:e.providerField,messageCode:e.providerMessageCode,detailSource:e.detailSource,offerId:offer.id,
         machineId:Number.isSafeInteger(offer.machineId)?offer.machineId:undefined,
         shortCommand:!!j.shortCommand,at:clock()} : null;
       if(rejection)console.warn('Vanta Akatz rental rejected',JSON.stringify({job:j.id.slice(0,8),...rejection}));
       const unavailable=[404,410].includes(e.providerStatus);
-      const refresh=market && invalid && ['invalidOffer','unspecifiedRejection'].includes(e.providerIssue);
+      // A definite refusal without an actionable parameter is safe to
+      // re-quote. Reconciliation, account and field failures stay separate.
+      const generic=e.providerIssue==='invalidRequest' && !e.providerField && !e.providerSubcode;
+      const refresh=market && invalid && (generic || ['invalidOffer','unspecifiedRejection'].includes(e.providerIssue));
       const shorten=market && invalid && e.providerIssue==='commandLength' && !j.shortCommand;
       if (j.state==='renting' && (unavailable || refresh || shorten)) {
         const reason=unavailable?'Vast.ai mengonfirmasi GPU sudah tidak tersedia.':
