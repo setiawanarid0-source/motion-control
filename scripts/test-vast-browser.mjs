@@ -911,7 +911,24 @@ try{
   await reuse.click();
   await retry.locator('#vastFeedback').filter({hasText:'Masa simpan'}).waitFor();
   assert.ok(await retry.locator('#vastSearch').isDisabled());
+  // A late receipt must not overwrite a newly selected file.
   await retry.reload();
+  let finishReceipt;
+  const delayed=new Promise(resolve=>{finishReceipt=resolve;});
+  await retry.route('**/api/vast/sources/*',async r=>{await delayed;await r.continue();},{times:1});
+  const readStarted=retry.waitForRequest('**/api/vast/sources/*');
+  await reuse.click();
+  await readStarted;
+  await retry.locator('#referenceImage').setInputFiles({name:'different.png',mimeType:'image/png',buffer:Buffer.from(photoFixture,'base64')});
+  finishReceipt();
+  await retry.locator('#vastGuide:enabled').waitFor();
+  assert.match(await retry.locator('#imagePreview').innerText(),/different.png/);
+  assert.equal(await retry.locator('#vastSavedSource').textContent(),'');
+  assert.equal(await retry.locator('#vastGuide').inputValue(),'original');
+  assert.ok(await reuse.isHidden() && await retry.locator('#vastSearch').isDisabled());
+  await retry.reload();
+  await reuse.waitFor();
+  assert.ok(await retry.locator('#vastControls').evaluate(n=>n.scrollWidth<=n.clientWidth+1));
   await reuse.click();
   await retry.locator('#vastSearch:enabled').waitFor();
   assert.ok(await reuse.isHidden());
