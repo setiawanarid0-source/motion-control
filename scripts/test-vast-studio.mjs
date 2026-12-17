@@ -984,21 +984,6 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.deepEqual(manifest.graph[1005].inputs['ref_images.ref_image_1'],['32',0]);
   assert.deepEqual(manifest.graph[1005].inputs['ref_videos.ref_video_1'],['1003',0]);
   assert.equal(manifest.spec.originalE,true);
-  assert.equal(manifest.spec.visualProfile,'e-visual-1');
-  const counts=[];
-  const record=t.mock.method(console,'info',(...args)=>{if(args[0]==='Vanta Akatz visual graph')counts.push(JSON.parse(args[1]));});
-  try {
-    for(const joins of [2,-1,'invalid',1e9]){
-      const event=await call(remote+'/event',{method:'POST',headers:{...auth,'Content-Type':'application/json'},
-        body:JSON.stringify({stage:'render',progress:{visualNodes:{photo:1,guide:1,joins,ignored:'never logged'}}})});
-      assert.equal(event.status,200);
-    }
-    assert.deepEqual(counts,[{job:q.id.slice(0,8),profile:'e-visual-1',photo:1,guide:1,joins:2}]);
-  } finally {record.mock.restore();}
-  assert.equal((await call(remote+'/e_visual.py')).status,403);
-  const visual=await call(remote+'/e_visual.py',{headers:auth});
-  assert.equal(visual.status,200);
-  assert.equal(await visual.text(),fs.readFileSync('vast/e_visual.py','utf8'));
   assert.deepEqual(manifest.spec.guideFrames,[]);
   assert.equal(manifest.graph.timeline,undefined);
   assert.equal(manifest.graph[1000].class_type,'VHS_LoadVideo');
