@@ -796,6 +796,10 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         mode = guide_mode(manifest)
+        if original_e(manifest) or fl2va(manifest):
+            download(REMOTE + '/workflow_inputs.py', node_dir / 'workflow_inputs.py', private=True)
+            if manifest.get('photo', {}).get('convertToSrgb'):
+                download(REMOTE + '/h3-reference-color.py', node_dir / 'reference_color.py', private=True)
         if mode:
             install_guide_nodes(node_dir, mode)
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
@@ -892,108 +896,6 @@ class GuideError(RuntimeError):
     """Owner-safe diagnosis. Never include commands, filenames, stderr or credentials."""
 
 
-def guide_command(stage, args, **kwargs):
-    try:
-        return run(args, capture_output=True, **kwargs)
-    except subprocess.CalledProcessError as exc:
-        log = (exc.stderr or b'')[-16384:].lower()
-        reason = 'perintah gagal'
-        for text, category in (
-                (b'photo_person', 'subjek foto tidak terbaca'),
-                (b'photo_scene', 'latar foto tidak terbaca'),
-                (b'video_person', 'subjek video tidak terbaca'),
-                (b'no_track', 'gerak orang tidak terbaca'),
-                (b'no space left', 'ruang disk tidak cukup'),
-                (b'unknown encoder', 'encoder tidak tersedia'),
-                (b'no such filter', 'filter tidak tersedia'),
-                (b'option not found', 'opsi tidak didukung'),
-                (b'unrecognized option', 'opsi tidak didukung'),
-                (b'invalid data found', 'format media tidak terbaca'),
-                (b'resource temporarily unavailable', 'sumber daya proses terbatas'),
-                (b'cannot allocate memory', 'alokasi memori gagal'),
-                (b'error while loading shared libraries', 'pustaka media tidak tersedia')):
-            if text in log:
-                reason = category
-                break
-        raise GuideError(f'{stage} gagal ({Path(args[0]).name}, kode {exc.returncode}, {reason}).') from None
-    except subprocess.TimeoutExpired:
-        raise GuideError(f'{stage} melewati batas waktu.') from None
-    except OSError:
-        raise GuideError(f'{stage} gagal menjalankan alat media.') from None
-
-
-def prepare_e_guide(path, spec):
-    """Prepare the original 24 fps driver after authenticating the raw upload."""
-    width, height = spec['driverWidth'], spec['driverHeight']
-    w, h = spec['driverContentWidth'], spec['driverContentHeight']
-    frames, audio = spec['frames'], spec['hasAudio']
-    if (not all(type(n) is int and n > 0 for n in (width, height, w, h, frames))
-            or width % 32 or height % 32 or w > width or h > height or w % 2 or h % 2):
-        raise ValueError('Ukuran panduan video E tidak valid.')
-    duration = frames / 24
-
-    def probe(file):
-        # The pinned Ubuntu image has ffprobe 4.4, which rejects the
-        # stream_side_data section selector used by newer FFmpeg builds.
-        # Read the same fields from the complete stream records instead.
-        stage = 'Pembacaan video sumber' if file == path else 'Pemeriksaan hasil persiapan video'
-        raw = guide_command(stage, ['ffprobe', '-v', 'error', '-protocol_whitelist', 'file',
-                                    '-show_streams', '-show_format', '-of', 'json', file], timeout=60)
-        data = json.loads(raw.stdout)
-        video = next(s for s in data['streams'] if s['codec_type'] == 'video')
-        sound = next((s for s in data['streams'] if s['codec_type'] == 'audio'), None)
-        rotations = [video.get('tags', {}).get('rotate', 0)]
-        rotations.extend(item.get('rotation', 0) for item in video.get('side_data_list', []))
-        rotated = any(str(value).strip() not in ('', '0', '0.0') for value in rotations)
-        ready = ('mp4' in data['format']['format_name'].split(',') and not rotated
-                 and video.get('codec_name') == 'h264' and video.get('pix_fmt') == 'yuv420p'
-                 and video.get('sample_aspect_ratio') == '1:1' and float(video.get('start_time', -1)) == 0
-                 and (video['width'], video['height']) == (width, height)
-                 and video.get('r_frame_rate') == video.get('avg_frame_rate') == '24/1'
-                 and video.get('nb_frames') == str(frames)
-                 and (sound is not None) == audio
-                 and (not audio or (sound.get('codec_name') == 'aac'
-                                    and float(sound.get('start_time', -1)) == 0
-                                    and abs(float(sound.get('duration', 0)) - duration) < 1/24)))
-        if file != path and not ready:
-            raise ValueError('Panduan E tidak sesuai (frame={}, fps={}, ukuran={}x{}, durasi audio={}).'.format(
-                video.get('nb_frames'), video.get('avg_frame_rate'), video['width'], video['height'],
-                sound.get('duration') if sound else None))
-        return ready, rotated or (video['width'], video['height']) != (w, h)
-
-    ready, resize = probe(path)
-    # A single-segment guide is already padded. Avoid another lossy encode.
-    if spec.get('eProfile') == 'e-single-1' and spec.get('sceneGuide') in ('photo-scene-v1', 'photo-scene-v2'):
-        if not ready:
-            raise GuideError('Panduan latar foto tidak sesuai dengan ukuran atau durasi tugas.')
-        return
-    if ready and (w, h) == (width, height):
-        return
-    # Limit the video stream inside its filter. A global -frames:v limit
-    # can finish muxing before a short audio stream has flushed its padding.
-    filters = ['setpts=PTS-STARTPTS', 'fps=fps=24:round=near:eof_action=round', f'trim=end_frame={frames}']
-    if resize:
-        filters.append(f'scale={w}:{h}:flags=lanczos')
-    filters.extend(['setsar=1', f'pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black'])
-    cmd = ['ffmpeg', '-hide_banner', '-loglevel', 'error', '-nostdin', '-y',
-           '-protocol_whitelist', 'file', '-filter_threads', '1', '-threads', '2', '-i', path, '-map', '0:v:0',
-           '-vf', ','.join(filters)]
-    if audio:
-        # A short audio track must still provide a valid window at the last seam.
-        cmd += ['-map', '0:a:0', '-af', f'asetpts=PTS-STARTPTS,apad=whole_dur={duration},atrim=end={duration}',
-                '-c:a', 'aac', '-b:a', '192k']
-    out = path.with_name('guide-preparing.mp4')
-    try:
-        guide_command('Konversi video E ke 24 FPS', [
-            *cmd, '-t', duration, '-c:v', 'libx264', '-preset', 'fast', '-crf', '12',
-            '-maxrate', '24M', '-bufsize', '48M', '-pix_fmt', 'yuv420p', '-threads', '2',
-            '-movflags', '+faststart', out], timeout=max(300, duration * 12))
-        probe(out)
-        out.replace(path)
-    finally:
-        out.unlink(missing_ok=True)
-
-
 # These versions require input-node processing inside the ComfyUI graph.
 SCENE_NODE = 'photo-scene-workflow-v1'
 MOTION_NODE = 'landmarks-workflow-v1'
@@ -1041,34 +943,13 @@ def install_guide_nodes(root, mode):
         '--no-deps', '--only-binary=:all:', '--target', root / 'guide_packages', *GUIDE_PACKAGES], 240)
 
 
-def normalize_photo(root, photo, spec):
-    script = root / 'h3-reference-color.py'
-    download(REMOTE + '/' + script.name, script, private=True)
-    output = root / 'reference.png'
-    result = guide_command('Konversi profil warna foto', [sys.executable, script, photo, output],
-                           env={'PATH': os.environ['PATH']}, timeout=60)
-    info = json.loads(result.stdout)
-    if not (info.get('convertedToSrgb') and info.get('outputWritten') and
-            (info['width'], info['height']) == (spec['photoWidth'], spec['photoHeight'])):
-        raise GuideError('Ukuran atau profil warna foto tidak sesuai.')
-    output.replace(photo)
-
-
-def prepare_inputs(manifest, tools):
-    # The two workflow loaders must receive the authenticated original.
-    # Only pre-existing E modes use the legacy 24 fps file conversion.
-    mode = guide_mode(manifest)
+def prepare_inputs(manifest):
+    # Authentication and transfer only. All six modes receive the original
+    # media. Only the workflow's readers can transform the job-local copies.
+    guide_mode(manifest)
     photo = COMFY / 'input' / 'photo.png'
-    video = photo.with_name('guide.mp4')
     download(REMOTE + '/photo', photo, manifest['photo']['sha256'], True)
-    download(REMOTE + '/video', video, manifest['video']['sha256'], True)
-    if manifest['photo'].get('convertToSrgb'):
-        tools.result()
-        with tempfile.TemporaryDirectory(prefix='reference-', dir=WORK) as tmp:
-            normalize_photo(Path(tmp), photo, manifest['spec'])
-    if not mode and original_e(manifest):
-        tools.result()
-        prepare_e_guide(video, manifest['spec'])
+    download(REMOTE + '/video', photo.with_name('guide.mp4'), manifest['video']['sha256'], True)
 
 
 def setup(manifest):
@@ -1131,7 +1012,7 @@ def setup(manifest):
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         models_pending = set(jobs[1:])
-        jobs.append(inputs.submit(prepare_inputs, manifest, jobs[0]))
+        jobs.append(inputs.submit(prepare_inputs, manifest))
         for j in concurrent.futures.as_completed(jobs):
             try:
                 j.result()
@@ -1267,7 +1148,7 @@ def process_error(code, before, node=None):
     return RuntimeError('Proses ComfyUI berhenti (' + info + '). ' + reason)
 
 
-def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments=None, prepare_sound=None):
+def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments=None):
     import websocket
     last_phase = None
     last_progress = 0.0
@@ -1302,12 +1183,6 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         _memory_stage = 'pose'
                     elif kind in ('SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','H3RelayApplyHistory'):
                         _memory_stage = 'h3'
-                    if kind == 'SamplerCustomAdvanced' and prepare_sound:
-                        try:
-                            prepare_sound()
-                        except (RuntimeError, OSError):
-                            pass  # Optional, the normal export still has the guide.
-                        prepare_sound = None
                     if kind in ['RIFEInterpolation', 'VHS_VideoCombine', 'VantaRifeEncode', 'SamplerCustomAdvanced']:
                         phase = {'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife', 'VHS_VideoCombine': 'encode', 'SamplerCustomAdvanced': 'render'}[kind]
                         if phase != last_phase or phase == 'render':
@@ -1548,26 +1423,6 @@ def visual_counts(graph):
             'joins': kinds.count('MiniMaxH3JoinMatch')}
 
 
-def prepare_export_audio(ready, frames):
-    """Optional export-only AAC pass during H3. Publish atomically or let FFmpeg encode as before."""
-    partial = ready.with_suffix('.partial.m4a')
-    try:
-        duration = frames / 24
-        run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-protocol_whitelist', 'file',
-             '-i', COMFY / 'input/guide.mp4', '-map', '0:a:0',
-             '-af', f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS', '-c:a', 'aac', '-threads:a', '1',
-             partial], timeout=90, stderr=subprocess.DEVNULL, env={'PATH': os.environ['PATH']})
-        stream, = json.loads(run(['ffprobe', '-v', 'error', '-show_streams', '-of', 'json', partial],
-                                 capture_output=True, timeout=12, env={'PATH': os.environ['PATH']}).stdout)['streams']
-        if (stream['codec_name'] == 'aac' and abs(float(stream['start_time'])) < .001
-                and abs(float(stream['duration']) - duration) <= .025):
-            partial.replace(ready)
-    except (OSError, subprocess.SubprocessError, KeyError, TypeError, ValueError):
-        pass
-    finally:
-        partial.unlink(missing_ok=True)
-
-
 def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_JOB_TOKEN', None)
@@ -1577,7 +1432,15 @@ def render_env(manifest):
     env.pop('VANTA_ORIGINAL_E', None)
     env.pop('VANTA_FL2VA', None)
     env.pop('VANTA_WORKFLOW_GUIDE', None)
+    env.pop('VANTA_NODE_INPUTS', None)
     mode = guide_mode(manifest)
+    if original_e(manifest) or fl2va(manifest):
+        spec = manifest['spec']
+        keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight',
+                'driverWidth', 'driverHeight', 'photoWidth', 'photoHeight')
+        inputs = {k: spec.get(k) for k in keys}
+        inputs.update(mode=mode or 'video', convertToSrgb=bool(manifest.get('photo', {}).get('convertToSrgb')))
+        env['VANTA_NODE_INPUTS'] = json.dumps(inputs)
     if mode:
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight', 'driverWidth', 'driverHeight')
         env['VANTA_WORKFLOW_GUIDE'] = json.dumps(dict(mode=mode, **{k: manifest['spec'][k] for k in keys}))
@@ -1603,8 +1466,6 @@ def render_env(manifest):
     if original_e(manifest) and manifest.get('gpuCount', 1) == 1 and share >= 2:
         if enough_memory(manifest, 24):
             env['VANTA_E_READAHEAD'] = '1'
-        if manifest['spec'].get('hasAudio'):
-            env['VANTA_E_AAC'] = str(WORK / ('e-audio-' + uuid.uuid4().hex + '.m4a'))
     env['VANTA_FFMPEG_THREADS'] = str(max(1, min(16, int(share * (.5 if manifest.get('gpuCount') == 2 else .8)))))
     if manifest.get('gpuCount', 1) == 2:
         # Keep the CUDA names provided by the container (ordinals or UUIDs).
@@ -1625,11 +1486,6 @@ def render(manifest):
     graph = manifest['graph']
     before = oom_snapshot()
     env = render_env(manifest)
-    sound = None
-    if 'VANTA_E_AAC' in env:
-        destination = Path(env['VANTA_E_AAC'])
-        sound = threading.Thread(target=prepare_export_audio, args=(destination, manifest['spec']['frames']),
-                                 name='vanta-audio', daemon=True)
     with (WORK / 'comfy.log').open('wb') as log:
         proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags(manifest), '--listen', '127.0.0.1', '--port', '8188',
                                  '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=env)
@@ -1675,7 +1531,7 @@ def render(manifest):
         if (is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
             raise RuntimeError('Validasi graf H3 gagal.')
         return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
-                            manifest.get('spec', {}).get('h3Segments'), sound.start if sound else None)
+                            manifest.get('spec', {}).get('h3Segments'))
     finally:
         proc.terminate()
         try:
@@ -1683,8 +1539,6 @@ def render(manifest):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
-        if sound and not sound.is_alive():
-            destination.unlink(missing_ok=True)
 
 
 def read_receipt(response, sha, size):

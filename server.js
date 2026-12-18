@@ -24,7 +24,6 @@ import {explicitQueueMaxed,queueCapacityError,isDefinitelyRejectedAtCapacity,may
 import {readLegacyFinal40} from './legacy-final40-cache.js';
 import {createKieStudio} from './kie-studio.js';
 import {createVastStudio} from './vast/routes.js';
-import {deliveryCheck} from './vast/check-delivery.js';
 import {graphValidationError,isDefinitelyRejectedGraph} from './runninghub-graph-validation.js';
 import {prepareTurbo8Input,prepareTurbo8FaceInput} from './h3-akatz-turbo8-adaptive.js';
 import {readTurbo8Performance,performanceCoverage} from './h3-akatz-turbo8-performance.js';
@@ -779,8 +778,7 @@ for (const name of ['auth.css', 'auth.js']) {
   });
 }
 const vastStudio=createVastStudio({dataDir:DATA_DIR,media:privateMedia,results:bucketResults,encrypt,decrypt});
-const mp4Check=deliveryCheck(DATA_DIR,bucketResults);
-app.use('/api/vast-worker',mp4Check.route,vastStudio.worker);
+app.use('/api/vast-worker',vastStudio.worker);
 app.use(ownerAuth.requireOwner);
 app.use('/api/vast',vastStudio.owner);
 installExpressionInspection({app,rootDir:DATA_DIR,getTask:id=>taskRegistry.get(id),isOwner:ownerAuth.isOwner,
@@ -1759,17 +1757,6 @@ if(/^\d{10,25}$/.test(process.env.VANTA_REFERENCE_AUDIT_TASK||'')){
 setInterval(()=>pruneReferences().catch(error=>console.warn('Reference cleanup',error.message)),60*60*1000).unref();
 app.listen(PORT, '0.0.0.0', () => {
   console.log(`VANTA Motion Studio listening on :${PORT}`);
-  if(process.env.RAILWAY_SERVICE_ID==='681d56f7-e758-4f13-94c5-0e4af51aef85' &&
-     process.env.RAILWAY_ENVIRONMENT_ID==='3fd3bf0b-b279-4f84-82da-999fab98da78') {
-    // Allow the public domain to switch to this deployment before testing it.
-    const checkWorker=async remaining=>{
-      const ok=await vastStudio.checkWorkerRoute().catch(()=>false);
-      if(!ok && remaining>0)return setTimeout(()=>void checkWorker(remaining-1),15000).unref();
-      console.info('VANTA worker public download check',ok?'PASS':'FAIL');
-    };
-    setTimeout(()=>void checkWorker(2),15000).unref();
-    void mp4Check.run('https://vanta-motion-studio-timer-production.up.railway.app')
-      .catch(()=>console.warn('VANTA MP4 delivery check FAIL housekeeping'));
-  }
+  // Vast checks its public worker route only at the pre-rental gate.
 });
 

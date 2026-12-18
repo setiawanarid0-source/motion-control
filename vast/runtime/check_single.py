@@ -40,6 +40,15 @@ async def check(tmp):
     graph = worker.visual_graph(fixture, worker.hybrid_graph(fixture, catalog), catalog)
     assert worker.visual_counts(graph) == {'photo': 2, 'guide': 1, 'joins': 0}
     assert sum(n['class_type'] == 'SamplerCustomAdvanced' for n in graph.values()) == 1
+    # Use the actual pinned Comfy handler. It can bind existing readers but
+    # must never change the prompt or touch input bytes before execution.
+    original = json.dumps(graph, sort_keys=True)
+    raw = (tmp / 'guide.mp4').read_bytes()
+    native = catalog.copy()
+    req = server.PromptServer.instance.trigger_on_prompt({'prompt': graph})
+    assert json.dumps(req['prompt'], sort_keys=True) == original
+    assert catalog['VHS_LoadAudioUpload'] is not native['VHS_LoadAudioUpload']
+    assert (tmp / 'guide.mp4').read_bytes() == raw
     valid, errors, outputs, details = await execution.validate_prompt('single-check', graph, None)
     assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
     # Exercise actual VHS and the three CPU padding nodes without invoking H3.
@@ -59,6 +68,8 @@ async def check(tmp):
     before = (tmp / 'guide.mp4').read_bytes()
     real = scene.build
     with patch.object(scene, 'build', side_effect=lambda *args: real(*args, models=masks)) as build:
+        audio = read(1004)
+        assert audio['waveform'].shape[-1] > 0
         video = read(1000)
     build.assert_called_once()
     assert before != (tmp / 'guide.mp4').read_bytes()
@@ -73,6 +84,29 @@ async def check(tmp):
     assert len(parts) == 1 and parts[0][1] == 720
     assert graph['490']['inputs']['output_frames'] == 1800
     print('PASS single E CPU validation, 720 real frames, 16 trimmed, one sampler and one MP4 output')
+
+    # All four legacy E selections share these two VHS readers. Use a
+    # separate, unaligned source to exercise the real lazy 30 -> 24 fps path.
+    media = import_module(package + '.workflow_inputs')
+    path = tmp / 'guide.mp4'
+    subprocess.run(['ffmpeg', '-y', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=94x122:rate=30',
+                    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '1',
+                    '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', str(path)], check=True)
+    raw = path.read_bytes()
+    reader = media.Inputs(dict(mode='video', convertToSrgb=False, driverContentWidth=94,
+                               driverContentHeight=122, driverWidth=96, driverHeight=128,
+                               frames=24, hasAudio=True), tmp)
+    with patch.object(media, 'prepare_e_guide', wraps=media.prepare_e_guide) as convert:
+        reader.bind(native)
+        assert path.read_bytes() == raw
+        sound, _ = native['VHS_LoadAudioUpload']().load_audio(audio='guide.mp4', start_time=0, duration=1)
+        assert sound['waveform'].shape[-1] > 0
+        args = dict(video='guide.mp4',force_rate=24,format='None',custom_height=0,
+                    custom_width=0,select_every_nth=1,frame_load_cap=0,skip_first_frames=0)
+        images = native['VHS_LoadVideo']().load_video(**args)[0]
+        assert images.shape == (24,128,96,3)
+        convert.assert_called_once()
+    print('PASS actual VHS audio before video, 24 frames, 96x128, one conversion')
 
 
 if __name__ == '__main__':

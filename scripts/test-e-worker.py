@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 with patch.dict(sys.modules, requests=Mock()):
-    from vast import worker
+    from vast import worker, workflow_inputs
 
 
 def manifest():
@@ -124,8 +124,8 @@ class JobTest(unittest.TestCase):
                 patch.object(worker,'cpu_limit',return_value=8):
             env = worker.render_env(job)
             self.assertEqual(env['VANTA_E_READAHEAD'],'1')
-            self.assertTrue(env['VANTA_E_AAC'].endswith('.m4a'))
-            self.assertNotEqual(env['VANTA_E_AAC'], worker.render_env(job)['VANTA_E_AAC'])
+            self.assertNotIn('VANTA_E_AAC',env)
+            self.assertEqual(json.loads(env['VANTA_NODE_INPUTS'])['mode'],'video')
             self.assertFalse(keys & worker.render_env(dict(job,gpuCount=2)).keys())
             with patch.object(worker,'cpu_limit',return_value=1):
                 self.assertFalse(keys & worker.render_env(job).keys())
@@ -134,7 +134,7 @@ class JobTest(unittest.TestCase):
             job['spec']['originalE'] = False
             self.assertFalse(keys & worker.render_env(job).keys())
 
-    def test_audio_preparation_starts_once_during_sampling(self):
+    def test_sampler_progress_does_not_launch_an_audio_job(self):
         events = [json.dumps(dict(type='executing',data=dict(prompt_id='e',node=k))) for k in ('1','2','3',None)]
         graph = {'1':dict(class_type='VAEDecode'), '2':dict(class_type='SamplerCustomAdvanced'),
                  '3':dict(class_type='SamplerCustomAdvanced')}
@@ -143,15 +143,15 @@ class JobTest(unittest.TestCase):
         proc = Mock()
         proc.poll.return_value = None
         done = {'e':{'status':{'status_str':'success'},'outputs':{'490':{'gifs':[dict(type='output',filename='ok.mp4')]}}}}
-        calls = []
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker,'COMFY',Path(tmp)), \
                 patch.dict(sys.modules,websocket=Mock()), patch.object(worker,'event'), patch.object(worker,'local',return_value=done):
             (Path(tmp)/'output').mkdir()
             output = Path(tmp)/'output/ok.mp4'
             output.touch()
-            self.assertEqual(worker.await_output('e',graph,'test',proc,ws,
-                prepare_sound=lambda:calls.append(ws.recv.call_count)), output)
-            self.assertEqual(calls,[2])
+            with patch.object(worker, 'run') as run, patch.object(worker.threading, 'Thread') as background:
+                self.assertEqual(worker.await_output('e',graph,'test',proc,ws), output)
+                run.assert_not_called()
+                background.assert_not_called()
 
     def test_only_decimal_int_seeds(self):
         seed = catalog(manifest())['MathExpression|pysssss']()
@@ -256,7 +256,6 @@ class WorkflowGuideTest(unittest.TestCase):
         self.comfy = self.root / 'ComfyUI'
         self.target = self.comfy / 'input' / 'guide.mp4'
         self.target.parent.mkdir(parents=True)
-        self.tools = Mock()
         self.calls = []
         self.patch('WORK', self.root)
         self.patch('COMFY', self.comfy)
@@ -286,9 +285,8 @@ class WorkflowGuideTest(unittest.TestCase):
         for mode in ('single', 'fl2va'):
             job = self.job(mode)
             self.calls.clear()
-            with patch.object(worker,'prepare_e_guide') as legacy, patch.object(workflow_guide,'prepare') as node:
-                worker.prepare_inputs(job,self.tools)
-            self.tools.result.assert_not_called()
+            with patch.object(workflow_inputs,'prepare_e_guide') as legacy, patch.object(workflow_guide,'prepare') as node:
+                worker.prepare_inputs(job)
             legacy.assert_not_called()
             node.assert_not_called()
             self.assertEqual(self.calls, [('photo.png','photo-hash',True),('guide.mp4','video-hash',True)])
@@ -335,7 +333,7 @@ class WorkflowGuideTest(unittest.TestCase):
                 return compact_nodes.VantaFL2VADriver().decode(video,94,122,24,False)
 
             for failure in ('no-config','exception','tracking','empty','copy',None):
-                worker.prepare_inputs(job,self.tools)
+                worker.prepare_inputs(job)
                 loader.return_value.load_video=Mock(side_effect=load)
                 with patch.dict(sys.modules,folder_paths=folders,nodes=catalog), \
                         patch.dict(os.environ,VANTA_WORKFLOW_GUIDE='{}' if failure=='no-config' else config), \
@@ -378,7 +376,7 @@ class WorkflowGuideTest(unittest.TestCase):
             job = self.job(mode)
             job['spec'][key] = 'unknown'
             with self.assertRaises(worker.GuideError):
-                worker.prepare_inputs(job, self.tools)
+                worker.prepare_inputs(job)
             job['spec'][key] = old
             self.assertIsNone(worker.guide_mode(job))
         self.assertFalse(worker.download.called)
@@ -409,12 +407,148 @@ class WorkflowGuideTest(unittest.TestCase):
                 self.download(url,dest,*args,**kwargs)
 
         with patch.object(worker,'download',side_effect=download):
-            worker.prepare_inputs(manifest,self.tools)
+            worker.prepare_inputs(manifest)
         photo = self.target.with_name('photo.png')
+        self.assertEqual(photo.read_bytes(),original.read_bytes())
+        state = workflow_inputs.Inputs(json.loads(worker.render_env(manifest)['VANTA_NODE_INPUTS']), photo.parent)
+        with patch.object(workflow_inputs,'__file__',str(self.root/'workflow_inputs.py')):
+            (self.root/'reference_color.py').write_bytes((ROOT/'scripts/h3-reference-color.py').read_bytes())
+            state.photo()
+            stamp = photo.stat().st_ino
+            state.photo()
+            self.assertEqual(photo.stat().st_ino, stamp)
         with Image.open(photo) as image, Image.open(converted) as expected:
             self.assertEqual(image.tobytes(),expected.tobytes())
             self.assertEqual(image.size,expected.size)
             self.assertTrue(image.info.get('icc_profile'))
+
+
+
+class WorkflowReadTest(unittest.TestCase):
+    def fixtures(self, mode, audio=True):
+        if mode in ('single','fl2va'):
+            spec=json.loads((ROOT/'vast/runtime'/(mode+'-check.json')).read_text())['spec']
+        else:
+            spec={'directE':True,'originalE':True}
+            if mode!='original':
+                spec['eProfile']=mode
+        spec.update(driverWidth=96,driverHeight=128,driverContentWidth=94,
+                    driverContentHeight=122,frames=24,photoWidth=94,photoHeight=122,hasAudio=audio)
+        return {'spec':spec,'memoryProfile':True,'photo':{'sha256':'p','convertToSrgb':True},'video':{'sha256':'v'}}
+
+    def test_all_modes_download_only_and_bind_readers_without_twisting_graph(self):
+        from types import SimpleNamespace
+        from vast import workflow_guide, compact_nodes, e_visual
+        for mode in ('original','e-photo-motion-1','e-shape-motion-1','e-motion-trial-1','single','fl2va'):
+            for audio in (True, False):
+                for first in (['photo','audio','video'] if audio and mode!='fl2va' else ['photo','video']):
+                    with self.subTest(mode=mode,audio=audio,first=first), tempfile.TemporaryDirectory() as tmp:
+                        source=Path(tmp)/'input'
+                        source.mkdir()
+                        photo=source/'photo.png'
+                        video=source/'guide.mp4'
+                        job=self.fixtures(mode,audio)
+                        def download(url,dest,*a,**kw):
+                            dest.write_bytes(b'raw')
+                        def convert(raw,out):
+                            self.assertEqual(raw.read_bytes(),b'raw')
+                            out.write_bytes(b'srgb')
+                            return dict(width=94,height=122,convertedToSrgb=True,outputWritten=True)
+                        def normalize(path,spec):
+                            self.assertEqual(path.read_bytes(),b'raw')
+                            path.write_bytes(b'24fps')
+                        def build(kind,ref,raw,out,*args):
+                            self.assertEqual(kind,mode)
+                            if kind=='single':
+                                self.assertEqual(ref.read_bytes(),b'srgb')
+                            self.assertEqual(raw.read_bytes(),b'raw')
+                            out.write_bytes(b'24fps')
+                            return dict(frames=24,tracked=24,moving=4,outfitFrames=1,face=2,body=24,hands=0,
+                                        width=96,height=128,audio=audio)
+                        class Image:
+                            FUNCTION='load_image'
+                            def load_image(self,image):
+                                return (photo.read_bytes(),)
+                        class Video:
+                            FUNCTION='load_video'
+                            def load_video(self,**kw):
+                                assert video.read_bytes()==b'24fps'
+                                return (list(range(24)),)
+                        class Audio:
+                            FUNCTION='load_audio'
+                            def load_audio(self,**kw):
+                                return (video.read_bytes(),)
+                        catalog={'LoadImage':Image,'VantaEGuide':e_visual.VantaEGuide}
+                        if mode!='fl2va':
+                            catalog['VHS_LoadVideo']=Video
+                            if audio:
+                                catalog['VHS_LoadAudioUpload']=Audio
+                        handlers=[]
+                        server=SimpleNamespace(PromptServer=SimpleNamespace(instance=SimpleNamespace(
+                            add_on_prompt_handler=handlers.append)))
+                        folders=SimpleNamespace(get_input_directory=lambda:str(source))
+                        modules=dict(server=server,nodes=SimpleNamespace(NODE_CLASS_MAPPINGS=catalog),folder_paths=folders)
+                        with patch.dict(sys.modules,modules), patch.object(worker,'COMFY',Path(tmp)), \
+                                patch.dict(os.environ,worker.render_env(job),clear=True), \
+                                patch.object(worker,'download',side_effect=download), \
+                                patch.object(workflow_inputs,'_convert_photo',side_effect=convert) as color, \
+                                patch.object(workflow_inputs,'prepare_e_guide',side_effect=normalize) as norm, \
+                                patch.object(workflow_guide,'_ready',None), \
+                                patch.object(workflow_guide,'_build',side_effect=build) as tracking, \
+                                patch.object(e_visual,'protect_guide',side_effect=lambda im,*rest:im), \
+                                patch.object(compact_nodes,'_photo_guide',side_effect=lambda *args,**kw:video.read_bytes()):
+                            worker.prepare_inputs(job)
+                            workflow_inputs.register()
+                            req={'prompt':{'30':{'class_type':'LoadImage','inputs':{'image':'photo.png'}}}}
+                            original=json.dumps(req)
+                            for _ in range(2):
+                                self.assertIs(handlers[0](req),req)
+                            self.assertEqual(json.dumps(req),original)
+                            self.assertEqual(photo.read_bytes(),b'raw')
+                            self.assertEqual(video.read_bytes(),b'raw')
+                            color.assert_not_called()
+                            norm.assert_not_called()
+                            tracking.assert_not_called()
+                            def read(key):
+                                if key=='photo':
+                                    self.assertEqual(catalog['LoadImage']().load_image('photo.png'),(b'srgb',))
+                                elif key=='audio':
+                                    self.assertEqual(catalog['VHS_LoadAudioUpload']().load_audio(audio='guide.mp4'),(b'24fps',))
+                                elif mode=='single':
+                                    catalog['VantaEGuide']().read(video='guide.mp4',single_segment=True,
+                                                                 frame_load_cap=24,skip_first_frames=0)
+                                elif mode=='fl2va':
+                                    obj=SimpleNamespace(get_stream_source=lambda:str(video),get_active_trim_window=lambda:())
+                                    self.assertEqual(compact_nodes.VantaFL2VADriver().decode(obj,94,122,24,audio),(b'24fps',))
+                                else:
+                                    catalog['VHS_LoadVideo']().load_video(video='guide.mp4')
+                            for key in [first,'photo','video','video']+(['audio'] if audio and mode!='fl2va' else []):
+                                read(key)
+                            color.assert_called_once()
+                            self.assertEqual(norm.call_count,int(mode not in ('single','fl2va')))
+                            self.assertEqual(tracking.call_count,int(mode in ('single','fl2va')))
+                            self.assertEqual(video.read_bytes(),b'24fps')
+
+    def test_no_unprepared_fallback_on_failure_or_changed_file(self):
+        class Reader:
+            FUNCTION='load_video'
+            def load_video(self,**kw):
+                return 'decoded'
+        with tempfile.TemporaryDirectory() as tmp:
+            path=Path(tmp)/'guide.mp4'
+            path.write_bytes(b'raw')
+            inputs=workflow_inputs.Inputs(dict(mode='video',convertToSrgb=False,hasAudio=False),tmp)
+            catalog={'VHS_LoadVideo':Reader}
+            inputs.bind(catalog)
+            with patch.object(workflow_inputs,'prepare_e_guide',side_effect=ValueError('invalid')):
+                with self.assertRaises(ValueError):
+                    catalog['VHS_LoadVideo']().load_video()
+            with patch.object(workflow_inputs,'prepare_e_guide') as prepare:
+                self.assertEqual(catalog['VHS_LoadVideo']().load_video(),'decoded')
+                path.write_bytes(b'other')
+                with self.assertRaises(workflow_inputs.GuideError):
+                    catalog['VHS_LoadVideo']().load_video()
+                prepare.assert_called_once()
 
 
 class GuideTest(unittest.TestCase):
@@ -435,34 +569,26 @@ class GuideTest(unittest.TestCase):
         return json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames', '-of', 'json',
                                      '-show_streams', self.path], capture_output=True).stdout)['streams']
 
-    def test_export_audio_matches_original_and_falls_back_when_unavailable(self):
+    def test_export_audio_matches_old_aac_packets_without_a_separate_job(self):
         from vast.compact_nodes import encode_mp4
         self.fixture(sound=True)
-        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        workflow_inputs.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
         root = self.path.parent
-        (root/'input').mkdir()
-        guide = self.path.replace(root/'input/guide.mp4')
-        ready = root/'isolated.m4a'
-        with patch.object(worker,'COMFY',root):
-            worker.prepare_export_audio(ready,24)
-            self.assertTrue(ready.is_file())
-            with patch.object(worker,'run',side_effect=subprocess.TimeoutExpired('ffmpeg', 90)):
-                worker.prepare_export_audio(root/'late.m4a',24)
-            self.assertFalse((root/'late.m4a').exists())
-        def packets(name, src):
-            path = root/name
-            with patch.dict(os.environ,{'VANTA_E_AAC':src,'VANTA_FFMPEG_THREADS':'1'}):
-                encode_mp4(path,[bytes(96*128*3)]*60,96,128,60,1,guide,12)
+        prior, current = root/'prior.m4a', root/'current.mp4'
+        worker.run(['ffmpeg','-v','error','-i',self.path,'-map','0:a:0',
+                    '-af','atrim=end=1.000000000,asetpts=PTS-STARTPTS','-c:a','aac','-threads:a','1',prior])
+        with patch.dict(os.environ,{'VANTA_E_AAC':str(self.path),'VANTA_FFMPEG_THREADS':'1'}):
+            encode_mp4(current,[bytes(96*128*3)]*60,96,128,60,1,self.path,12)
+        def packets(path):
             return subprocess.check_output(['ffprobe','-v','error','-select_streams','a:0','-show_packets',
                 '-show_entries','packet=pts,dts,duration,data_hash','-show_data_hash','sha256','-of','json',str(path)])
-        ref = packets('baseline.mp4','')
+        ref = packets(prior)
         self.assertIn(b'SHA256',ref)
-        self.assertEqual(ref,packets('staged.mp4',str(ready)))
-        self.assertEqual(ref,packets('fallback.mp4',str(root/'late.m4a')))
+        self.assertEqual(ref,packets(current))
 
     def test_pad_short_audio(self):
         self.fixture(sound=True)
-        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        workflow_inputs.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
         video, audio = self.streams()
         self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (96, 128, '24'))
         self.assertEqual(video['r_frame_rate'], '24/1')
@@ -470,7 +596,7 @@ class GuideTest(unittest.TestCase):
 
     def test_trim_picture_and_pad_sound_on_a_fractional_boundary(self):
         self.fixture(sound=True)
-        worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True, 'frames': 17})
+        workflow_inputs.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True, 'frames': 17})
         video, audio = self.streams()
         self.assertEqual(video['nb_read_frames'], '17')
         self.assertAlmostEqual(float(audio['duration']), 17/24, delta=.02)
@@ -480,32 +606,32 @@ class GuideTest(unittest.TestCase):
         self.fixture()
         spec = {**self.spec, 'driverContentWidth': 64, 'driverContentHeight': 96,
                 'driverWidth': 64, 'driverHeight': 96}
-        worker.prepare_e_guide(self.path, spec)
+        workflow_inputs.prepare_e_guide(self.path, spec)
         video, = self.streams()
         self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (64, 96, '24'))
-        with patch.object(worker, 'run', wraps=worker.run) as run:
-            worker.prepare_e_guide(self.path, spec)
+        with patch.object(workflow_inputs, 'run', wraps=workflow_inputs.run) as run:
+            workflow_inputs.prepare_e_guide(self.path, spec)
             self.assertEqual([call.args[0][0] for call in run.call_args_list], ['ffprobe'])
 
     def test_prepared_scene_keeps_its_margins_and_rejects_unprocessed_input(self):
         self.fixture()
         scene = dict(self.spec, eProfile='e-single-1', sceneGuide='photo-scene-v2')
-        with self.assertRaises(worker.GuideError):
-            worker.prepare_e_guide(self.path, scene)
-        worker.prepare_e_guide(self.path, self.spec)
+        with self.assertRaises(workflow_inputs.GuideError):
+            workflow_inputs.prepare_e_guide(self.path, scene)
+        workflow_inputs.prepare_e_guide(self.path, self.spec)
         before = self.path.read_bytes()
         for version in ('photo-scene-v1','photo-scene-v2'):
-            worker.prepare_e_guide(self.path, dict(scene,sceneGuide=version))
+            workflow_inputs.prepare_e_guide(self.path, dict(scene,sceneGuide=version))
             self.assertEqual(before, self.path.read_bytes())
-        with self.assertRaises(worker.GuideError):
-            worker.prepare_e_guide(self.path, dict(scene, frames=23))
+        with self.assertRaises(workflow_inputs.GuideError):
+            workflow_inputs.prepare_e_guide(self.path, dict(scene, frames=23))
 
     def test_rotated_phone_input_uses_display_dimensions(self):
         self.fixture()
         rotated = self.path.with_name('rotated.mp4')
         worker.run(['ffmpeg', '-v', 'error', '-i', self.path, '-c', 'copy', '-metadata:s:v:0', 'rotate=90', rotated])
         rotated.replace(self.path)
-        worker.prepare_e_guide(self.path, {**self.spec, 'driverContentWidth': 122, 'driverContentHeight': 94,
+        workflow_inputs.prepare_e_guide(self.path, {**self.spec, 'driverContentWidth': 122, 'driverContentHeight': 94,
                                            'driverWidth': 128, 'driverHeight': 96})
         video, = self.streams()
         self.assertEqual((video['width'], video['height'], video['nb_read_frames']), (128, 96, '24'))
@@ -514,7 +640,7 @@ class GuideTest(unittest.TestCase):
     def test_fail_closed_on_count_mismatch(self):
         self.fixture()
         source = self.path.read_bytes()
-        self.assertRaises(ValueError, worker.prepare_e_guide, self.path, {**self.spec, 'frames': 25})
+        self.assertRaises(ValueError, workflow_inputs.prepare_e_guide, self.path, {**self.spec, 'frames': 25})
         self.assertEqual(self.path.read_bytes(), source)
         self.assertFalse(self.path.with_name('guide-preparing.mp4').exists())
 
@@ -522,8 +648,8 @@ class GuideTest(unittest.TestCase):
         worker.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=440:duration=1.04',
                     '-f', 'lavfi', '-i', 'testsrc2=size=94x122:rate=60:duration=1.01666',
                     '-map', '0:a', '-map', '1:v', '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', self.path])
-        with patch.object(worker, 'run', wraps=worker.run) as run:
-            worker.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
+        with patch.object(workflow_inputs, 'run', wraps=workflow_inputs.run) as run:
+            workflow_inputs.prepare_e_guide(self.path, {**self.spec, 'hasAudio': True})
         probes = [call.args[0] for call in run.call_args_list if call.args[0][0] == 'ffprobe']
         self.assertEqual(len(probes), 2)
         for cmd in probes:
@@ -548,8 +674,8 @@ class GuideTest(unittest.TestCase):
                     raise subprocess.CalledProcessError(1, args, stderr=b'Unknown encoder PRIVATE_TOKEN')
                 return real_run(args, **kwargs)
 
-            with patch.object(worker, 'run', side_effect=broken), self.assertRaises(worker.GuideError) as error:
-                worker.prepare_e_guide(self.path, self.spec)
+            with patch.object(workflow_inputs, 'run', side_effect=broken), self.assertRaises(workflow_inputs.GuideError) as error:
+                workflow_inputs.prepare_e_guide(self.path, self.spec)
             self.assertIn(detail, str(error.exception))
             self.assertIn('kode 1', str(error.exception))
             self.assertNotIn('PRIVATE_TOKEN', str(error.exception))

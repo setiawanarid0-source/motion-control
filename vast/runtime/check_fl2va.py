@@ -38,6 +38,9 @@ async def check(tmp):
     await nodes.init_extra_nodes(init_api_nodes=False)
     missing = {node['class_type'] for node in graph.values()} - nodes.NODE_CLASS_MAPPINGS.keys()
     assert not missing, missing
+    raw = (tmp / 'guide.mp4').read_bytes()
+    request = server.PromptServer.instance.trigger_on_prompt({'prompt': graph})
+    assert request.get('prompt') is graph and (tmp / 'guide.mp4').read_bytes() == raw
     valid, errors, outputs, details = await execution.validate_prompt('fl2va-check', graph, None)
     assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
     from comfy_api.latest._input_impl.video_types import VideoFromFile

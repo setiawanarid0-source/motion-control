@@ -4017,7 +4017,7 @@ test('automatic deployments keep the approved runtime and instance, even before 
     assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='single'?singleDelivery:mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
     assert.equal(manifest.video.sha256,hash('video'));
-    for(const [file,required] of [['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
+    for(const [file,required] of [['workflow_inputs.py',true],['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
                                  ['h3-reference-color.py',mode==='single']]){
       const r=await request(file);
       assert.equal(r.status,required?200:404,file);
@@ -4327,4 +4327,27 @@ test('Single E binds the old guide to the original pair only for leases already 
   assert.equal(renderVideo({...src,spec:old,started:1}),src.video);
   assert.equal(renderVideo({...src,spec:v2,motionClip,started:1}),motionClip);
   assert.equal(renderVideo({...src,spec:{revision},motionClip}),src.video);
+});
+
+test('Vast startup does not run media or download probes, pre-rental protection stays on',()=>{
+  const code=fs.readFileSync(new URL('../server.js',import.meta.url),'utf8');
+  assert.doesNotMatch(code,/deliveryCheck|mp4Check|vastStudio\.checkWorkerRoute\(/);
+  assert.match(code,/app\.use\('\/api\/vast-worker',vastStudio\.worker\)/);
+  const routes=fs.readFileSync(new URL('../vast/routes.js',import.meta.url),'utf8');
+  assert.match(routes,/async function preflight\(j\)[\s\S]*?if\(!await checkWorkerRoute\(\)/);
+});
+
+test('pre-release leases still serve the exact v1 files, missing v2 readers fail closed',async t=>{
+  const {leaseRuntime}=await import('../vast/lease-runtime.js');
+  const dir=root(t), j={id:randomUUID()}, folder=path.join(dir,j.id), file=path.join(folder,'lease-runtime.json');
+  fs.mkdirSync(folder);
+  const data={version:1,job:j.id,manifest:{graph:{},spec:{originalE:true,directE:true}},
+    files:{'worker.py':'previous worker','compact_nodes.py':'previous nodes','e_visual.py':'old','motion_nodes.py':'old'}};
+  const save=()=>{const bytes=JSON.stringify(data);fs.writeFileSync(file,bytes);j.runtimeHash=hash(bytes);};
+  const runtime=leaseRuntime(dir,()=>{throw Error('must not rebuild an active lease');});
+  save();
+  assert.equal(runtime.get(j,'worker.py'),'previous worker');
+  assert.throws(()=>runtime.get(j,'workflow_inputs.py'),/Berkas tidak tersedia/);
+  data.version=2;save();
+  assert.throws(()=>runtime.get(j,'worker.py'),/belum dapat membaca/);
 });
