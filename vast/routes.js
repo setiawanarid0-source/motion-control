@@ -302,7 +302,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       if(!motionClip)return res.status(202).json({state:'preparing_scene'});
       jobs.source(src.id);
       if(watch)console.info('Vanta E scene',JSON.stringify({guide:spec.sceneGuide,frames:spec.frames,
-        tracked:motionClip.tracked,moving:motionClip.moving}));
+        tracked:motionClip.tracked,moving:motionClip.moving,outfitFrames:motionClip.outfitFrames}));
     }else if(profile===fl2vaProfile){
       motionClip=await motionFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
       if(!motionClip)return res.status(202).json({state:'preparing_motion'});

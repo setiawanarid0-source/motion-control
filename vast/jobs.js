@@ -789,6 +789,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
+      ...(Number.isSafeInteger(j.motionClip?.outfitFrames)?{outfitFrames:j.motionClip.outfitFrames}:{}),
       ...(j.state==='failed' && j.releasedAt && currentMarket(j.spec) && pastGenericRefusal(j)
         ? {priorRentalRefusal:true} : {}),
       ...(j.autoExtend?{autoExtend:true,leaseNotice:leaseNotice(j)}:{}),

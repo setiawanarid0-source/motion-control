@@ -5,13 +5,13 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected,invalid} from './texture-e.js';
 
-export const sceneVersion='photo-scene-v1';
+export const sceneVersion='photo-scene-v2';
 export const singleProfile='e-single-1';
 export const singleRevision='akatz-v1.5-texture-e-single.1+vast-rife60.1';
 
 export function singleQuote(staged){
   // textureQuote verifies the saved graph and returns a fresh copy. Use its
-  // first branch so both photo paths, caption, seed, scheduler and LoRAs
+  // first branch so both photo paths, seed, scheduler and LoRAs
   // follow E exactly. Only nodes reachable from the MP4 leave the server.
   const {graph:g,spec}=textureQuote(staged);
   const n=spec.frames, length=h3ModelFrames(n), padding=length-n;
@@ -22,6 +22,14 @@ export function singleQuote(staged){
      g[1008].inputs.frame_idx!==0||!equal(g[1008].inputs.image,['32',0])||
      !equal(g[1015].inputs.image,['1014',0])||g[g[1014].inputs.image[0]].class_type!=='VAEDecode'||
      out.frame_count!==n||out.start_frame!==0||g[41].inputs.steps!==8)throw invalid();
+
+  // The only appearance description comes from the full uploaded photo.
+  // Keep the same two photo links and the original performance instructions.
+  const caption=g[86].inputs, prompt=g[87].inputs;
+  if(!equal(caption.image,['30',0]) || caption.video || !equal(prompt.string_b,['86',0]) ||
+      !equal(ref.prompt,['87',0]))throw invalid();
+  caption.prompt='Include each visible upper and lower garment, layer, cut, length, seam, pattern, accessory and any visible footwear in the photo description. '+caption.prompt;
+  prompt.string_a='Keep the complete outfit from the photo throughout. Preserve each garment, its cut, layers, fabric, color, pattern and accessories through movement and after occlusion. Use the softened clothing in the video only for motion. '+prompt.string_a;
 
   // Read exactly the real timeline once, including inputs longer than
   // 362 frames where E would normally cap each VHS read to 124.

@@ -240,7 +240,7 @@
   function eligible(job) {
     const o=job.offer;
     // A restored quote must pass today's terms, just like a fresh response.
-    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-v1') &&
+    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-v2') &&
       (!usesFl2va(job) || motionClip(job)) && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
       Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
       o.gpuCount===1 && o.verified===true && o.cpuArch==='amd64' && o.gpuArch==='nvidia' &&
@@ -356,7 +356,10 @@
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
-          ...(job.spec.sceneGuide==='photo-scene-v1'?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
+          ...(job.spec.sceneGuide==='photo-scene-v2'?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
+          ...(Number.isSafeInteger(job.outfitFrames)?[['Pakaian di video gerak',job.outfitFrames
+            ? 'Detail disaring pada '+job.outfitFrames+' dari '+job.spec.frames+' frame · hasil bisa berbeda dari foto'
+            : 'Tidak terdeteksi. Detail pakaian dari video bisa ikut terbawa.']]:[]),
           ['Durasi H3',job.spec.h3ModelFrames+' frame'+(job.spec.h3Padding?' · '+job.spec.h3Padding+' frame pengisi dibuang sebelum RIFE':'')]]:
           usesFl2va(job)?[['Model','MiniMax H3 FL2VA · Pika Flex · Akatz V1.5'],
           ['Proses H3',job.spec.h3Segments+' segmen · 6 langkah per segmen'],

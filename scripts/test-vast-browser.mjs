@@ -105,7 +105,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
   if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.1+vast-rife60.1',
-    eProfile:'e-single-1',sceneGuide:'photo-scene-v1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
+    eProfile:'e-single-1',sceneGuide:'photo-scene-v2',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
   spec.requirements=photoRequirements(spec);
   const provider={search:async(spec,cap)=>{
@@ -121,6 +121,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   if(toolHistory && result.offer)Object.assign(result.choices.find(o=>o.vramClass===24).comparison,toolHistory);
   const job={id:'offer-'+(quotes.length+1),pricing:PRICING_POLICY,sourceId:src.id,mediaExpires:src.expires,
     maxHour:null,maxMinutes,autoExtend:true,state:'quoted',expires:Date.now()+300000,quoteVersion:1,spec,...result};
+  if(req.body.photoMotion==='single')job.outfitFrames=spec.frames-1;
   quotes.push(job);
   if(quotes.length===1){receivedOffer();await pause;}
   res.json(job);
@@ -788,6 +789,7 @@ try{
   assert.equal(prepareScene,false);
   await choose(24);
   assert.match(await page.locator('#vastHardware').textContent(),/E Satu Segmen.*1 segmen · 8 langkah.*Foto referensi di seluruh durasi/s);
+  assert.match(await page.locator('#vastHardware').textContent(),/Detail disaring pada \d+ dari \d+ frame/);
   assert.match(await page.locator('#vastLeaseNote').textContent(),/VRAM kurang/);
   await page.reload();
   await offers.first().waitFor();

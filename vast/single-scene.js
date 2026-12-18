@@ -17,8 +17,10 @@ const fail=(message,status=422)=>Object.assign(Error(message),{status});
 export function singleVideo({spec,video,photo,motionClip:clip,started}){
   // Old running leases keep their pinned worker input. Old quotes expire.
   if(started && spec.sceneGuide===undefined && !clip)return video;
+  const legacy=started && spec.sceneGuide==='photo-scene-v1';
   if(spec.revision!==singleRevision || spec.eProfile!==singleProfile ||
-      spec.sceneGuide!==sceneVersion || clip?.version!==sceneVersion ||
+      (!legacy && spec.sceneGuide!==sceneVersion) || clip?.version!==spec.sceneGuide ||
+      (!legacy && (!Number.isSafeInteger(clip.outfitFrames) || clip.outfitFrames<0 || clip.outfitFrames>spec.frames)) ||
       !clip.source || clip.source!==video?.sha256 || !clip.photo || clip.photo!==photo?.sha256 ||
       clip.frames!==spec.frames || clip.tracked!==spec.frames || clip.audio!==spec.hasAudio ||
       clip.width!==spec.driverWidth || clip.height!==spec.driverHeight ||
@@ -38,13 +40,14 @@ export async function prepareSceneClip(src,spec,media,expires,root='/opt/vanta-f
       String(spec.driverContentHeight),String(spec.frames),spec.hasAudio?'1':'0',root],
       {timeout:Math.max(180000,spec.frames*1000),maxBuffer:1024*1024,
        env:{...process.env,OPENBLAS_NUM_THREADS:'1',OMP_NUM_THREADS:'1'}});
-    const {frames,tracked,moving,width,height,audio}=JSON.parse(stdout);
+    const {frames,tracked,moving,outfitFrames,width,height,audio}=JSON.parse(stdout);
     if(frames!==spec.frames || tracked!==frames || width!==spec.driverWidth ||
         height!==spec.driverHeight || audio!==spec.hasAudio ||
+        !Number.isSafeInteger(outfitFrames) || outfitFrames<0 || outfitFrames>frames ||
         !Number.isSafeInteger(moving) || moving<0 || moving>frames)throw Error('invalid_scene');
     const receipt=await media.putFile(privateMediaKey('staged',randomUUID(),expires,'driving.mp4'),output,'video/mp4');
     return {...receipt,version:sceneVersion,source:src.video.sha256,photo:src.photo.sha256,
-      frames,tracked,moving,width,height,audio};
+      frames,tracked,moving,outfitFrames,width,height,audio};
   }catch(e){
     if(/ValueError: photo_(person|scene)/.test(e.stderr))
       throw fail('Orang dan latar foto belum bisa dipisahkan. GPU belum disewa. Gunakan foto dengan latar yang terlihat.');

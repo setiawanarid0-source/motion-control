@@ -1,7 +1,7 @@
 """Prepare a single continuous RGB guide on Vanta's CPU before any rental.
 
 The worker still receives the original photo for appearance and frame zero.
-Only the scene in the *motion copy* comes from the clean photo plate. There is
+The clean plate and outfit filtering affect only the motion copy. There is
 no edit to decoded H3 output and no second sampler or temporal reset.
 """
 from contextlib import ExitStack
@@ -35,21 +35,19 @@ def person_models(stack, root):
 
     def mask(rgb, index=None):
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
-        def semantic():
-            result = parts.segment(image)
-            masks = result.confidence_masks
-            # Use only actual skin and clothing for body recovery. Hair or
-            # miscellaneous regions in a dark room are easily misidentified.
-            channels = [item.numpy_view().reshape(rgb.shape[:2]) for item in masks]
-            return 1. - channels[0], channels[2] + channels[3] + channels[4]
-
+        # Keep mask owners alive while using their zero-copy numpy views.
+        result = parts.segment(image)
+        bg, hair, skin, face, clothes, other = [
+            item.numpy_view().reshape(rgb.shape[:2]) for item in result.confidence_masks]
         if index is None:
-            return semantic()[0]
+            return 1. - bg
         pose = body.detect_for_video(image, index * 1000 // 24)
+        outfit = outfit_mask(clothes, other, skin, face, hair,
+                             pose.pose_landmarks[0] if pose.pose_landmarks else ())
         if not pose.segmentation_masks:
-            return semantic()[0]
+            return 1. - bg, outfit
         prob = pose.segmentation_masks[0].numpy_view().reshape(rgb.shape[:2]).copy()
-        # Only perform a second segmentation when the silhouette misses
+        # Only repair the silhouette when the main body track misses
         # tracked body landmarks or has a break wide enough to cut a limb.
         h, w = prob.shape
         radius = max(2, round(min(h,w)*.045))
@@ -64,12 +62,88 @@ def person_models(stack, root):
             if min(pa.visibility,pb.visibility) > .45:
                 cv.line(missing, (int(pa.x*w),int(pa.y*h)), (int(pb.x*w),int(pb.y*h)), 1, 2)
         if np.any((missing != 0) & (binary == 0)) or np.count_nonzero(holes) > .001*h*w:
-            fg, detail = semantic()
+            # Retain the original v1 silhouette recovery independently of the outfit.
+            fg, detail = 1. - bg, skin + face + clothes
             near = cv.dilate(binary | missing, kernel)
             repair = (near != 0) & (detail > .6)
             prob[repair] = np.maximum(prob[repair], fg[repair])
-        return prob
+        return prob, outfit
     return mask
+
+
+def outfit_mask(clothes, other, skin, face, hair, pose=()):
+    """Find all detected clothing, not one garment type or a fixed body crop.
+
+    A local closing bridges small gaps inside patterned fabric. The model's
+    auxiliary class can include things other than accessories. Only consider
+    confident predictions on the person, and never treat a face as fabric.
+    """
+    evidence = np.maximum(clothes, np.clip((other - .45) / .55, 0., 1.))
+    if not np.any(evidence > .5):
+        return np.zeros_like(clothes)
+    radius = max(1, round(min(clothes.shape) * .02))
+    kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (radius * 2 + 1,) * 2)
+    # Weak predictions can extend a confident detection, not create one.
+    core = cv.dilate((evidence > .5).astype(np.uint8), kernel)
+    fabric = np.clip((evidence - .065) / .27, 0., 1.) * core
+    fabric = cv.morphologyEx(fabric, cv.MORPH_CLOSE, kernel)
+    feather = cv.GaussianBlur(cv.dilate(fabric, kernel), (0,0), max(.7, radius * .55))
+    # Blend across garment edges too. Keeping a hard skin/clothing cutout
+    # would reproduce the source neckline, cuffs and hem on the guide.
+    guarded = skin
+    if (pose and min(pose[11].visibility, pose[12].visibility) > .5
+            and all(np.isfinite((j.x,j.y)).all() for j in pose)):
+        h, w = skin.shape
+        # RGB skin at wrists and hands takes priority, even as an arm sweeps
+        # across a garment. Do not erase a sleeve or glove based on pose alone.
+        guard = np.zeros_like(skin)
+        joints = np.array([(round(j.x*w), round(j.y*h)) for j in pose], np.int32)
+        span = min(np.linalg.norm(joints[11]-joints[12]), min(w,h))
+        for wrist in (15,16):
+            if pose[wrist].visibility > .3:
+                for target in (wrist-2,wrist+2,wrist+4,wrist+6):
+                    cv.line(guard, tuple(joints[wrist]), tuple(joints[target]), 1.,
+                            max(2, round(span * (.33 if target < wrist else .48))))
+        guarded = skin * cv.GaussianBlur(guard, (0,0), max(1.,radius/2))
+        # An accessory or a raised hand can also be classified as "other"
+        # directly over the eyes or mouth. Protect the tracked face there.
+        if pose[0].visibility > .5:
+            head = max(np.linalg.norm(joints[7]-joints[8]), .35*span)
+            head_mask = np.zeros_like(skin)
+            cv.circle(head_mask, tuple(joints[0]), round(min(.8*head, min(h,w))), 1., -1)
+            face = np.maximum(face, cv.GaussianBlur(head_mask, (0,0), max(1.,radius/2)))
+    # Occlusion is determined again on each frame. Never carry a fabric mask
+    # onto a hand that has just crossed it, or backfill an earlier pose.
+    protect = np.maximum(np.maximum(face, hair), guarded)
+    return np.clip(feather * 1.2, 0., 1.) * np.clip((.68 - protect) / .46, 0., 1.)
+
+
+def motion_outfit(frame, prob, outfit):
+    """Discard source garment chroma and fine detail before H3, at every
+    detected location. Keep coarse moving shading and the original silhouette.
+    The full-resolution appearance and pose photo bypass this function.
+    """
+    h, w = frame.shape[:2]
+    weight = outfit * np.clip((prob - .45) / .30, 0., 1.)
+    if not np.any(weight > .5):
+        return frame
+    # Normalize over the subject so source scenery cannot bleed into clothing.
+    # Work at fixed relative scale; do not downsample the rest of the frame.
+    H, W = prob.shape
+    step = max(1, min(H,W) / 25.)
+    size = max(1, round(W/step)), max(1, round(H/step))
+    gray = cv.cvtColor(frame, cv.COLOR_RGB2GRAY)
+    if gray.shape != prob.shape:
+        gray = cv.resize(gray, (W,H), interpolation=cv.INTER_AREA)
+    inside = np.clip((prob - .40) / .32, 0., 1.)
+    signal = np.dstack((gray * inside, inside))
+    level, mass = cv.split(cv.GaussianBlur(cv.resize(signal, size, interpolation=cv.INTER_AREA), (7,7), 1.))
+    light = cv.resize(level / np.maximum(mass, 1.e-6), (w,h))
+    if weight.shape != (h,w):
+        weight = cv.resize(weight, (w,h))
+    # Preserve the exact RGB bytes outside the selected regions.
+    neutral = cv.cvtColor(np.rint(light).clip(0,255).astype(np.uint8), cv.COLOR_GRAY2RGB)
+    return cv.blendLinear(frame, neutral, 1.-weight, weight)
 
 
 def shadow_mask(grid, remove):
@@ -203,8 +277,8 @@ class Camera:
 
 def composite(plate, frame, prob, matrix):
     h, w = frame.shape[:2]
-    # Retain the actual motion, expression and clothing edges. Only the
-    # uncertain boundary is mixed. No temporal averaging of moving pixels.
+    # Keep the v1 foreground boundary and camera path. No temporal averaging
+    # of moving pixels or changes to the plate based on garment confidence.
     alpha = np.clip((prob - .28) / .44, 0., 1.)
     alpha = cv.GaussianBlur(alpha, (3,3), .65)
     if alpha.shape != (h,w):
@@ -251,7 +325,7 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
         enc += ['-map','1:a:0','-af',f'asetpts=PTS-STARTPTS,apad=whole_dur={count/24},atrim=end={count/24}',
                 '-c:a','aac','-b:a','192k']
     camera = Camera()
-    tracked = moving = 0
+    tracked = moving = filtered = 0
     with ExitStack() as stack:
         mask = models(stack, root)
         original = cv.cvtColor(cv.imread(str(photo), cv.IMREAD_COLOR), cv.COLOR_BGR2RGB)
@@ -267,18 +341,20 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
             if reader.stdout.readinto(buf) != len(buf):
                 raise ValueError('short_decode')
             small = reduced(rgb)
-            prob = mask(small, i)
+            prob, outfit = mask(small, i)
             if not np.isfinite(prob).all() or np.mean(prob > .72) < .001:
                 raise ValueError('video_person')
             tracked += 1
             matrix = camera.update(small, prob)
             moving += int(not np.array_equal(matrix, np.eye(3)))
-            writer.stdin.write(composite(plate, rgb, prob, matrix).tobytes())
+            motion = motion_outfit(rgb, prob, outfit)
+            filtered += int(motion is not rgb)
+            writer.stdin.write(composite(plate, motion, prob, matrix).tobytes())
         writer.stdin.close()
         if reader.wait() or writer.wait():
             raise ValueError('guide_codec')
     verify(output,width,height,count,audio)
-    return dict(frames=count, tracked=tracked, moving=moving, width=width, height=height, audio=audio)
+    return dict(frames=count, tracked=tracked, moving=moving, outfitFrames=filtered, width=width, height=height, audio=audio)
 
 
 if __name__ == '__main__':
