@@ -73,12 +73,10 @@ def encode_mp4(output, pixels, width, height, output_frames, duration, audio_fil
     cmd = ['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
            '-s',f'{width}x{height}','-r','60','-i','pipe:0']
     if audio_file:
-        prepared = os.environ.get('VANTA_E_AAC')
-        if prepared and Path(prepared).is_file():
-            cmd += ['-i',prepared,'-map','0:v','-map','1:a:0','-c:a','copy']
-        else:
-            cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
-                    '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
+        # Encode audio in the same output node and FFmpeg invocation as the
+        # final picture. No background transcoder runs alongside sampling.
+        cmd += ['-i',str(audio_file),'-map','0:v','-map','1:a:0',
+                '-af',f'atrim=end={duration:.9f},asetpts=PTS-STARTPTS','-c:a','aac']
     # Resize only for delivery, after interpolation. Preserve the unscaled
     # native pixels throughout tracking, conditioning, assembly and RIFE.
     export = os.environ.get('VANTA_RELAY_EXPORT')
@@ -837,6 +835,13 @@ if __package__ and os.environ.get('VANTA_E_VISUAL') == '1':
 if __package__ and Path(__file__).with_name('motion_nodes.py').is_file():
     from .motion_nodes import VantaMotionMap, VantaMotionPrompt
     NODE_CLASS_MAPPINGS.update(VantaMotionMap=VantaMotionMap,VantaMotionPrompt=VantaMotionPrompt)
+
+
+if __package__ and os.environ.get('VANTA_NODE_INPUTS'):
+    # Bind the readers after VideoHelperSuite has registered, irrespective
+    # of custom-node load order. This never runs in the second RIFE process.
+    from .workflow_inputs import register
+    register()
 
 
 if __name__ == '__main__':

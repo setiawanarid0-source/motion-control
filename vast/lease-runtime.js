@@ -7,10 +7,12 @@ import {sceneVersion} from './single-e.js';
 import {fl2vaMotion} from './fl2va.js';
 
 const core = ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py'];
-export const scripts = [...core,'workflow_guide.py','single_scene.py','fl2va_guide.py','h3-reference-color.py'];
+export const scripts = [...core,'workflow_inputs.py','workflow_guide.py','single_scene.py','fl2va_guide.py','h3-reference-color.py'];
 // The runtime of an active lease must still open after a release adds scripts.
-function required(manifest){
+function required(manifest,version){
   const names=[...core];
+  // Version 1 leases continue to serve exactly the files frozen at rent.
+  if(version===2 && (manifest.spec?.originalE || manifest.spec?.eProfile==='e-fl2va-1'))names.push('workflow_inputs.py');
   if(manifest.spec?.sceneGuide===sceneVersion)names.push('workflow_guide.py','single_scene.py');
   if(manifest.spec?.motionGuide===fl2vaMotion)names.push('workflow_guide.py','fl2va_guide.py');
   if(manifest.photo?.convertToSrgb)names.push('h3-reference-color.py');
@@ -27,8 +29,8 @@ export function leaseRuntime(dir,buildManifest) {
     const bytes=fs.readFileSync(file(j));
     if(hash(bytes)!==digest)throw Error('checksum');
     const data=JSON.parse(bytes);
-    if(data.version!==1 || data.job!==j.id || !data.manifest?.graph ||
-       !required(data.manifest).every(name=>typeof data.files?.[name]==='string' && data.files[name].length))
+    if(![1,2].includes(data.version) || data.job!==j.id || !data.manifest?.graph ||
+       !required(data.manifest,data.version).every(name=>typeof data.files?.[name]==='string' && data.files[name].length))
       throw Error('invalid runtime');
     return data;
   }
@@ -38,8 +40,8 @@ export function leaseRuntime(dir,buildManifest) {
     const manifest=buildManifest(j);
     const target=file(j), tmp=target+'.'+randomUUID();
     try {
-      const files=Object.fromEntries(required(manifest).map(name=>[name,current(name)]));
-      const bytes=Buffer.from(JSON.stringify({version:1,job:j.id,manifest,files}));
+      const files=Object.fromEntries(required(manifest,2).map(name=>[name,current(name)]));
+      const bytes=Buffer.from(JSON.stringify({version:2,job:j.id,manifest,files}));
       const digest=hash(bytes);
       fs.writeFileSync(tmp,bytes,{mode:0o600,flag:'wx',flush:true});
       fs.renameSync(tmp,target);
@@ -64,7 +66,7 @@ export function leaseRuntime(dir,buildManifest) {
     } catch {
       throw bad('Vanta belum dapat membaca versi program yang tersimpan untuk tugas ini.',503);
     }
-    if(name && !required(data.manifest).includes(name))throw bad('Berkas tidak tersedia.',404);
+    if(name && !required(data.manifest,data.version).includes(name))throw bad('Berkas tidak tersedia.',404);
     return name ? data.files[name] : data.manifest;
   }
   return {pin,get};

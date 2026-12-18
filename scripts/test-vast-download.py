@@ -148,10 +148,10 @@ class DispatchTest(unittest.TestCase):
                     archive.assert_called_once_with('ComfyUI', Path(temp) / 'ComfyUI')
                     self.assertFalse(any('checkout' in call.args[0] for call in run.call_args_list))
 
-    def test_setup_preserves_first_safe_failure_even_when_video_waits_for_install(self):
+    def test_setup_preserves_first_safe_failure_during_original_input_transfer(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'WORK', Path(tmp)), \
                 patch.object(worker, 'COMFY', Path(tmp) / 'ComfyUI'), patch.object(worker, 'event') as report, \
-                patch.object(worker, 'start_stage'), patch.object(worker, 'prepare_e_guide') as guide, \
+                patch.object(worker, 'start_stage'), patch('vast.workflow_inputs.prepare_e_guide') as guide, \
                 patch.object(worker, 'prepare_tools', side_effect=worker.InstallError('Pengambilan ComfyUI gagal.')):
             def fixture(url, dest, *args, **kwargs):
                 if dest.name == 'rife.zip':

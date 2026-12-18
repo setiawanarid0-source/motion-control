@@ -80,7 +80,7 @@ node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
 shutil.copy('motion_nodes.py', node / 'motion_nodes.py')
 shutil.copy('e_visual.py', node / 'e_visual.py')
-for script in ('workflow_guide.py', 'single_scene.py', 'fl2va_guide.py'):
+for script in ('workflow_inputs.py', 'workflow_guide.py', 'single_scene.py', 'fl2va_guide.py'):
     shutil.copy(script, node / script)
 lock = json.loads(Path('deps.json').read_text())
 wheels = worker.prepared_wheels(lock)
@@ -113,7 +113,8 @@ def check_e_guide():
                                 capture_output=True, text=True, timeout=15)
         if legacy.returncode:
             print('Legacy rotation selector unavailable:', legacy.stderr.strip()[:180])
-        worker.prepare_e_guide(path, spec)
+        from workflow_inputs import prepare_e_guide
+        prepare_e_guide(path, spec)
         streams = json.loads(worker.run(['ffprobe', '-v', 'error', '-count_frames',
                                         '-show_streams', '-of', 'json', path], capture_output=True).stdout)['streams']
         video, audio = streams
