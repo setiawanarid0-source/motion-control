@@ -4,3 +4,6 @@ node_modules
 **/__pycache__
 scripts/test-*
 scripts/install-fl2va-models.py
+vast/runtime/Dockerfile
+vast/runtime/*.py
+vast/runtime/*-check.json

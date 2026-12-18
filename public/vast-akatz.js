@@ -9,7 +9,7 @@
   const usesSingle=job=>job?.spec?.revision==='akatz-v1.5-texture-e-single.1+vast-rife60.1' &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
-  const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-cpu-v1'].includes(job.spec.motionGuide);
+  const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
   const currentMotion=job=>usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
@@ -36,9 +36,9 @@
     el('GuideHint').hidden=!photoMotion();
     el('PoseTiming').hidden=photoMotion()!=='fl2va';
     el('GuideHint').textContent=photoMotion()==='single'
-      ?'Saat Generate, CPU mesin Vast.ai membuat panduan gerak dengan latar foto sepanjang video. Waktu persiapan termasuk waktu sewa, meski panduan gagal. H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Area yang tertutup di foto diperkirakan. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
+      ?'Saat Generate, workflow memakai latar foto di seluruh panduan gerak. Waktu persiapan termasuk waktu sewa, meski panduan gagal. H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Area yang tertutup di foto diperkirakan. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
       :photoMotion()==='fl2va'
-      ?'Foto menjadi acuan orang dan latar. Saat Generate, CPU mesin Vast.ai melacak gerakan, mimik dan kamera untuk membuat panduan tanpa gambar asli video. Waktu persiapan termasuk waktu sewa, meski panduan gagal. Gerak yang tertutup atau terlalu cepat bisa meleset.'
+      ?'Foto menjadi acuan orang dan latar. Saat Generate, workflow melacak gerakan, mimik dan kamera untuk membuat panduan tanpa gambar asli video. Waktu persiapan termasuk waktu sewa, meski panduan gagal. Gerak yang tertutup atau terlalu cepat bisa meleset.'
       :photoMotion()==='motion'
       ?'Vanta memakai foto yang sama di setiap segmen tanpa membuat deskripsi otomatis. Bentuk dan gerak subjek dari video menjadi panduan. Detail pakaian masih bisa terbawa. Unduhan tambahan 1,75 GB jika model belum tersedia.'
       :photoMotion()==='shape'
@@ -240,8 +240,8 @@
   function eligible(job) {
     const o=job.offer;
     // A restored quote must pass today's terms, just like a fresh response.
-    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-cpu-v1') &&
-      (!usesFl2va(job) || job.spec.motionGuide==='landmarks-cpu-v1') && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
+    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-workflow-v1') &&
+      (!usesFl2va(job) || job.spec.motionGuide==='landmarks-workflow-v1') && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
       Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
       o.gpuCount===1 && o.verified===true && o.cpuArch==='amd64' && o.gpuArch==='nvidia' &&
       Number.isFinite(o.computeCap) && o.computeCap>=800 && Number.isFinite(o.cuda) && o.cuda>=13 &&
@@ -356,7 +356,7 @@
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
-          ...(['photo-scene-v2','photo-scene-cpu-v1'].includes(job.spec.sceneGuide)?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
+          ...(['photo-scene-v2','photo-scene-workflow-v1'].includes(job.spec.sceneGuide)?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
           ...(Number.isSafeInteger(job.outfitFrames)?[['Pakaian di video gerak',job.outfitFrames
             ? 'Detail disaring pada '+job.outfitFrames+' dari '+job.spec.frames+' frame · hasil bisa berbeda dari foto'
             : 'Tidak terdeteksi. Detail pakaian dari video bisa ikut terbawa.']]:[]),

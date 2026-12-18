@@ -7,7 +7,7 @@ export function singleVideo({spec,video,photo,motionClip:clip,started}){
   // Old running leases keep their pinned worker input. Old quotes expire.
   if(started && spec.sceneGuide===undefined && !clip)return video;
   if(spec.revision===singleRevision && spec.eProfile===singleProfile && spec.sceneGuide===sceneVersion && !clip)
-    return video; // Only the pinned CPU stage may turn this into a ComfyUI input.
+    return video; // Node 1000 builds the guide before its first read.
   const legacy=started && spec.sceneGuide==='photo-scene-v1';
   if(spec.revision!==singleRevision || spec.eProfile!==singleProfile ||
       (!legacy && !(started && spec.sceneGuide==='photo-scene-v2')) || clip?.version!==spec.sceneGuide ||

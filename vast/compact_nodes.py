@@ -295,6 +295,14 @@ class VantaFL2VADriver(VantaEDriver):
     # Ignore surplus VFR tail frames. A short decode remains an error.
     trim = True
 
+    def decode(self, video, width, height, frames, audio):
+        from .workflow_guide import prepare
+        path = video.get_stream_source()
+        if not isinstance(path, str) or any(video.get_active_trim_window()):
+            raise ValueError('FL2VA memerlukan video referensi utuh.')
+        prepare('fl2va', path, frames, (width, height, audio))
+        return (_photo_guide(path, width, height, frames, audio, direct=True, trim=True),)
+
 
 class VantaFL2VAWindow:
     """Read just one AV window from the authenticated 24 fps source."""

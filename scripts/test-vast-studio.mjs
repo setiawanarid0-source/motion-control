@@ -1168,9 +1168,9 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(first.outfitFrames,undefined);
   if(single || pika){
     const key=single?'sceneGuide':'motionGuide';
-    assert.equal(first.spec[key],single?'photo-scene-cpu-v1':'landmarks-cpu-v1');
+    assert.equal(first.spec[key],single?'photo-scene-workflow-v1':'landmarks-workflow-v1');
     const current=old.spec;
-    for(const value of single?[undefined,'photo-scene-v1','photo-scene-v2']:[undefined,'landmarks-v1']){
+    for(const value of single?[undefined,'photo-scene-v1','photo-scene-v2','photo-scene-cpu-v1']:[undefined,'landmarks-v1','landmarks-cpu-v1']){
       studio.jobs.save(old,{spec:{...current,[key]:value}});
       assert.equal((await order()).status,410);
     }
@@ -1208,9 +1208,9 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     assert.equal(await response.text(),'video');
     assert.equal(downloads,0);
     if(single){
-      studio.jobs.event(old,'setup','',{outfitFrames:361});
+      studio.jobs.event(old,'transfer','',{outfitFrames:361});
       assert.equal(studio.jobs.publicJob(old).outfitFrames,undefined);
-      studio.jobs.event(old,'setup','',{outfitFrames:359});
+      studio.jobs.event(old,'transfer','',{outfitFrames:359});
       assert.equal(studio.jobs.publicJob(old).outfitFrames,359);
     }
   }
@@ -4017,7 +4017,7 @@ test('automatic deployments keep the approved runtime and instance, even before 
     assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='single'?singleDelivery:mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
     assert.equal(manifest.video.sha256,hash('video'));
-    for(const [file,required] of [['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
+    for(const [file,required] of [['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
                                  ['h3-reference-color.py',mode==='single']]){
       const r=await request(file);
       assert.equal(r.status,required?200:404,file);
@@ -4133,7 +4133,7 @@ test('Pika FL2VA preserves every 24 fps source frame, one timed pose and the 60 
       assert.equal(spec.h3Segments,windows.length);
       assert.equal(spec.h3ModelFrames,windows.reduce((s,w)=>s+w.length,0));
       assert.equal(spec.anchorFrame,anchor);
-      assert.equal(spec.motionGuide,'landmarks-cpu-v1');
+      assert.equal(spec.motionGuide,'landmarks-workflow-v1');
       assert.deepEqual(g[24].inputs.video,['11',0]);
       assert.equal(g[12].inputs.image,'photo.png');
       assert.equal(spec.originalE,undefined);

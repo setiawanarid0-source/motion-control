@@ -7,12 +7,12 @@ import {sceneVersion} from './single-e.js';
 import {fl2vaMotion} from './fl2va.js';
 
 const core = ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py'];
-export const scripts = [...core,'single_scene.py','fl2va_guide.py','h3-reference-color.py'];
+export const scripts = [...core,'workflow_guide.py','single_scene.py','fl2va_guide.py','h3-reference-color.py'];
 // The runtime of an active lease must still open after a release adds scripts.
 function required(manifest){
   const names=[...core];
-  if(manifest.spec?.sceneGuide===sceneVersion)names.push('single_scene.py');
-  if(manifest.spec?.motionGuide===fl2vaMotion)names.push('fl2va_guide.py');
+  if(manifest.spec?.sceneGuide===sceneVersion)names.push('workflow_guide.py','single_scene.py');
+  if(manifest.spec?.motionGuide===fl2vaMotion)names.push('workflow_guide.py','fl2va_guide.py');
   if(manifest.photo?.convertToSrgb)names.push('h3-reference-color.py');
   return names;
 }

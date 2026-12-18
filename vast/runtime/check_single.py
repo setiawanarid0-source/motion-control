@@ -1,5 +1,8 @@
 """Validate a full 30 s E timeline on the pinned CPU runtime. No weights, queue or sampling."""
 import asyncio
+from importlib import import_module
+from unittest.mock import patch
+import numpy as np
 import json
 from pathlib import Path
 import subprocess
@@ -44,7 +47,22 @@ async def check(tmp):
         node = graph[str(key)]
         obj = catalog[node['class_type']]()
         return getattr(obj, obj.FUNCTION)(**{**node['inputs'], **edges})[0]
-    video = read(1000)
+    # Use synthetic masks in the actual input node. No person model or H3.
+    package = catalog['VantaEGuide'].__module__.rsplit('.', 1)[0]
+    scene = import_module(package + '.single_scene')
+    def masks(stack, root):
+        def mask(rgb, i=None):
+            result = np.zeros(rgb.shape[:2], np.float32)
+            result[32:, 15:50] = 1
+            return result if i is None else (result, np.zeros_like(result))
+        return mask
+    before = (tmp / 'guide.mp4').read_bytes()
+    real = scene.build
+    with patch.object(scene, 'build', side_effect=lambda *args: real(*args, models=masks)) as build:
+        video = read(1000)
+    build.assert_called_once()
+    assert before != (tmp / 'guide.mp4').read_bytes()
+
     assert video.shape == (720, 128, 96, 3)
     last = read(1001, image=video)
     guide = read(1003, image1=video, image2=read(1002, image=last))

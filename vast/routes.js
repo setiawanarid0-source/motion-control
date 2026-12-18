@@ -302,8 +302,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
     const {spec,graph}=profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
-    // Quotes use the staged metadata only. The rented worker builds its
-    // private CPU guide inside the same Generate job as H3.
+    // Quotes use the staged metadata only. The input node creates
+    // the guide when ComfyUI executes the existing graph.
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);

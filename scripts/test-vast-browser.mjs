@@ -90,13 +90,13 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.ok([false,true,'shape','motion','fl2va','single'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
     ...(req.body.photoMotion==='fl2va'?{revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',
-        eProfile:'e-fl2va-1',motionGuide:'landmarks-cpu-v1',anchorFrame:req.body.anchorFrame}:
+        eProfile:'e-fl2va-1',motionGuide:'landmarks-workflow-v1',anchorFrame:req.body.anchorFrame}:
       req.body.photoMotion==='motion'?{eProfile:'e-motion-trial-1',visualProfile:'e-visual-1',originalE:true}:
       req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
   if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.1+vast-rife60.1',
-    eProfile:'e-single-1',sceneGuide:'photo-scene-cpu-v1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
+    eProfile:'e-single-1',sceneGuide:'photo-scene-workflow-v1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
   spec.requirements=photoRequirements(spec);
   const provider={search:async(spec,cap)=>{
@@ -769,7 +769,7 @@ try{
   assert.match(await page.locator('#vastGuideHint').innerText(),/latar foto.*patokan pose awal/);
   await scanMarket();
   assert.equal(quotes.at(-1).spec.eProfile,'e-single-1');
-  assert.match(await page.locator('#vastGuideHint').innerText(),/Generate.*CPU mesin Vast.ai.*waktu sewa/);
+  assert.match(await page.locator('#vastGuideHint').innerText(),/Generate.*workflow.*waktu sewa/);
   await choose(24);
   assert.match(await page.locator('#vastHardware').textContent(),/E Satu Segmen.*1 segmen · 8 langkah.*Foto referensi di seluruh durasi/s);
   assert.doesNotMatch(await page.locator('#vastHardware').textContent(),/Detail disaring pada \d+ dari \d+ frame/);
@@ -788,7 +788,7 @@ try{
   assert.equal(await time.inputValue(),'0');
   await time.fill('3.25');
   await scanMarket();
-  assert.match(await page.locator('#vastGuideHint').innerText(),/Generate.*CPU mesin Vast.ai.*waktu sewa/);
+  assert.match(await page.locator('#vastGuideHint').innerText(),/Generate.*workflow.*waktu sewa/);
   assert.equal(quotes.at(-1).spec.anchorFrame,78);
   await choose(24);
   assert.match(await page.locator('#vastHardware').textContent(),/E FL2VA .*Akatz V1.5/);

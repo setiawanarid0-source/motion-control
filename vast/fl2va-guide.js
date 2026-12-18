@@ -1,4 +1,4 @@
-// For new jobs this is the unmodified source for the CPU step, never the H3 input.
+// For new jobs this is the unmodified source for the workflow input node.
 import {singleRevision} from './single-e.js';
 import {singleVideo} from './single-scene.js';
 import {fl2vaMotion,fl2vaRevision,fl2vaProfile} from './fl2va.js';

@@ -1,11 +1,10 @@
-"""Build FL2VA's performance reference on the leased worker CPU. Never copy camera pixels.
+"""Build the performance reference inside VantaFL2VADriver. Never copy camera pixels.
 
 Only the point trajectories and a background transform cross the boundary
 between tracking and drawing. The original audio is kept on the same clock.
 """
 import json
 import subprocess
-import sys
 from contextlib import ExitStack
 from pathlib import Path
 
@@ -271,8 +270,3 @@ def build(video, output, w, h, count, audio, models):
             or (audio and (info[1]['codec_type'] != 'audio' or int(info[1]['duration_ts']) != count*2000))):
         raise ValueError('invalid_guide')
     return stats
-
-
-if __name__ == '__main__':
-    video, output, width, height, count, audio, models = sys.argv[1:]
-    print(json.dumps(build(video, output, int(width), int(height), int(count), audio == '1', Path(models))))
