@@ -1505,8 +1505,13 @@ def render_env(manifest):
     if fl2va(manifest):
         env['VANTA_FL2VA'] = '1'
     env.pop('VANTA_E_VISUAL', None)
+    env.pop('VANTA_E_STRAP_REFERENCE', None)
     if visual_e(manifest):
         env['VANTA_E_VISUAL'] = '1'
+        spec = manifest['spec']
+        if (manifest.get('memoryProfile') and spec.get('eProfile') == 'e-single-1'
+                and spec.get('sceneGuide') == 'photo-scene-v1' and spec.get('h3Segments') == 1):
+            env['VANTA_E_STRAP_REFERENCE'] = str(COMFY / 'input' / 'photo.png')
     env.pop('VANTA_E_READAHEAD', None)
     env.pop('VANTA_E_AAC', None)
     if original_e(manifest):

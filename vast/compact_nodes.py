@@ -69,6 +69,15 @@ def prefetch_blocks(parts, expected):
 
 
 def encode_mp4(output, pixels, width, height, output_frames, duration, audio_file, crf):
+    # Both single-device and secondary RIFE writers enter here. The worker
+    # supplies the original still only for E Single. Never re-encode an MP4.
+    reference = os.environ.get('VANTA_E_STRAP_REFERENCE')
+    if reference and min(width, height) == 1080:
+        if __package__:
+            from .e_visual import strap_frames
+        else:  # DualRife runs this file as a script in the same directory.
+            from e_visual import strap_frames
+        pixels = strap_frames(pixels, reference, width, height)
     tmp = output.with_suffix('.partial.mp4')
     cmd = ['ffmpeg','-hide_banner','-loglevel','error','-y','-f','rawvideo','-pix_fmt','rgb24',
            '-s',f'{width}x{height}','-r','60','-i','pipe:0']
