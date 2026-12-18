@@ -134,6 +134,21 @@ class JobTest(unittest.TestCase):
             job['spec']['originalE'] = False
             self.assertFalse(keys & worker.render_env(job).keys())
 
+    def test_strap_reference_is_exclusive_to_single_scene_export(self):
+        key = 'VANTA_E_STRAP_REFERENCE'
+        job = manifest()
+        job['spec'].update(visualProfile='e-visual-1', eProfile='e-single-1',
+                           h3Segments=1, sceneGuide='photo-scene-v1')
+        with patch.dict(os.environ, {key:'stale'}, clear=True), patch.object(worker,'cpu_limit',return_value=1):
+            for count in (1,2):
+                variant = dict(job,gpuCount=count)
+                self.assertEqual(worker.render_env(variant)[key],str(worker.COMFY / 'input' / 'photo.png'))
+                for change in (dict(eProfile='original'),dict(eProfile='e-fl2va-1'),dict(h3Segments=2),
+                               dict(sceneGuide=None),dict(visualProfile=None),dict(originalE=False)):
+                    other = dict(variant,spec=dict(job['spec'],**change))
+                    self.assertNotIn(key,worker.render_env(other))
+                self.assertNotIn(key,worker.render_env(dict(variant,memoryProfile=False)))
+
     def test_audio_preparation_starts_once_during_sampling(self):
         events = [json.dumps(dict(type='executing',data=dict(prompt_id='e',node=k))) for k in ('1','2','3',None)]
         graph = {'1':dict(class_type='VAEDecode'), '2':dict(class_type='SamplerCustomAdvanced'),
