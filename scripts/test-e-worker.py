@@ -270,10 +270,11 @@ class WorkflowGuideTest(unittest.TestCase):
         return item.start()
 
     def job(self, mode):
-        spec = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())['spec']
+        fixture = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())
+        spec = fixture['spec']
         spec.update(frames=24, driverWidth=96, driverHeight=128,
                     driverContentWidth=94, driverContentHeight=122, hasAudio=False)
-        return dict(spec=spec, photo={'sha256':'photo-hash'}, video={'sha256':'video-hash'})
+        return dict(spec=spec, graph=fixture['graph'], photo={'sha256':'photo-hash'}, video={'sha256':'video-hash'})
 
     def download(self, url, dest, digest=None, private=False, **kw):
         self.calls.append((dest.name, digest, private))
@@ -371,6 +372,28 @@ class WorkflowGuideTest(unittest.TestCase):
             (self.root/'comfy.log').write_text(f'VANTA_OUTFIT_FRAMES {n}\n')
             self.assertEqual(worker.outfit_count(24),expected)
 
+        for total,changed,expected in [(60,0,0),(60,56,56),(60,60,60),(59,59,None),(60,61,None)]:
+            (self.root/'comfy.log').write_text(f'VANTA_FABRIC_FRAMES {total} {changed}\n')
+            self.assertEqual(worker.fabric_count(60), expected)
+
+    def test_only_single_exports_the_locked_recipe_on_either_device(self):
+        job = self.job('single')
+        self.assertTrue(worker.fabric_enabled(job))
+        job['gpuCount'] = 2
+        with patch.dict(os.environ, CUDA_VISIBLE_DEVICES='0,1'):
+            cfg = json.loads(worker.render_env(job)['VANTA_RIFE_CONFIG'])
+        self.assertEqual(cfg['fabric_lock'], 'photo-fabric-v1')
+        del job['graph']['490']['inputs']['fabric_lock']
+        with self.assertRaises(ValueError):
+            worker.render_env(job)
+        del job['spec']['fabricLock']
+        self.assertFalse(worker.fabric_enabled(job))
+        wrong = self.job('fl2va')
+        self.assertFalse(worker.fabric_enabled(wrong))
+        wrong['spec']['fabricLock'] = 'photo-fabric-v1'
+        with self.assertRaises(ValueError):
+            worker.render_env(wrong)
+
     def test_wrong_guide_never_falls_back_to_camera_or_changes_a_pinned_lease(self):
         for mode, key, old in [('single','sceneGuide','photo-scene-v2'),('fl2va','motionGuide','landmarks-v1')]:
             job = self.job(mode)
@@ -426,15 +449,17 @@ class WorkflowGuideTest(unittest.TestCase):
 
 class WorkflowReadTest(unittest.TestCase):
     def fixtures(self, mode, audio=True):
+        graph = {}
         if mode in ('single','fl2va'):
-            spec=json.loads((ROOT/'vast/runtime'/(mode+'-check.json')).read_text())['spec']
+            fixture = json.loads((ROOT/'vast/runtime'/(mode+'-check.json')).read_text())
+            spec, graph = fixture['spec'], fixture['graph']
         else:
             spec={'directE':True,'originalE':True}
             if mode!='original':
                 spec['eProfile']=mode
         spec.update(driverWidth=96,driverHeight=128,driverContentWidth=94,
                     driverContentHeight=122,frames=24,photoWidth=94,photoHeight=122,hasAudio=audio)
-        return {'spec':spec,'memoryProfile':True,'photo':{'sha256':'p','convertToSrgb':True},'video':{'sha256':'v'}}
+        return {'spec':spec,'graph':graph,'memoryProfile':True,'photo':{'sha256':'p','convertToSrgb':True},'video':{'sha256':'v'}}
 
     def test_all_modes_download_only_and_bind_readers_without_twisting_graph(self):
         from types import SimpleNamespace

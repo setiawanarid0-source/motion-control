@@ -3,17 +3,18 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {bad} from './jobs.js';
 
-import {sceneVersion} from './single-e.js';
+import {sceneVersion,fabricVersion} from './single-e.js';
 import {fl2vaMotion} from './fl2va.js';
 
 const core = ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py'];
-export const scripts = [...core,'workflow_inputs.py','workflow_guide.py','single_scene.py','fl2va_guide.py','h3-reference-color.py'];
+export const scripts = [...core,'workflow_inputs.py','workflow_guide.py','single_scene.py','fabric_lock.py','fl2va_guide.py','h3-reference-color.py'];
 // The runtime of an active lease must still open after a release adds scripts.
 function required(manifest,version){
   const names=[...core];
   // Version 1 leases continue to serve exactly the files frozen at rent.
   if(version===2 && (manifest.spec?.originalE || manifest.spec?.eProfile==='e-fl2va-1'))names.push('workflow_inputs.py');
   if(manifest.spec?.sceneGuide===sceneVersion)names.push('workflow_guide.py','single_scene.py');
+  if(manifest.spec?.sceneGuide===sceneVersion && manifest.spec?.fabricLock===fabricVersion)names.push('fabric_lock.py');
   if(manifest.spec?.motionGuide===fl2vaMotion)names.push('workflow_guide.py','fl2va_guide.py');
   if(manifest.photo?.convertToSrgb)names.push('h3-reference-color.py');
   return names;

@@ -208,7 +208,8 @@
         "audio": true,
         "crf": 12,
         "model_name": "flownet.pkl",
-        "batch_size": 2
+        "batch_size": 2,
+        "fabric_lock": "photo-fabric-v1"
       }
     },
     "1000": {
@@ -476,7 +477,8 @@
     "classMarket": true,
     "visualProfile": "e-visual-1",
     "eProfile": "e-single-1",
-    "sceneGuide": "photo-scene-workflow-v1"
+    "sceneGuide": "photo-scene-workflow-v1",
+    "fabricLock": "photo-fabric-v1"
   },
   "models": [
     "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",

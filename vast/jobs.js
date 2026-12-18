@@ -1,5 +1,5 @@
 import {revision} from './workflow.js';
-import {singleRevision,singleProfile} from './single-e.js';
+import {singleRevision,singleProfile,fabricVersion} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
@@ -590,6 +590,9 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       if(stage==='transfer' && j.spec?.revision===singleRevision && Number.isSafeInteger(report?.outfitFrames)
           && report.outfitFrames>=0 && report.outfitFrames<=j.spec.frames)
         j.outfitFrames=report.outfitFrames;
+      if(stage==='transfer' && j.spec?.revision===singleRevision && j.spec.fabricLock===fabricVersion &&
+          Number.isSafeInteger(report?.fabricFrames) && report.fabricFrames>=0 && report.fabricFrames<=j.spec.outputFrames)
+        j.fabricFrames=report.fabricFrames;
       const step=report?.value, total=report?.max;
       const valid=['render','rife'].includes(stage) && Number.isSafeInteger(step) && Number.isSafeInteger(total) &&
         total>0 && total<=10000000 && step>=0 && step<=total;
@@ -792,6 +795,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
+      ...(Number.isSafeInteger(j.fabricFrames)?{fabricFrames:j.fabricFrames}:{}),
       ...(Number.isSafeInteger(j.outfitFrames ?? j.motionClip?.outfitFrames)?{outfitFrames:j.outfitFrames ?? j.motionClip.outfitFrames}:{}),
       ...(j.state==='failed' && j.releasedAt && currentMarket(j.spec) && pastGenericRefusal(j)
         ? {priorRentalRefusal:true} : {}),

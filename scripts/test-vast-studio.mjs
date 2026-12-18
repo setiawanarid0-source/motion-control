@@ -30,6 +30,7 @@ const quote = () => ({offer,spec,graph:{},photo:{},video:{},maxMinutes:30,maxHou
 test('Vast worker resumes and checks model downloads',()=>{
   execFileSync('python3',['-B','scripts/test-vast-download.py'],{stdio:'pipe'});
   execFileSync('python3',['-B','scripts/test-vast-compact.py'],{stdio:'pipe'});
+  execFileSync('python3',['-B','scripts/test-fabric-lock.py'],{stdio:'pipe'});
   execFileSync('python3',['-B','scripts/test-e-worker.py'],{stdio:'pipe'});
 });
 
@@ -1174,6 +1175,11 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
       studio.jobs.save(old,{spec:{...current,[key]:value}});
       assert.equal((await order()).status,410);
     }
+    if(single){
+      assert.equal(current.fabricLock,'photo-fabric-v1');
+      studio.jobs.save(old,{spec:{...current,fabricLock:undefined}});
+      assert.equal((await order()).status,410);
+    }
     studio.jobs.save(old,{spec:current,motionClip:{key:'stale'}});
     assert.equal((await order()).status,409);
     studio.jobs.save(old,{motionClip:undefined});
@@ -1208,9 +1214,11 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     assert.equal(await response.text(),'video');
     assert.equal(downloads,0);
     if(single){
-      studio.jobs.event(old,'transfer','',{outfitFrames:361});
+      studio.jobs.event(old,'transfer','',{outfitFrames:361,fabricFrames:901});
+      assert.equal(studio.jobs.publicJob(old).fabricFrames,undefined);
       assert.equal(studio.jobs.publicJob(old).outfitFrames,undefined);
-      studio.jobs.event(old,'transfer','',{outfitFrames:359});
+      studio.jobs.event(old,'transfer','',{outfitFrames:359,fabricFrames:890});
+      assert.equal(studio.jobs.publicJob(old).fabricFrames,890);
       assert.equal(studio.jobs.publicJob(old).outfitFrames,359);
     }
   }
@@ -4017,7 +4025,7 @@ test('automatic deployments keep the approved runtime and instance, even before 
     assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='single'?singleDelivery:mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
     assert.equal(manifest.video.sha256,hash('video'));
-    for(const [file,required] of [['workflow_inputs.py',true],['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
+    for(const [file,required] of [['workflow_inputs.py',true],['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fabric_lock.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
                                  ['h3-reference-color.py',mode==='single']]){
       const r=await request(file);
       assert.equal(r.status,required?200:404,file);
@@ -4244,8 +4252,11 @@ test('E Satu Segmen preserves Ref2VA, the first photo and every real frame in on
       assert.equal(s.revision,singleRevision);
       assert.deepEqual([s.h3Segments,s.peakFrames,s.h3ModelFrames,s.h3Padding],[1,modelFrames,modelFrames,modelFrames-frames]);
       assert.deepEqual([s.width,s.height,s.outputFrames],[1080,1922,Math.floor(frames*5/2)]);
-      for(const id of [1,2,3,4,6,7,8,9,30,31,32,33,34,40,41,85,1008,1009,1010,1011,1012,1016,490])
+      for(const id of [1,2,3,4,6,7,8,9,30,31,32,33,34,40,41,85,1008,1009,1010,1011,1012,1016])
         assert.deepEqual(g[id],original.graph[id],String(id));
+      assert.equal(s.fabricLock,'photo-fabric-v1');
+      assert.deepEqual(g[490],{class_type:'VantaRifeEncode',inputs:{...original.graph[490].inputs,fabric_lock:s.fabricLock}});
+      assert.equal(singleDelivery(g,s,true)[490].inputs.fabric_lock,s.fabricLock);
       assert.deepEqual(g[86].inputs.image,['30',0]);
       assert.equal(g[86].inputs.video,undefined);
       assert.match(g[86].inputs.prompt,/upper and lower garment/);
@@ -4290,9 +4301,9 @@ test('E Satu Segmen rejects mode substitution, edited frame grids, extra sampler
   assert.throws(()=>textureDelivery(graph,spec));
   assert.throws(()=>singleDelivery(source.graph,spec));
   for(const patch of [{revision},{eProfile:undefined},{h3Segments:2},{visualProfile:undefined},{h3Padding:0},
-    {h3ModelFrames:124},{peakFrames:124},{anchorFrame:10},{classMarket:false},{sceneGuide:undefined}])
+    {h3ModelFrames:124},{peakFrames:124},{anchorFrame:10},{classMarket:false},{sceneGuide:undefined},{fabricLock:undefined}])
     assert.throws(()=>singleDelivery(graph,{...spec,...patch}));
-  for(const edit of [g=>{g[1000].inputs.frame_load_cap=124;},g=>{g[1008].inputs.frame_idx=1;},
+  for(const edit of [g=>{delete g[490].inputs.fabric_lock;},g=>{g[1000].inputs.frame_load_cap=124;},g=>{g[1008].inputs.frame_idx=1;},
       g=>{g[1005].inputs.length=124;},g=>{g[9999]=g[1011];},g=>{delete g[1008];}]){
     const modified=structuredClone(graph);
     edit(modified);

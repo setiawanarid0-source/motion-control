@@ -240,7 +240,7 @@
   function eligible(job) {
     const o=job.offer;
     // A restored quote must pass today's terms, just like a fresh response.
-    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-workflow-v1') &&
+    return (!usesSingle(job) || (job.spec.sceneGuide==='photo-scene-workflow-v1' && job.spec.fabricLock==='photo-fabric-v1')) &&
       (!usesFl2va(job) || job.spec.motionGuide==='landmarks-workflow-v1') && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
       Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
       o.gpuCount===1 && o.verified===true && o.cpuArch==='amd64' && o.gpuArch==='nvidia' &&
@@ -356,6 +356,9 @@
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
+          ...(job.spec.fabricLock==='photo-fabric-v1'?[['Tekstur kain foto',Number.isSafeInteger(job.fabricFrames)
+            ? 'Ada koreksi pada '+job.fabricFrames+' dari '+job.spec.outputFrames+' frame keluaran. Angka ini hanya menunjukkan cakupan.'
+            : 'Setiap frame 60 FPS diperiksa. Bagian yang tertutup atau meragukan dilewati. Proses ini memakai waktu sewa.']]:[]),
           ...(['photo-scene-v2','photo-scene-workflow-v1'].includes(job.spec.sceneGuide)?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
           ...(Number.isSafeInteger(job.outfitFrames)?[['Pakaian di video gerak',job.outfitFrames
             ? 'Detail disaring pada '+job.outfitFrames+' dari '+job.spec.frames+' frame · hasil bisa berbeda dari foto'
@@ -1181,6 +1184,11 @@
     if(job.alert?.kind==='release' && job.releaseAttempts)lease.push(['Upaya pelepasan gagal',String(job.releaseAttempts)]);
     const phases=Object.entries(job.phaseMs || {}).map(([name,ms])=>[phase[name] || name,elapsed(ms)]);
     const files=[['Foto sumber',s.photoName],['Video referensi',s.videoName]];
+    if(usesSingle(job) && s.fabricLock==='photo-fabric-v1'){
+      if(Number.isSafeInteger(job.outfitFrames))files.push(['Pakaian disaring di panduan',job.outfitFrames+' dari '+s.frames+' frame masukan']);
+      if(Number.isSafeInteger(job.fabricFrames))files.push(['Koreksi tekstur kain foto',job.fabricFrames+' dari '+s.outputFrames+' frame keluaran']);
+      else if(o?.bytes>0)files.push(['Koreksi tekstur kain foto','Jumlah frame tidak tercatat']);
+    }
     if(o?.bytes>0)files.push(['Ukuran MP4',number(o.bytes/1e6)+' MB']);
     if(o?.frames>0)files.push(['Jumlah frame',o.frames]);
     if(typeof o?.audio==='boolean')files.push(['Audio',o.audio?'Ada':'Tanpa audio']);
