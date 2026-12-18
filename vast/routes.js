@@ -17,7 +17,7 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {renderVideo} from './fl2va-guide.js';
-import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion,fabricVersion} from './single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
@@ -334,8 +334,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
-      if(guide==='single' && (selected.spec.sceneGuide!==sceneVersion || selected.spec.fabricLock!==fabricVersion))
-        throw bad('Versi E Satu Segmen sudah berubah. Cari GPU lagi untuk memperbarui penawaran.',410);
+      if(guide==='single' && selected.spec.sceneGuide!==sceneVersion)
+        throw bad('Panduan latar foto sudah berubah. Cari GPU lagi untuk E Satu Segmen.',410);
       if(guide==='single' && req.body.anchorFrame!==undefined)throw bad('E Satu Segmen memakai pose awal. Cari GPU lagi.',409);
       if(guide==='fl2va' && selected.spec.motionGuide!==fl2vaMotion)
         throw bad('Versi panduan FL2VA sudah berubah. Cari GPU lagi.',410);

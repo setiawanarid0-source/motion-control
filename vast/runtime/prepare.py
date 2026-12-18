@@ -80,7 +80,7 @@ node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
 shutil.copy('motion_nodes.py', node / 'motion_nodes.py')
 shutil.copy('e_visual.py', node / 'e_visual.py')
-for script in ('workflow_inputs.py', 'workflow_guide.py', 'single_scene.py', 'fabric_lock.py', 'fl2va_guide.py'):
+for script in ('workflow_inputs.py', 'workflow_guide.py', 'single_scene.py', 'fl2va_guide.py'):
     shutil.copy(script, node / script)
 lock = json.loads(Path('deps.json').read_text())
 wheels = worker.prepared_wheels(lock)

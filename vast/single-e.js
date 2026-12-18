@@ -6,7 +6,6 @@ import {texturePlan,textureQuote} from './original-e.js';
 import {connected,invalid} from './texture-e.js';
 
 export const sceneVersion='photo-scene-workflow-v1';
-export const fabricVersion='photo-fabric-v1';
 export const singleProfile='e-single-1';
 export const singleRevision='akatz-v1.5-texture-e-single.1+vast-rife60.1';
 
@@ -48,16 +47,13 @@ export function singleQuote(staged){
   // Skip ImageFromBatch's full FP32 output copy and all continuation joins.
   g[1015].inputs.image=g[1014].inputs.image;
   out.images=['1015',0];
-  // The export reads the same private photo as node 30. A versioned
-  // input also passes through the existing dual-GPU RIFE handoff.
-  g[490].inputs.fabric_lock=fabricVersion;
   connected(g,true);
   const kinds=Object.values(g).map(node=>node.class_type);
   if(['SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide',
       'VantaEGuide','VAEDecode','VantaStoreSegment','VantaRifeEncode'].some(
        kind=>kinds.filter(k=>k===kind).length!==1)||
      kinds.includes('MiniMaxH3MotionContext')||kinds.includes('VHS_LoadVideo'))throw invalid();
-  return {graph:g,spec:{...spec,revision:singleRevision,eProfile:singleProfile,sceneGuide:sceneVersion,fabricLock:fabricVersion,
+  return {graph:g,spec:{...spec,revision:singleRevision,eProfile:singleProfile,sceneGuide:sceneVersion,
     h3Segments:1,peakFrames:length,h3ModelFrames:length,h3Padding:padding}};
 }
 

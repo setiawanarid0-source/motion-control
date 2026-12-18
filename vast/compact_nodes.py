@@ -131,19 +131,6 @@ def pixels(segments, frames, output_frames, model, batch_size, report):
         del result
 
 
-def fabric_stream(stream, guide, width, height, version):
-    if version is None:
-        return stream
-    config = json.loads(os.environ.get('VANTA_WORKFLOW_GUIDE', '{}'))
-    if version != 'photo-fabric-v1' or config.get('mode') != 'single':
-        raise ValueError('Koreksi kain hanya tersedia untuk E Satu Segmen.')
-    if __package__:
-        from .fabric_lock import frames
-    else:  # The existing second RIFE device runs this file as a script.
-        from fabric_lock import frames
-    return frames(stream, guide.with_name('photo.png'), width, height)
-
-
 def result_ui(output):
     return {'ui': {'gifs': [{'filename': output.name,'subfolder':'','type':'output'}]}, 'result': ()}
 
@@ -216,7 +203,6 @@ def run_rife(output, progress, guide, models):
         tmp.write_text(str(value))
         tmp.replace(progress)
     stream = pixels(parts(), frames, target, model, cfg['batch_size'], report)
-    stream = fabric_stream(stream, guide, first[3], first[2], cfg.get('fabric_lock'))
     encode_mp4(output, stream, first[3], first[2], target, frames/24, guide if cfg['audio'] else None, cfg['crf'])
 
 
@@ -765,14 +751,13 @@ class VantaRifeEncode:
         return {'required': {'segments': ('VANTA_PARTS',), 'frames': ('INT', {'min': 1, 'max': 2147483647}),
                              'output_frames': ('INT', {'min': 1, 'max': 2147483647}),
                              'audio': ('BOOLEAN',), 'crf': ('INT', {'min': 0, 'max': 51}),
-                             'model_name': ('STRING',), 'batch_size': ('INT', {'min': 1, 'max': 2})},
-                'optional': {'fabric_lock': ('STRING',)}}
+                             'model_name': ('STRING',), 'batch_size': ('INT', {'min': 1, 'max': 2})}}
     RETURN_TYPES = ()
     OUTPUT_NODE = True
     FUNCTION = 'encode'
     CATEGORY = 'Vanta'
 
-    def encode(self, segments, frames, output_frames, audio, crf, model_name, batch_size, fabric_lock=None):
+    def encode(self, segments, frames, output_frames, audio, crf, model_name, batch_size):
         import folder_paths
         from comfy import model_management
         from comfy.utils import ProgressBar
@@ -791,11 +776,10 @@ class VantaRifeEncode:
         h, w = segments[0][2:]
         output = Path(folder_paths.get_output_directory()) / 'Vanta-E3-60.mp4'
         try:
-            guide = Path(folder_paths.get_input_directory()) / 'guide.mp4'
+            guide = Path(folder_paths.get_input_directory()) / 'guide.mp4' if audio else None
             progress = ProgressBar(output_frames)
             stream = pixels(segments, frames, output_frames, model, batch_size, progress.update_absolute)
-            stream = fabric_stream(stream, guide, w, h, fabric_lock)
-            encode_mp4(output, stream, w, h, output_frames, frames/24, guide if audio else None, crf)
+            encode_mp4(output, stream, w, h, output_frames, frames/24, guide, crf)
         finally:
             for path, *_ in segments:
                 Path(path).unlink(missing_ok=True)

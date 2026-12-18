@@ -59,15 +59,6 @@ async def check(tmp):
     # Use synthetic masks in the actual input node. No person model or H3.
     package = catalog['VantaEGuide'].__module__.rsplit('.', 1)[0]
     scene = import_module(package + '.single_scene')
-    fabric = import_module(package + '.fabric_lock')
-    compact = import_module(package)
-    version = graph['490']['inputs']['fabric_lock']
-    assert version == fixture['spec']['fabricLock'] == 'photo-fabric-v1'
-    # Confirm the new optional port binds the photo even on a silent job.
-    with patch.object(fabric, 'frames', return_value=iter([b'frame'])) as lock:
-        assert list(compact.fabric_stream([], tmp/'guide.mp4', 72, 128, version)) == [b'frame']
-        lock.assert_called_once_with([], tmp/'photo.png', 72, 128)
-
     def masks(stack, root):
         def mask(rgb, i=None):
             result = np.zeros(rgb.shape[:2], np.float32)

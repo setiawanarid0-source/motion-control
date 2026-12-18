@@ -802,8 +802,6 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
                 download(REMOTE + '/h3-reference-color.py', node_dir / 'reference_color.py', private=True)
         if mode:
             install_guide_nodes(node_dir, mode)
-            if fabric_enabled(manifest):
-                download(REMOTE + '/fabric_lock.py', node_dir / 'fabric_lock.py', private=True)
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
@@ -930,16 +928,6 @@ def guide_mode(manifest):
         return 'fl2va'
     if scene not in (None, 'photo-scene-v1', 'photo-scene-v2') or motion not in (None, 'landmarks-v1'):
         raise GuideError('Versi panduan tidak sesuai dengan workflow.')
-
-
-def fabric_enabled(manifest):
-    version = manifest.get('spec', {}).get('fabricLock')
-    selected = manifest.get('graph', {}).get('490', {}).get('inputs', {}).get('fabric_lock')
-    if version is None and selected is None:
-        return False
-    if version != 'photo-fabric-v1' or version != selected or guide_mode(manifest) != 'single':
-        raise ValueError('Versi koreksi kain tidak cocok dengan workflow.')
-    return True
 
 
 def install_guide_nodes(root, mode):
@@ -1445,7 +1433,6 @@ def render_env(manifest):
     env.pop('VANTA_FL2VA', None)
     env.pop('VANTA_WORKFLOW_GUIDE', None)
     env.pop('VANTA_NODE_INPUTS', None)
-    fabric_enabled(manifest)  # Reject mismatched recipe and output before sampling.
     mode = guide_mode(manifest)
     if original_e(manifest) or fl2va(manifest):
         spec = manifest['spec']
@@ -1603,25 +1590,9 @@ def outfit_count(frames):
         pass
 
 
-def fabric_count(expected):
-    # Changed frames describe coverage before MP4 compression, never quality.
-    try:
-        with (WORK / 'comfy.log').open('rb') as f:
-            f.seek(max(0, f.seek(0, 2) - 2**20))
-            rows = re.findall(rb'VANTA_FABRIC_FRAMES (\d{1,4}) (\d{1,4})[ \t]*[\r\n]', f.read())
-        if len(rows) == 1 and int(rows[0][0]) == expected and int(rows[0][1]) <= expected:
-            return int(rows[0][1])
-    except OSError:
-        pass
-
-
-def deliver(path, guide_counts=None, outfit_frames=None, fabric_frames=None):
-    if outfit_frames is not None or fabric_frames is not None:
-        report = {}
-        if outfit_frames is not None:
-            report['outfitFrames'] = outfit_frames
-        if fabric_frames is not None:
-            report['fabricFrames'] = fabric_frames
+def deliver(path, guide_counts=None, outfit_frames=None):
+    if outfit_frames is not None:
+        report = {'outfitFrames': outfit_frames}
         if _memory_high:
             report['sampledMiB'] = memory_samples()
         event('transfer', progress=report)
@@ -1741,8 +1712,7 @@ def run_job():
     if manifest and manifest.get('spec', {}).get('eProfile') in ('e-shape-motion-1', 'e-motion-trial-1'):
         return deliver(final, guide_counts=shape_counts())
     if manifest and guide_mode(manifest) == 'single':
-        fabric = fabric_count(manifest['spec']['outputFrames']) if fabric_enabled(manifest) else None
-        return deliver(final, outfit_frames=outfit_count(manifest['spec']['frames']), fabric_frames=fabric)
+        return deliver(final, outfit_frames=outfit_count(manifest['spec']['frames']))
     deliver(final)
 
 
