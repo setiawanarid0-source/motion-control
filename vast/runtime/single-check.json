@@ -476,7 +476,7 @@
     "classMarket": true,
     "visualProfile": "e-visual-1",
     "eProfile": "e-single-1",
-    "sceneGuide": "photo-scene-v2"
+    "sceneGuide": "photo-scene-cpu-v1"
   },
   "models": [
     "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",

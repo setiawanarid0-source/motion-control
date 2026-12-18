@@ -896,6 +896,10 @@ def guide_command(stage, args, **kwargs):
         log = (exc.stderr or b'')[-16384:].lower()
         reason = 'perintah gagal'
         for text, category in (
+                (b'photo_person', 'subjek foto tidak terbaca'),
+                (b'photo_scene', 'latar foto tidak terbaca'),
+                (b'video_person', 'subjek video tidak terbaca'),
+                (b'no_track', 'gerak orang tidak terbaca'),
                 (b'no space left', 'ruang disk tidak cukup'),
                 (b'unknown encoder', 'encoder tidak tersedia'),
                 (b'no such filter', 'filter tidak tersedia'),
@@ -955,9 +959,8 @@ def prepare_e_guide(path, spec):
         return ready, rotated or (video['width'], video['height']) != (w, h)
 
     ready, resize = probe(path)
-    # The single-segment scene guide was already prepared and padded on
-    # Vanta. Do not resize that padded frame or apply another lossy encode.
-    if spec.get('eProfile') == 'e-single-1' and spec.get('sceneGuide') in ('photo-scene-v1', 'photo-scene-v2'):
+    # A single-segment guide is already padded. Avoid another lossy encode.
+    if spec.get('eProfile') == 'e-single-1' and spec.get('sceneGuide') in ('photo-scene-v1', 'photo-scene-v2', SCENE_CPU):
         if not ready:
             raise GuideError('Panduan latar foto tidak sesuai dengan ukuran atau durasi tugas.')
         return
@@ -986,6 +989,125 @@ def prepare_e_guide(path, spec):
         out.replace(path)
     finally:
         out.unlink(missing_ok=True)
+
+
+# The worker receives the authenticated source in a private directory. Only a
+# complete, validated guide is ever published to ComfyUI for these profiles.
+SCENE_CPU = 'photo-scene-cpu-v1'
+MOTION_CPU = 'landmarks-cpu-v1'
+GUIDE_MODELS = {
+    'pose': ('pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
+             '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1'),
+    'parts': ('image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite',
+              'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0'),
+    'face': ('face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+             '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff'),
+    'hands': ('hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              'fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1'),
+}
+# Private target and -S isolate the tracker from ComfyUI's numpy and OpenCV.
+GUIDE_PACKAGES = (
+    'mediapipe==0.10.32', 'absl-py==2.3.1', 'flatbuffers==25.12.19',
+    'opencv-python-headless==4.11.0.86', 'numpy==2.3.5', 'matplotlib==3.10.8',
+    'contourpy==1.3.3', 'cycler==0.12.1', 'fonttools==4.61.1', 'kiwisolver==1.4.9',
+    'packaging==25.0', 'pillow==11.3.0', 'pyparsing==3.2.5',
+    'python-dateutil==2.9.0.post0', 'six==1.17.0',
+)
+
+
+def guide_script(manifest):
+    spec = manifest.get('spec', {})
+    scene, motion = spec.get('sceneGuide'), spec.get('motionGuide')
+    if scene == SCENE_CPU and not motion and original_e(manifest) and spec.get('eProfile') == 'e-single-1':
+        return 'single_scene.py'
+    if motion == MOTION_CPU and not scene and fl2va(manifest):
+        return 'fl2va_guide.py'
+    # Pre-migration workers consume a server-prepared, hashed guide.
+    if scene not in (None, 'photo-scene-v1', 'photo-scene-v2') or motion not in (None, 'landmarks-v1'):
+        raise GuideError('Versi panduan tidak sesuai dengan workflow.')
+
+
+def install_tracker(root, script):
+    names = ('pose', 'parts') if script == 'single_scene.py' else ('pose', 'face', 'hands')
+    download(REMOTE + '/' + script, root / script, private=True)
+    for name in names:
+        url, sha = GUIDE_MODELS[name]
+        download('https://storage.googleapis.com/mediapipe-models/' + url, root / Path(url).name, sha)
+    install_command('Pemasangan pelacak gerak CPU', [
+        sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-compile',
+        '--no-deps', '--only-binary=:all:', '--target', root / 'packages', *GUIDE_PACKAGES], 240)
+
+
+def cpu_env():
+    env = {k: v for k, v in os.environ.items() if not k.startswith('VANTA_')}
+    env.update(CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1', OMP_NUM_THREADS='1',
+               MKL_NUM_THREADS='1', MPLBACKEND='Agg')
+    return env
+
+
+def normalize_photo(root, photo, spec):
+    script = root / 'h3-reference-color.py'
+    download(REMOTE + '/' + script.name, script, private=True)
+    output = root / 'reference.png'
+    result = guide_command('Konversi profil warna foto', [sys.executable, script, photo, output],
+                           env=cpu_env(), timeout=60)
+    info = json.loads(result.stdout)
+    if not (info.get('convertedToSrgb') and info.get('outputWritten') and
+            (info['width'], info['height']) == (spec['photoWidth'], spec['photoHeight'])):
+        raise GuideError('Ukuran atau profil warna foto tidak sesuai.')
+    output.replace(photo)
+
+
+def build_cpu_guide(root, script, photo, source, target, spec):
+    single = script == 'single_scene.py'
+    frames = spec['frames']
+    out = root / 'prepared.mp4'
+    env = cpu_env()
+    env['PYTHONPATH'] = str(root / 'packages')
+    command = [sys.executable, '-S', root / script, *([photo] if single else []), source, out,
+               spec['driverContentWidth'], spec['driverContentHeight'], frames,
+               '1' if spec['hasAudio'] else '0', root]
+    result = guide_command('Pembuatan panduan gerak CPU', command, env=env, timeout=max(180, frames))
+    info = json.loads(result.stdout)
+    counts = ('tracked', 'moving', 'outfitFrames') if single else ('body', 'face', 'hands')
+    if (info.get('frames') != frames or not out.is_file() or not out.stat().st_size
+            or not all(type(info.get(k)) is int and 0 <= info[k] <= frames for k in counts)
+            or hash_file(out).digest() == hash_file(source).digest()):
+        raise GuideError('Panduan gerak CPU tidak sesuai dengan durasi tugas.')
+    if single:
+        if (info['tracked'] != frames or info.get('audio') != spec['hasAudio'] or
+                (info.get('width'), info.get('height')) != (spec['driverWidth'], spec['driverHeight'])):
+            raise GuideError('Panduan latar foto tidak sesuai dengan video.')
+        prepare_e_guide(out, spec)  # probe only, never encode again
+        event('setup', progress={'outfitFrames': info['outfitFrames']})
+    elif not max(info['body'], info['face']):
+        raise GuideError('Gerak orang pada video tidak terbaca.')
+    target.parent.mkdir(parents=True, exist_ok=True)
+    out.replace(target)
+
+
+def prepare_inputs(manifest, tools):
+    photo = COMFY / 'input' / 'photo.png'
+    target = photo.with_name('guide.mp4')
+    script = guide_script(manifest)
+    target.unlink(missing_ok=True)
+    with tempfile.TemporaryDirectory(prefix='references-', dir=WORK) as tmp:
+        root = Path(tmp)
+        source = root / 'source.bin' if script else target
+        download(REMOTE + '/photo', photo, manifest['photo']['sha256'], True)
+        download(REMOTE + '/video', source, manifest['video']['sha256'], True)
+        if script:
+            install_tracker(root, script)
+        if script or original_e(manifest) or manifest['photo'].get('convertToSrgb'):
+            tools.result()  # ffmpeg and Pillow are now ready. Model downloads can continue.
+        if manifest['photo'].get('convertToSrgb'):
+            normalize_photo(root, photo, manifest['spec'])
+        if script:
+            start_stage('guide')
+            build_cpu_guide(root, script, photo, source, target, manifest['spec'])
+            start_stage('models')
+        elif original_e(manifest):
+            prepare_e_guide(target, manifest['spec'])
 
 
 def setup(manifest):
@@ -1042,21 +1164,13 @@ def setup(manifest):
             with z.open(entry) as f, target.open('wb') as out:
                 shutil.copyfileobj(f, out)
 
-    def input_file(key, filename, tools):
-        path = COMFY / 'input' / filename
-        download(REMOTE + '/' + key, path, manifest[key]['sha256'], True)
-        if key == 'video' and original_e(manifest):
-            tools.result()  # Ensure ffmpeg is installed before using it.
-            prepare_e_guide(path, manifest['spec'])
-
     # Small authenticated inputs need not queue behind multi-GB weight files.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
-        for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
-            jobs.append(inputs.submit(input_file, key, filename, jobs[0]))
-        models_pending = set(jobs[1:-2])
+        models_pending = set(jobs[1:])
+        jobs.append(inputs.submit(prepare_inputs, manifest, jobs[0]))
         for j in concurrent.futures.as_completed(jobs):
             try:
                 j.result()
@@ -1071,8 +1185,7 @@ def setup(manifest):
                     pending.cancel()
                 stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
                          'persiapan RIFE' if j is jobs[1] else
-                         'persiapan video E' if j is jobs[-1] and original_e(manifest) else
-                         'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
+                         'persiapan referensi' if j is jobs[-1] else 'unduhan model')
                 message = (str(exc) if isinstance(exc, (GuideError, InstallError))
                            else f'Gagal saat {stage} ({type(exc).__name__}).')
                 message += ' Vanta meminta pelepasan GPU.'

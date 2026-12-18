@@ -5,7 +5,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected,invalid} from './texture-e.js';
 
-export const sceneVersion='photo-scene-v2';
+export const sceneVersion='photo-scene-cpu-v1';
 export const singleProfile='e-single-1';
 export const singleRevision='akatz-v1.5-texture-e-single.1+vast-rife60.1';
 

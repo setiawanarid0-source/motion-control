@@ -21,6 +21,7 @@ const messages = {
   archive:'Mengambil arsip cadangan dan memeriksa versinya',
   python:'Memasang paket Python',
   cuda:'Memeriksa GPU dan CUDA',
+  guide:'Membuat panduan gerak di CPU mesin Vast.ai',
   models:'Menyiapkan model dan referensi',
   comfy:'Menjalankan ComfyUI',
   ready:'ComfyUI siap, memulai render',
@@ -42,7 +43,7 @@ const messages = {
   weights:'Unduhan atau verifikasi model gagal',
   hardware:'Pemeriksaan jumlah GPU atau CUDA gagal'
 };
-export const workerStages = new Set(['packages','apt-index','apt-download','apt-retry','apt-install','apt-check','source','nodes','archive','python','cuda','models','comfy','ready']);
+export const workerStages = new Set(['packages','apt-index','apt-download','apt-retry','apt-install','apt-check','source','nodes','archive','python','cuda','guide','models','comfy','ready']);
 export const bootFailures = new Set(['bootstrap','runtime','dependency','weights','hardware']);
 export const startupText=code=>Object.hasOwn(messages,code)?messages[code]:messages.checking;
 export function machineState(instance) {

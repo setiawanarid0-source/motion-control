@@ -248,6 +248,166 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
+class CpuGuideTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.comfy = self.root / 'ComfyUI'
+        self.target = self.comfy / 'input' / 'guide.mp4'
+        self.target.parent.mkdir(parents=True)
+        self.tools = Mock()
+        self.calls = []
+        self.patch('WORK', self.root)
+        self.patch('COMFY', self.comfy)
+        self.patch('download', Mock(side_effect=self.download))
+        self.patch('start_stage', Mock())
+        self.patch('install_command', Mock())
+        self.patch('event', Mock())
+
+    def patch(self, key, value):
+        item = patch.object(worker, key, value)
+        self.addCleanup(item.stop)
+        return item.start()
+
+    def job(self, mode):
+        spec = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())['spec']
+        spec.update(frames=24, driverWidth=96, driverHeight=128,
+                    driverContentWidth=94, driverContentHeight=122, hasAudio=False)
+        return dict(spec=spec, photo={'sha256':'photo-hash'}, video={'sha256':'video-hash'})
+
+    def download(self, url, dest, digest=None, private=False, **kw):
+        self.calls.append((dest.name, digest, private))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(Path(url).name.encode())
+
+    def test_both_modes_publish_only_one_checked_cpu_guide(self):
+        for mode in ('single','fl2va'):
+            self.calls.clear()
+            single = mode == 'single'
+            script = 'single_scene.py' if single else 'fl2va_guide.py'
+            manifest = self.job(mode)
+            self.target.write_bytes(b'stale')
+
+            def cpu(stage, command, env, **kw):
+                self.tools.result.assert_called_once()
+                self.assertEqual(env['CUDA_VISIBLE_DEVICES'], '')
+                self.assertFalse(any(key.startswith('VANTA_') for key in env))
+                self.assertEqual(command[2].name, script)
+                self.assertFalse(self.target.exists())
+                self.assertEqual(command[-7].read_bytes(), b'video')
+                self.assertFalse(command[-7].is_relative_to(self.comfy))
+                if single:
+                    self.assertEqual(command[3].read_bytes(), b'photo')
+                self.assertEqual(command[-5:-1], [94,122,24,'0'])
+                command[-6].write_bytes(b'prepared')
+                data = (dict(tracked=24, moving=10, outfitFrames=22, width=96, height=128, audio=False)
+                        if single else dict(body=24, face=23, hands=11))
+                return Mock(stdout=json.dumps(dict(frames=24, **data)))
+
+            self.tools.reset_mock()
+            with patch.object(worker,'prepare_e_guide') as probe, patch.dict(os.environ,VANTA_JOB_TOKEN='secret'), \
+                    patch.object(worker,'guide_command',side_effect=cpu) as command:
+                worker.prepare_inputs(manifest, self.tools)
+            command.assert_called_once()
+            self.assertEqual(probe.call_count, int(single))
+            self.assertEqual(self.target.read_bytes(), b'prepared')
+            self.assertEqual([c[0] for c in self.calls if c[2]], ['photo.png','source.bin',script])
+            self.assertEqual([c[1] for c in self.calls[:2]], ['photo-hash','video-hash'])
+            self.assertEqual(len([c for c in self.calls if not c[2] and len(c[1]) == 64]), 2 if single else 3)
+            self.assertFalse(list(self.root.glob('references-*')))
+
+    def test_failed_tracking_or_raw_copy_stops_before_h3(self):
+        for mode in ('single','fl2va'):
+            for invalid in ('exception', 'tracking', 'empty', 'copy'):
+                self.target.write_bytes(b'previous job')
+
+                def cpu(stage, cmd, **kw):
+                    if invalid=='exception':
+                        raise worker.GuideError('no track')
+                    cmd[-6].write_bytes({'copy': b'video', 'empty': b''}.get(invalid, b'unusable'))
+                    count = 0 if invalid=='tracking' else 24
+                    return Mock(stdout=json.dumps(dict(frames=24, tracked=count, body=count, face=count,
+                        moving=0, outfitFrames=0, hands=0, width=96, height=128, audio=False)))
+
+                with patch.object(worker,'guide_command',side_effect=cpu), self.assertRaises(worker.GuideError):
+                    worker.prepare_inputs(self.job(mode), self.tools)
+                self.assertFalse(self.target.exists())
+                self.assertFalse(list(self.root.glob('references-*')))
+
+    def test_failed_cpu_setup_requests_release_without_render_or_retry(self):
+        import zipfile
+        job = self.job('single')
+        job['models'] = []
+        self.patch('fetch_manifest', Mock(return_value=job))
+        for name in ('prepare_tools','prepared_wheels','install_packages','clone','render','deliver','run'):
+            self.patch(name, Mock())
+        self.patch('_resources', None)
+        self.patch('_stats', {})
+
+        def download(url,dest,*args,**kwargs):
+            if dest.name == 'rife.zip':
+                with zipfile.ZipFile(dest,'w') as z:
+                    z.writestr('flownet.pkl',b'test')
+            else:
+                self.download(url,dest,*args,**kwargs)
+
+        self.patch('download', Mock(side_effect=download))
+        self.patch('build_cpu_guide', Mock(side_effect=worker.GuideError('video_person')))
+        with self.assertRaisesRegex(worker.InstallError, 'pelepasan GPU'):
+            worker.run_job()
+        worker.build_cpu_guide.assert_called_once()
+        worker.fetch_manifest.assert_called_once()
+        worker.render.assert_not_called()
+        worker.deliver.assert_not_called()
+        self.assertFalse(self.target.exists())
+        self.assertFalse((self.root / 'render-started').exists())
+        self.assertEqual([call.args[0] for call in worker.event.call_args_list],['setup','failed'])
+
+    def test_wrong_guide_never_falls_back_to_camera_or_changes_a_pinned_lease(self):
+        for mode, key, old in [('single','sceneGuide','photo-scene-v2'),('fl2va','motionGuide','landmarks-v1')]:
+            job = self.job(mode)
+            job['spec'][key] = 'unknown'
+            with self.assertRaises(worker.GuideError):
+                worker.prepare_inputs(job, self.tools)
+            job['spec'][key] = old
+            self.assertIsNone(worker.guide_script(job))
+        self.assertFalse(worker.download.called)
+
+    def test_profile_metadata_does_not_decode_and_conversion_precedes_guide(self):
+        from PIL import Image, ImageCms
+        color = runpy.run_path(str(ROOT / 'scripts/h3-reference-color.py'))['prepare']
+        original = self.root / 'upload.png'
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+        Image.new('RGB', (94,122), 'blue').save(original, icc_profile=profile)
+        with patch.object(Image.Image,'load',side_effect=AssertionError('decoded image')):
+            meta = color(original,'--metadata')
+        self.assertTrue(meta['profilePresent'])
+        self.assertFalse(meta['outputWritten'])
+        converted = self.root / 'expected.png'
+        color(original,converted)
+        manifest = self.job('single')
+        manifest['spec'].update(photoWidth=94,photoHeight=122)
+        manifest['photo']['convertToSrgb'] = True
+
+        def download(url,dest,*args,**kwargs):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.name=='photo.png':
+                dest.write_bytes(original.read_bytes())
+            elif dest.name=='h3-reference-color.py':
+                dest.write_bytes((ROOT / 'scripts' / dest.name).read_bytes())
+            else:
+                self.download(url,dest,*args,**kwargs)
+
+        with patch.object(worker,'download',side_effect=download), patch.object(worker,'build_cpu_guide') as build:
+            worker.prepare_inputs(manifest,self.tools)
+        photo = build.call_args.args[2]
+        with Image.open(photo) as image, Image.open(converted) as expected:
+            self.assertEqual(image.tobytes(),expected.tobytes())
+            self.assertEqual(image.size,expected.size)
+            self.assertTrue(image.info.get('icc_profile'))
+
+
 class GuideTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -325,7 +485,7 @@ class GuideTest(unittest.TestCase):
             worker.prepare_e_guide(self.path, scene)
         worker.prepare_e_guide(self.path, self.spec)
         before = self.path.read_bytes()
-        for version in ('photo-scene-v1','photo-scene-v2'):
+        for version in ('photo-scene-v1','photo-scene-v2',worker.SCENE_CPU):
             worker.prepare_e_guide(self.path, dict(scene,sceneGuide=version))
             self.assertEqual(before, self.path.read_bytes())
         with self.assertRaises(worker.GuideError):

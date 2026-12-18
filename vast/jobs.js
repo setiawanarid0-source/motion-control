@@ -587,6 +587,9 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
     if (stage === 'failed') save(j,{state:'releasing',releaseReason:'worker',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
+      if(stage==='setup' && j.spec?.revision===singleRevision && Number.isSafeInteger(report?.outfitFrames)
+          && report.outfitFrames>=0 && report.outfitFrames<=j.spec.frames)
+        j.outfitFrames=report.outfitFrames;
       const step=report?.value, total=report?.max;
       const valid=['render','rife'].includes(stage) && Number.isSafeInteger(step) && Number.isSafeInteger(total) &&
         total>0 && total<=10000000 && step>=0 && step<=total;
@@ -789,7 +792,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
-      ...(Number.isSafeInteger(j.motionClip?.outfitFrames)?{outfitFrames:j.motionClip.outfitFrames}:{}),
+      ...(Number.isSafeInteger(j.outfitFrames ?? j.motionClip?.outfitFrames)?{outfitFrames:j.outfitFrames ?? j.motionClip.outfitFrames}:{}),
       ...(j.state==='failed' && j.releasedAt && currentMarket(j.spec) && pastGenericRefusal(j)
         ? {priorRentalRefusal:true} : {}),
       ...(j.autoExtend?{autoExtend:true,leaseNotice:leaseNotice(j)}:{}),

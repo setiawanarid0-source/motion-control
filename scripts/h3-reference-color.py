@@ -17,18 +17,30 @@ def prepare(source_path, output_path):
         original_size = source.size
         if source.mode in ("I", "I;16", "I;16B", "F"):
             raise ValueError("Foto HDR/16-bit belum didukung; tidak dilakukan tone mapping otomatis.")
-        orientation = source.getexif().get(274, 1)
+        # PNG's getexif override can decode the entire raster when EXIF
+        # is absent. Only read metadata already exposed by the header parser.
+        metadata = output_path == '--metadata'
+        exif = Image.Image.getexif(source) if metadata else source.getexif()
+        orientation = exif.get(274, 1)
         profile_bytes = source.info.get("icc_profile")
-        image = ImageOps.exif_transpose(source)
-        image.load()
+        width, height = original_size[::-1] if orientation in range(5, 9) else original_size
         result = {
-            "width": image.width, "height": image.height,
+            "width": width, "height": height,
             "sourceWidth": original_size[0], "sourceHeight": original_size[1],
             "orientationApplied": orientation in range(2, 9),
             "sourceMode": source.mode, "profilePresent": bool(profile_bytes),
             "profileName": None, "convertedToSrgb": False,
             "resized": False, "outputWritten": False,
         }
+        # Vast uploads only need display dimensions and profile metadata.
+        # Full colour conversion happens after Generate on the leased CPU.
+        if metadata:
+            if profile_bytes:
+                ImageCms.ImageCmsProfile(io.BytesIO(profile_bytes))
+            source.verify()
+            return result
+        image = ImageOps.exif_transpose(source)
+        image.load()
         if profile_bytes:
             try:
                 profile = ImageCms.ImageCmsProfile(io.BytesIO(profile_bytes))

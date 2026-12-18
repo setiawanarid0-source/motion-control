@@ -1,4 +1,4 @@
-"""Build FL2VA's performance reference before a lease. Never copy camera pixels.
+"""Build FL2VA's performance reference on the leased worker CPU. Never copy camera pixels.
 
 Only the point trajectories and a background transform cross the boundary
 between tracking and drawing. The original audio is kept on the same clock.

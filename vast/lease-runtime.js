@@ -3,9 +3,21 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {bad} from './jobs.js';
 
-export const scripts = ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py'];
+import {sceneVersion} from './single-e.js';
+import {fl2vaMotion} from './fl2va.js';
+
+const core = ['worker.py','compact_nodes.py','e_visual.py','motion_nodes.py'];
+export const scripts = [...core,'single_scene.py','fl2va_guide.py','h3-reference-color.py'];
+// The runtime of an active lease must still open after a release adds scripts.
+function required(manifest){
+  const names=[...core];
+  if(manifest.spec?.sceneGuide===sceneVersion)names.push('single_scene.py');
+  if(manifest.spec?.motionGuide===fl2vaMotion)names.push('fl2va_guide.py');
+  if(manifest.photo?.convertToSrgb)names.push('h3-reference-color.py');
+  return names;
+}
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
-const current = name => fs.readFileSync(new URL('./'+name,import.meta.url),'utf8');
+const current = name => fs.readFileSync(new URL((name==='h3-reference-color.py'?'../scripts/':'./')+name,import.meta.url),'utf8');
 
 // The existing job directory is on the private volume and expires with the job.
 // Only the digest joins job.json. Never persist the worker token or a provider key.
@@ -16,7 +28,7 @@ export function leaseRuntime(dir,buildManifest) {
     if(hash(bytes)!==digest)throw Error('checksum');
     const data=JSON.parse(bytes);
     if(data.version!==1 || data.job!==j.id || !data.manifest?.graph ||
-       !scripts.every(name=>typeof data.files?.[name]==='string' && data.files[name].length))
+       !required(data.manifest).every(name=>typeof data.files?.[name]==='string' && data.files[name].length))
       throw Error('invalid runtime');
     return data;
   }
@@ -26,7 +38,7 @@ export function leaseRuntime(dir,buildManifest) {
     const manifest=buildManifest(j);
     const target=file(j), tmp=target+'.'+randomUUID();
     try {
-      const files=Object.fromEntries(scripts.map(name=>[name,current(name)]));
+      const files=Object.fromEntries(required(manifest).map(name=>[name,current(name)]));
       const bytes=Buffer.from(JSON.stringify({version:1,job:j.id,manifest,files}));
       const digest=hash(bytes);
       fs.writeFileSync(tmp,bytes,{mode:0o600,flag:'wx',flush:true});
@@ -42,13 +54,18 @@ export function leaseRuntime(dir,buildManifest) {
     if(name!==undefined && !scripts.includes(name))throw bad('Berkas tidak tersedia.',404);
     // Only leases started before runtime pinning lack this field. A damaged
     // pin must never switch an active job to another release.
-    if(j.runtimeHash===undefined)return name ? current(name) : buildManifest(j);
+    if(j.runtimeHash===undefined){
+      if(name && !core.includes(name))throw bad('Berkas tidak tersedia.',404);
+      return name ? current(name) : buildManifest(j);
+    }
+    let data;
     try {
-      const data=read(j,j.runtimeHash);
-      return name ? data.files[name] : data.manifest;
+      data=read(j,j.runtimeHash);
     } catch {
       throw bad('Vanta belum dapat membaca versi program yang tersimpan untuk tugas ini.',503);
     }
+    if(name && !required(data.manifest).includes(name))throw bad('Berkas tidak tersedia.',404);
+    return name ? data.files[name] : data.manifest;
   }
   return {pin,get};
 }

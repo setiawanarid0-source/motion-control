@@ -570,7 +570,7 @@
     "driverContentWidth": 160,
     "driverContentHeight": 90,
     "classMarket": true,
-    "motionGuide": "landmarks-v1",
+    "motionGuide": "landmarks-cpu-v1",
     "eProfile": "e-fl2va-1",
     "anchorFrame": 114,
     "modelBytes": 57650381285

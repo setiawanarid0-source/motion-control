@@ -1,0 +1,6 @@
+.git
+.github
+node_modules
+**/__pycache__
+scripts/test-*
+scripts/install-fl2va-models.py

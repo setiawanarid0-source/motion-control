@@ -6,7 +6,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected} from './texture-e.js';
 
-export const fl2vaMotion='landmarks-v1';
+export const fl2vaMotion='landmarks-cpu-v1';
 export const fl2vaProfile='e-fl2va-1';
 export const fl2vaRevision='akatz-v1.5-pika-fl2va.1+vast-rife60.1';
 export const fl2vaModels=[

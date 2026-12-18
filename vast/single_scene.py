@@ -1,4 +1,4 @@
-"""Prepare a single continuous RGB guide on Vanta's CPU before any rental.
+"""Prepare a single continuous RGB guide on the leased worker CPU.
 
 The worker still receives the original photo for appearance and frame zero.
 The clean plate and outfit filtering affect only the motion copy. There is
