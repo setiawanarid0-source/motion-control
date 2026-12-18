@@ -318,6 +318,18 @@ class GuideTest(unittest.TestCase):
             worker.prepare_e_guide(self.path, spec)
             self.assertEqual([call.args[0][0] for call in run.call_args_list], ['ffprobe'])
 
+    def test_prepared_scene_keeps_its_margins_and_rejects_unprocessed_input(self):
+        self.fixture()
+        scene = dict(self.spec, eProfile='e-single-1', sceneGuide='photo-scene-v1')
+        with self.assertRaises(worker.GuideError):
+            worker.prepare_e_guide(self.path, scene)
+        worker.prepare_e_guide(self.path, self.spec)
+        before = self.path.read_bytes()
+        worker.prepare_e_guide(self.path, scene)
+        self.assertEqual(before, self.path.read_bytes())
+        with self.assertRaises(worker.GuideError):
+            worker.prepare_e_guide(self.path, dict(scene, frames=23))
+
     def test_rotated_phone_input_uses_display_dimensions(self):
         self.fixture()
         rotated = self.path.with_name('rotated.mp4')

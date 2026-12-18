@@ -5,6 +5,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected,invalid} from './texture-e.js';
 
+export const sceneVersion='photo-scene-v1';
 export const singleProfile='e-single-1';
 export const singleRevision='akatz-v1.5-texture-e-single.1+vast-rife60.1';
 
@@ -44,7 +45,7 @@ export function singleQuote(staged){
       'VantaEGuide','VAEDecode','VantaStoreSegment','VantaRifeEncode'].some(
        kind=>kinds.filter(k=>k===kind).length!==1)||
      kinds.includes('MiniMaxH3MotionContext')||kinds.includes('VHS_LoadVideo'))throw invalid();
-  return {graph:g,spec:{...spec,revision:singleRevision,eProfile:singleProfile,
+  return {graph:g,spec:{...spec,revision:singleRevision,eProfile:singleProfile,sceneGuide:sceneVersion,
     h3Segments:1,peakFrames:length,h3ModelFrames:length,h3Padding:padding}};
 }
 

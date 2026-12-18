@@ -1073,6 +1073,12 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     return {key:'motion-only',source:src.video.sha256,sha256:hash('motion-only'),size:11,
       version:'landmarks-v1',frames:spec.frames};
   };
+  const prepareScene=async(src,spec)=>{
+    builds++;
+    return {key:'scene',source:src.video.sha256,photo:src.photo.sha256,sha256:hash('scene'),size:5,
+      version:'photo-scene-v1',frames:spec.frames,tracked:spec.frames,audio:spec.hasAudio,
+      width:spec.driverWidth,height:spec.driverHeight};
+  };
   const rentals=[];
   let token,hour=.53;
   const provider={
@@ -1082,7 +1088,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     rent:async(o,_label,_url,bearer)=>{rentals.push([o.id,o.hour,o.disk,o.ram]);token=bearer;return 123;}
   };
   const studio=createVastStudio({dataDir:root(t),env:{VANTA_VAST_ORIGIN:'https://example.org'},
-    media:storage,results:storage,provider,prepareMotion,encrypt:String,decrypt:String,watch:false,
+    media:storage,results:storage,provider,prepareMotion,prepareScene,encrypt:String,decrypt:String,watch:false,
     callbackRequest:(url,opts)=>fetch(url.replace('https://example.org/api/vast-worker',base+'/w'),opts)});
   // Simulate a source uploaded before the new selection screen was installed.
   const sourceId=randomUUID();
@@ -1126,7 +1132,24 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
       assert.equal((await order({...patch,refreshOnly})).status,409,JSON.stringify(patch));
   }
   const old=studio.jobs.get(first.id);
-  assert.equal(builds,pika?1:0);
+  assert.equal(builds,pika||single?1:0);
+  if(single){
+    assert.equal(first.motionClip,undefined);
+    assert.equal(first.spec.sceneGuide,'photo-scene-v1');
+    assert.equal(old.video.sha256,hash('video'));
+    const current=old.spec,clip=old.motionClip;
+    studio.jobs.save(old,{spec:{...current,sceneGuide:undefined}});
+    assert.equal((await order()).status,410);
+    studio.jobs.save(old,{spec:current});
+    for(const motionClip of [undefined,...[{photo:hash('other')},{source:hash('other')},{tracked:359},
+        {frames:359},{version:'landmarks-v1'},{sha256:hash('video')},{audio:false},{height:0},{width:0}]
+        .map(patch=>({...clip,...patch}))]){
+      studio.jobs.save(old,{motionClip});
+      assert.equal((await order()).status,409);
+    }
+    studio.jobs.save(old,{motionClip:clip});
+    assert.deepEqual(rentals,[]);
+  }
   if(pika){
     assert.equal(first.motionClip,undefined);
     assert.equal(first.spec.motionGuide,'landmarks-v1');
@@ -1165,10 +1188,11 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(accepted.status,202,await accepted.text());
   assert.deepEqual(rentals,[[42,.55,140,null]]);
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
-  assert.equal(manifest.video.sha256,hash(pika?'motion-only':'video'));
-  if(pika){
+  assert.equal(manifest.video.sha256,hash(single?'scene':pika?'motion-only':'video'));
+  assert.equal(manifest.photo.sha256,hash('photo'));
+  if(pika||single){
     const response=await fetch(base+'/w/'+first.id+'/video',{headers:{Authorization:'Bearer '+token}});
-    assert.equal(await response.text(),'motion-only');
+    assert.equal(await response.text(),single?'scene':'motion-only');
   }
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
@@ -4242,7 +4266,7 @@ test('E Satu Segmen rejects mode substitution, edited frame grids, extra sampler
   assert.throws(()=>textureDelivery(graph,spec));
   assert.throws(()=>singleDelivery(source.graph,spec));
   for(const patch of [{revision},{eProfile:undefined},{h3Segments:2},{visualProfile:undefined},{h3Padding:0},
-    {h3ModelFrames:124},{peakFrames:124},{anchorFrame:10},{classMarket:false}])
+    {h3ModelFrames:124},{peakFrames:124},{anchorFrame:10},{classMarket:false},{sceneGuide:undefined}])
     assert.throws(()=>singleDelivery(graph,{...spec,...patch}));
   for(const edit of [g=>{g[1000].inputs.frame_load_cap=124;},g=>{g[1008].inputs.frame_idx=1;},
       g=>{g[1005].inputs.length=124;},g=>{g[9999]=g[1011];},g=>{delete g[1008];}]){
@@ -4253,4 +4277,29 @@ test('E Satu Segmen rejects mode substitution, edited frame grids, extra sampler
   assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/single-check.json','utf8')),{
     graph:singleDelivery(graph,spec),spec,models:textureModels(graph).map(m=>m.path),memoryProfile:true
   });
+});
+
+test('Single E ties the reusable motion copy to both original inputs and keeps old leases pinned',async()=>{
+  const {spec}=singleQuote(texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,
+    frames:175,hasAudio:true}));
+  const src={photo:{key:'photo',sha256:hash('photo')},video:{key:'raw',sha256:hash('raw')}};
+  const motionClip={key:'prepared',source:src.video.sha256,photo:src.photo.sha256,sha256:hash('prepared'),
+    size:99,frames:175,tracked:175,version:'photo-scene-v1',width:384,height:640,audio:true};
+  let count=0,finish;
+  const cached=clipCache(async ()=>{
+    ++count;
+    return new Promise(resolve=>{finish=resolve;});
+  },{},2);
+  assert.deepEqual(await Promise.all([cached(src,spec),cached(src,spec)]),[null,null]);
+  finish(motionClip);
+  assert.deepEqual(await cached(src,spec),motionClip);
+  assert.equal(count,1);
+  for(const change of [{photo:src.video},{video:src.photo},{motionClip:undefined},
+    {motionClip:{...motionClip,key:'raw'}},{motionClip:{...motionClip,key:'photo'}}])
+    assert.throws(()=>renderVideo({...src,spec,motionClip,...change}),/Panduan latar foto/);
+  const old={...spec,sceneGuide:undefined};
+  assert.throws(()=>renderVideo({...src,spec:old}));
+  assert.equal(renderVideo({...src,spec:old,started:1}),src.video);
+  assert.equal(renderVideo({...src,spec,motionClip,started:1}),motionClip);
+  assert.equal(renderVideo({...src,spec:{revision},motionClip}),src.video);
 });
