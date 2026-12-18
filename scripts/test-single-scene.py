@@ -69,83 +69,15 @@ class SceneTest(unittest.TestCase):
                     result = np.zeros(rgb.shape[:2],np.float32)
                     if i is None or root != 'lost':
                         result[32:,15:50] = 1
-                    return result if i is None else (result, np.zeros_like(result))
+                    return result
                 return mask
             for audio in [False,True]:
                 result=scene.build(photo,source,tmp/f'{audio}.mp4',94,122,24,audio,None,masks)
                 self.assertEqual((result['width'],result['height'],result['tracked']),(96,128,24))
+                self.assertNotIn('outfitFrames',result)
                 self.assertEqual(result['audio'],audio)
-                self.assertEqual(result['outfitFrames'],0)
             with self.assertRaisesRegex(ValueError,'video_person'):
                 scene.build(photo,source,tmp/'lost.mp4',94,122,24,False,'lost',masks)
-
-
-class OutfitTest(unittest.TestCase):
-    def test_all_garments_and_small_accessories_on_a_moving_subject(self):
-        # Different cloth colours and prints on the torso, sleeves, waist,
-        # legs and footwear. An accessory is a separate, disconnected island.
-        h, w = 320, 240
-        y, x = np.indices((h,w))
-        for shift in (0,24,-20):
-            dx = x - shift
-            top = (dx>=77)&(dx<163)&(y>=86)&(y<160)
-            sleeve = (dx>=43)&(dx<77)&(y>=86)&(y<113)
-            skirt = (dx>=70)&(dx<170)&(y>=173)&(y<257)
-            shoe = (dx>=67)&(dx<111)&(y>=291)&(y<309)
-            accessory = (dx>=182)&(dx<194)&(y>=140)&(y<151)
-            clothes = (top|sleeve|skirt|shoe).astype(np.float32)
-            blank = np.zeros_like(clothes)
-            skin = ((y>=112)&(y<134)&(dx>=94)&(dx<142)).astype(np.float32)
-            face = ((y<87)&(dx>=90)&(dx<140)).astype(np.float32)
-            mask = scene.outfit_mask(clothes,accessory.astype(np.float32),skin,face,blank)
-            rgb = np.full((h,w,3), (206,162,118), np.uint8)
-            pattern = ((x+y)//2)%2 == 1
-            for zone, color in zip([top,sleeve,skirt,shoe,accessory],
-                                   [(255,208,50),(38,10,211),(218,39,132),(20,47,96),(4,214,192)]):
-                rgb[zone] = (16,4,3)
-                rgb[zone&pattern] = color
-            original = rgb.copy()
-            out = scene.motion_outfit(rgb,1.-blank,mask)
-            np.testing.assert_array_equal(rgb,original)
-            keep = (face+skin>0)|(mask==0)
-            np.testing.assert_array_equal(out[keep],rgb[keep])
-            for zone in [top,sleeve,skirt,shoe,accessory]:
-                core = zone & ~keep
-                self.assertGreater(np.count_nonzero(core),80)
-                self.assertLess(np.ptp(out[core],axis=1).mean(),1)
-                self.assertLess(out[core].astype(float).std(),rgb[core].astype(float).std())
-            # A previously obscured garment uses the new frame immediately.
-            exposed = scene.outfit_mask(clothes,blank,blank,face,blank)
-            self.assertTrue(np.all(exposed[skin>0]>.95))
-
-    def test_motion_filter_never_fills_background_or_forces_a_missing_outfit(self):
-        rng = np.random.default_rng(52)
-        frame = rng.integers(0,255,(480,320,3),np.uint8)
-        empty = np.zeros((240,160),np.float32)
-        person = empty.copy()
-        person[20:220,35:120] = 1.
-        weak = scene.outfit_mask(empty+.12,empty+.13,empty,empty,empty)
-        self.assertIs(scene.motion_outfit(frame,person,weak),frame)
-        self.assertIs(scene.motion_outfit(frame,empty,person),frame)
-        front = scene.motion_outfit(frame,person,1.-empty)
-        np.testing.assert_array_equal(front[:35],frame[:35])
-        np.testing.assert_array_equal(front[:,250:],frame[:,250:])
-        self.assertEqual(front.shape,frame.shape)
-        self.assertEqual(front.dtype,frame.dtype)
-
-    def test_pose_guards_face_and_hand_even_when_accessory_detector_overlaps(self):
-        from types import SimpleNamespace
-        points = [SimpleNamespace(x=.5,y=.25,visibility=1.) for _ in range(33)]
-        points[11].x,points[12].x = .85,.15
-        points[15].y = .66
-        zero = np.zeros((240,160),np.float32)
-        skin = zero.copy()
-        skin[140:175,64:96] = .88
-        cloth = np.ones_like(zero)
-        mask = scene.outfit_mask(cloth,cloth,skin,zero,zero,points)
-        self.assertEqual(mask[60,80],0.)
-        self.assertEqual(mask[158,80],0.)
-        self.assertEqual(mask[205,80],1.)
 
 
 if __name__ == '__main__':
@@ -155,7 +87,6 @@ if __name__ == '__main__':
             find = scene.person_models(stack,root)
             blank = np.full((180,120,3),128,np.uint8)
             for i in (None,0):
-                result = find(blank,i)
-                mask = result if i is None else result[0]
+                mask = find(blank,i)
                 assert mask.shape == blank.shape[:2] and np.isfinite(mask).all()
     unittest.main()

@@ -63,7 +63,7 @@ async def check(tmp):
         def mask(rgb, i=None):
             result = np.zeros(rgb.shape[:2], np.float32)
             result[32:, 15:50] = 1
-            return result if i is None else (result, np.zeros_like(result))
+            return result
         return mask
     before = (tmp / 'guide.mp4').read_bytes()
     real = scene.build

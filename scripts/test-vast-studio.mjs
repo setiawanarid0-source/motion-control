@@ -4248,9 +4248,8 @@ test('E Satu Segmen preserves Ref2VA, the first photo and every real frame in on
         assert.deepEqual(g[id],original.graph[id],String(id));
       assert.deepEqual(g[86].inputs.image,['30',0]);
       assert.equal(g[86].inputs.video,undefined);
-      assert.match(g[86].inputs.prompt,/upper and lower garment/);
-      assert.ok(g[86].inputs.prompt.endsWith(original.graph[86].inputs.prompt));
-      assert.ok(g[87].inputs.string_a.endsWith(original.graph[87].inputs.string_a));
+      assert.deepEqual(g[86],original.graph[86]);
+      assert.deepEqual(g[87],original.graph[87]);
       assert.deepEqual(g[87].inputs.string_b,['86',0]);
       assert.deepEqual(g[1005].inputs.prompt,['87',0]);
       for(const kind of ['SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide',

@@ -320,7 +320,7 @@ class WorkflowGuideTest(unittest.TestCase):
                 output.write_bytes({'copy':b'video','empty':b''}.get(failure,b'checked'))
                 visible = 0 if failure=='tracking' else frames
                 return dict(frames=frames, body=visible, face=visible, hands=0, tracked=visible, moving=3,
-                            outfitFrames=22, audio=False, width=96, height=128)
+                            audio=False, width=96, height=128)
 
             def load(*args, **kwargs):
                 self.assertEqual(self.target.read_bytes(),b'checked')
@@ -463,7 +463,7 @@ class WorkflowReadTest(unittest.TestCase):
                                 self.assertEqual(ref.read_bytes(),b'srgb')
                             self.assertEqual(raw.read_bytes(),b'raw')
                             out.write_bytes(b'24fps')
-                            return dict(frames=24,tracked=24,moving=4,outfitFrames=1,face=2,body=24,hands=0,
+                            return dict(frames=24,tracked=24,moving=4,face=2,body=24,hands=0,
                                         width=96,height=128,audio=audio)
                         class Image:
                             FUNCTION='load_image'
