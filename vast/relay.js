@@ -133,6 +133,25 @@ async function inspectVideo(path,photo,planner,photoFile) {
     sourceWidth:rotated?stream.height:stream.width*sar,sourceHeight:rotated?stream.width*sar:stream.height};
   // RunningHub Direct E retains its own image and timeline inspection.
   if(typeof planner==='function')return planner(inputs,path,photoFile);
+  if(planner?.metadataOnly){
+    // Use the video stream (not a longer audio track). Matroska often has
+    // only container duration, so read video packet timestamps, never pixels.
+    let frames=src.totalFrames;
+    if(!Number(stream.duration) || stream.avg_frame_rate!==stream.r_frame_rate){
+      const {stdout}=await run('ffprobe',[...common,'-select_streams','v:0','-show_entries',
+        'packet=pts_time,duration_time','-of','csv=p=0',path],{timeout:60000,maxBuffer:4*1024*1024});
+      let first=Infinity,end=-Infinity;
+      for(const row of stdout.split('\n')){
+        const [pts,duration]=row.split(',').map(Number);
+        if(Number.isFinite(pts) && duration>0){
+          first=Math.min(first,pts);
+          end=Math.max(end,pts+duration);
+        }
+      }
+      if(end>first)frames=Math.min(frames,Math.round((end-first)*24));
+    }
+    return planner.fromFrames({...inputs,frames});
+  }
   // Count decoded timestamps with the exact Relay fps policy, even for VFR.
   // No intermediate lossy file or photo-based resizing of the source video.
   const counted=await run('ffmpeg',[...common,'-nostdin','-threads','2','-i',path,'-map','0:v:0','-an',
@@ -149,10 +168,11 @@ export async function prepareMedia(video,image,planner) {
   const dir=await mkdtemp(join(tmpdir(),'vanta-relay-'));
   const release=()=>rm(dir,{recursive:true,force:true});
   try {
-    const photo=await prepareH3Reference(image,join(dir,'reference.png'));
+    const photo=await prepareH3Reference(image,planner?.metadataOnly?'--metadata':join(dir,'reference.png'));
     if(![photo.color.width,photo.color.height].every(n=>n>=64&&n<=8192))
       throw Error('Dimensi foto karakter harus antara 64 dan 8192 piksel.');
-    return {...await inspectVideo(video.path,photo.color,planner,photo.file.path),photo:photo.file.path,video:video.path,release};
+    return {...await inspectVideo(video.path,photo.color,planner,photo.file.path),photo:photo.file.path,video:video.path,
+      convertToSrgb:planner?.metadataOnly && photo.color.profilePresent,release};
   } catch(error) {await release();throw error;}
 }
 
@@ -165,7 +185,7 @@ export async function restoreStagedMedia(src,media,planner){
     const image=join(dir,'original');
     await media.download(src.video,path);
     await media.download(src.photo,image);
-    const photo=await prepareH3Reference({path:image,size:src.photo.size},join(dir,'checked.png'));
+    const photo=await prepareH3Reference({path:image,size:src.photo.size},planner?.metadataOnly?'--metadata':join(dir,'checked.png'));
     const {graph,spec}=await inspectVideo(path,photo.color,planner,photo.file.path);
     const {inputBytes,photoName,videoName}=src.spec;
     return {graph,spec:{...spec,inputBytes,photoName,videoName}};

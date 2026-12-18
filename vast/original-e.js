@@ -132,6 +132,6 @@ export function textureDelivery(graph,spec,smallGpu=false){
   return expected.graph;
 }
 
-const planner={fromFrames:texturePlan};
+const planner={fromFrames:texturePlan,metadataOnly:true};
 export const prepareMedia=(video,image)=>prepare(video,image,planner);
 export const restoreStagedMedia=(src,media)=>restore(src,media,planner);

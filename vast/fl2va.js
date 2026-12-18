@@ -6,7 +6,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {texturePlan,textureQuote} from './original-e.js';
 import {connected} from './texture-e.js';
 
-export const fl2vaMotion='landmarks-v1';
+export const fl2vaMotion='landmarks-workflow-v1';
 export const fl2vaProfile='e-fl2va-1';
 export const fl2vaRevision='akatz-v1.5-pika-fl2va.1+vast-rife60.1';
 export const fl2vaModels=[
@@ -101,7 +101,7 @@ export function fl2vaQuote(staged,anchor=0){
   const vae=node(5,'VAELoader',{vae_name:file(4)});
   const sampler=node(9,'KSamplerSelect',{sampler_name:'lcm'});
   const sigmas=node(10,'ManualSigmas',{sigmas:'1.0, 0.972973, 0.923077, 0.8, 0.571429, 0.333333, 0.0'});
-  // guide.mp4 here is the verified landmark performance, never the source upload.
+  // LoadVideo passes the local file to node 24. Only its verified landmarks reach the windows.
   const video=node(11,'LoadVideo',{file:'guide.mp4'});
   const photo=node(12,'LoadImage',{image:'photo.png'});
   const audio_vae=node(13,'VAELoader',{vae_name:file(5)});

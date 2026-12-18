@@ -248,6 +248,175 @@ class ArchiveTest(unittest.TestCase):
                 self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
+class WorkflowGuideTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.comfy = self.root / 'ComfyUI'
+        self.target = self.comfy / 'input' / 'guide.mp4'
+        self.target.parent.mkdir(parents=True)
+        self.tools = Mock()
+        self.calls = []
+        self.patch('WORK', self.root)
+        self.patch('COMFY', self.comfy)
+        self.patch('download', Mock(side_effect=self.download))
+        self.patch('start_stage', Mock())
+        self.patch('install_command', Mock())
+        self.patch('event', Mock())
+
+    def patch(self, key, value):
+        item = patch.object(worker, key, value)
+        self.addCleanup(item.stop)
+        return item.start()
+
+    def job(self, mode):
+        spec = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())['spec']
+        spec.update(frames=24, driverWidth=96, driverHeight=128,
+                    driverContentWidth=94, driverContentHeight=122, hasAudio=False)
+        return dict(spec=spec, photo={'sha256':'photo-hash'}, video={'sha256':'video-hash'})
+
+    def download(self, url, dest, digest=None, private=False, **kw):
+        self.calls.append((dest.name, digest, private))
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(Path(url).name.encode())
+
+    def test_input_transfer_never_builds_or_converts_a_motion_guide(self):
+        from vast import workflow_guide
+        for mode in ('single', 'fl2va'):
+            job = self.job(mode)
+            self.calls.clear()
+            with patch.object(worker,'prepare_e_guide') as legacy, patch.object(workflow_guide,'prepare') as node:
+                worker.prepare_inputs(job,self.tools)
+            self.tools.result.assert_not_called()
+            legacy.assert_not_called()
+            node.assert_not_called()
+            self.assertEqual(self.calls, [('photo.png','photo-hash',True),('guide.mp4','video-hash',True)])
+            self.assertEqual(self.target.read_bytes(), b'video')
+            env = worker.render_env(job)
+            self.assertEqual(json.loads(env['VANTA_WORKFLOW_GUIDE'])['mode'],mode)
+            self.assertNotIn('VANTA_JOB_TOKEN',env)
+        with patch.dict(os.environ, VANTA_WORKFLOW_GUIDE='stale'):
+            self.assertNotIn('VANTA_WORKFLOW_GUIDE',worker.render_env(manifest()))
+
+    def test_only_input_nodes_publish_guides_before_decoding(self):
+        from vast import workflow_guide, e_visual, compact_nodes
+        for mode in ('single','fl2va'):
+            job = self.job(mode)
+            single = mode == 'single'
+            config = worker.render_env(job)['VANTA_WORKFLOW_GUIDE']
+            folders = Mock()
+            folders.get_input_directory.return_value = str(self.target.parent)
+            loader = Mock()
+            catalog = Mock(NODE_CLASS_MAPPINGS={'VHS_LoadVideo':loader})
+            video = Mock()
+            video.get_stream_source.return_value = str(self.target)
+            video.get_active_trim_window.return_value = (0,0)
+
+            def build(kind, photo, raw, output, width, height, frames, sound):
+                self.assertEqual((kind,width,height,frames,sound),(mode,94,122,24,False))
+                self.assertEqual(raw.read_bytes(),b'video')
+                self.assertEqual(photo.read_bytes(),b'photo')
+                if failure=='exception':
+                    raise ValueError('no_track')
+                output.write_bytes({'copy':b'video','empty':b''}.get(failure,b'checked'))
+                visible = 0 if failure=='tracking' else frames
+                return dict(frames=frames, body=visible, face=visible, hands=0, tracked=visible, moving=3,
+                            outfitFrames=22, audio=False, width=96, height=128)
+
+            def load(*args, **kwargs):
+                self.assertEqual(self.target.read_bytes(),b'checked')
+                return (list(range(24)),)
+
+            def read():
+                if single:
+                    return e_visual.VantaEGuide().read(single_segment=True,video='guide.mp4',
+                                                       skip_first_frames=0,frame_load_cap=24)
+                return compact_nodes.VantaFL2VADriver().decode(video,94,122,24,False)
+
+            for failure in ('no-config','exception','tracking','empty','copy',None):
+                worker.prepare_inputs(job,self.tools)
+                loader.return_value.load_video=Mock(side_effect=load)
+                with patch.dict(sys.modules,folder_paths=folders,nodes=catalog), \
+                        patch.dict(os.environ,VANTA_WORKFLOW_GUIDE='{}' if failure=='no-config' else config), \
+                        patch.object(workflow_guide,'_ready',None), \
+                        patch.object(workflow_guide,'_build',side_effect=build) as make, \
+                        patch.object(e_visual,'protect_guide',side_effect=lambda a,*rest:a), \
+                        patch.object(compact_nodes,'_photo_guide',side_effect=load) as decode:
+                    if failure:
+                        with self.assertRaises(ValueError):
+                            read()
+                        self.assertEqual(self.target.read_bytes(),b'video')
+                        loader.return_value.load_video.assert_not_called()
+                        decode.assert_not_called()
+                    else:
+                        read()
+                        read()
+                        make.assert_called_once()
+                        self.assertEqual(loader.return_value.load_video.call_count, 2 if single else 0)
+                        self.assertEqual(decode.call_count, 0 if single else 2)
+                        self.assertEqual(self.target.read_bytes(),b'checked')
+                    self.assertFalse(list(self.target.parent.glob('.motion-*')))
+
+    def test_node_install_never_reads_media_and_uses_only_the_required_models(self):
+        for mode in ('single','fl2va'):
+            self.calls.clear()
+            worker.install_guide_nodes(self.root,mode)
+            files = [name for name, _, private in self.calls if private]
+            self.assertEqual(files,['workflow_guide.py','single_scene.py' if mode=='single' else 'fl2va_guide.py'])
+            self.assertEqual(len([x for x in self.calls if not x[2] and len(x[1])==64]),2 if mode=='single' else 3)
+            self.assertFalse(self.target.exists())
+
+    def test_only_bounded_node_counts_reach_history(self):
+        self.assertIsNone(worker.outfit_count(24))
+        for n,expected in [(0,0),(12,12),(24,24),(25,None)]:
+            (self.root/'comfy.log').write_text(f'VANTA_OUTFIT_FRAMES {n}\n')
+            self.assertEqual(worker.outfit_count(24),expected)
+
+    def test_wrong_guide_never_falls_back_to_camera_or_changes_a_pinned_lease(self):
+        for mode, key, old in [('single','sceneGuide','photo-scene-v2'),('fl2va','motionGuide','landmarks-v1')]:
+            job = self.job(mode)
+            job['spec'][key] = 'unknown'
+            with self.assertRaises(worker.GuideError):
+                worker.prepare_inputs(job, self.tools)
+            job['spec'][key] = old
+            self.assertIsNone(worker.guide_mode(job))
+        self.assertFalse(worker.download.called)
+
+    def test_profile_metadata_does_not_decode_and_conversion_precedes_guide(self):
+        from PIL import Image, ImageCms
+        color = runpy.run_path(str(ROOT / 'scripts/h3-reference-color.py'))['prepare']
+        original = self.root / 'upload.png'
+        profile = ImageCms.ImageCmsProfile(ImageCms.createProfile('sRGB')).tobytes()
+        Image.new('RGB', (94,122), 'blue').save(original, icc_profile=profile)
+        with patch.object(Image.Image,'load',side_effect=AssertionError('decoded image')):
+            meta = color(original,'--metadata')
+        self.assertTrue(meta['profilePresent'])
+        self.assertFalse(meta['outputWritten'])
+        converted = self.root / 'expected.png'
+        color(original,converted)
+        manifest = self.job('single')
+        manifest['spec'].update(photoWidth=94,photoHeight=122)
+        manifest['photo']['convertToSrgb'] = True
+
+        def download(url,dest,*args,**kwargs):
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.name=='photo.png':
+                dest.write_bytes(original.read_bytes())
+            elif dest.name=='h3-reference-color.py':
+                dest.write_bytes((ROOT / 'scripts' / dest.name).read_bytes())
+            else:
+                self.download(url,dest,*args,**kwargs)
+
+        with patch.object(worker,'download',side_effect=download):
+            worker.prepare_inputs(manifest,self.tools)
+        photo = self.target.with_name('photo.png')
+        with Image.open(photo) as image, Image.open(converted) as expected:
+            self.assertEqual(image.tobytes(),expected.tobytes())
+            self.assertEqual(image.size,expected.size)
+            self.assertTrue(image.info.get('icc_profile'))
+
+
 class GuideTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

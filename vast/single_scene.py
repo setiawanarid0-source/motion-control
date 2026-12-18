@@ -1,4 +1,4 @@
-"""Prepare a single continuous RGB guide on Vanta's CPU before any rental.
+"""Prepare the continuous RGB guide inside VantaEGuide.
 
 The worker still receives the original photo for appearance and frame zero.
 The clean plate and outfit filtering affect only the motion copy. There is
@@ -8,7 +8,6 @@ from contextlib import ExitStack
 import json
 from pathlib import Path
 import subprocess
-import sys
 
 import cv2 as cv
 import numpy as np
@@ -355,8 +354,3 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
             raise ValueError('guide_codec')
     verify(output,width,height,count,audio)
     return dict(frames=count, tracked=tracked, moving=moving, outfitFrames=filtered, width=width, height=height, audio=audio)
-
-
-if __name__ == '__main__':
-    photo, video, output, w, h, count, audio, models = sys.argv[1:]
-    print(json.dumps(build(photo, video, output, int(w), int(h), int(count), audio=='1', Path(models))))

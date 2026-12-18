@@ -1,5 +1,8 @@
 """CPU-only Comfy prompt validation. No queue, owner assets, weights or model execution."""
 import asyncio
+from importlib import import_module
+from unittest.mock import patch
+import numpy as np
 import json
 import subprocess
 import tempfile
@@ -40,7 +43,23 @@ async def check(tmp):
     from comfy_api.latest._input_impl.video_types import VideoFromFile
     driver = nodes.NODE_CLASS_MAPPINGS['VantaFL2VADriver']()
     window = nodes.NODE_CLASS_MAPPINGS['VantaFL2VAWindow']()
-    source, = driver.decode(VideoFromFile(str(tmp / 'guide.mp4')), 160, 90, 176, True)
+    # Exercise node 24 on a synthetic track, then read its actual RGB/audio windows.
+    motion = import_module(type(driver).__module__ + '.fl2va_guide')
+    poses = []
+    for i in range(176):
+        pose = np.tile([60+i%24, 45, 0, 1], (33, 1)).astype(np.float32)
+        pose[7:9,1] = 20
+        pose[11:13,0] += [18,-18]
+        pose[23:25,1] = 84
+        pose[23:25,0] += [10,-10]
+        poses.append(pose)
+    track = (poses, [None]*176, [[]]*176, [np.eye(3)]*176)
+    before = (tmp / 'guide.mp4').read_bytes()
+    with patch.object(motion, 'track', return_value=track) as detector:
+        source, = driver.decode(VideoFromFile(str(tmp / 'guide.mp4')), 160, 90, 176, True)
+    detector.assert_called_once()
+    assert before != (tmp / 'guide.mp4').read_bytes()
+
     frames, audio = window.window(source, 0, 107, 107)
     more, track = window.window(source, 102, 74, 90, after=102)
     assert frames.shape == (107, 96, 160, 3)

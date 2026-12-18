@@ -14,10 +14,9 @@ import { leaseRuntime, scripts as runtimeScripts } from './lease-runtime.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
 import { photoRequirements } from './photo-grid.js';
-import {textureDelivery,textureModels,textureQuote,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
+import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
-import {clipCache,prepareFl2vaClip,renderVideo} from './fl2va-guide.js';
-import {prepareSceneClip} from './single-scene.js';
+import {renderVideo} from './fl2va-guide.js';
 import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
@@ -60,13 +59,11 @@ async function streamMedia(object, req, res) {
 }
 
 export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
-  prepare=prepareMedia,prepareMotion=prepareFl2vaClip,prepareScene=prepareSceneClip,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
+  prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
   const provider=override || createVastProvider(getKey,request,()=>jobs.performanceHistory()), origin=trustedOrigin(env);
-  const motionFor=clipCache(prepareMotion,media);
-  const sceneFor=clipCache(prepareScene,media);
   const viewers=new Set();
   function notifyHistory() {
     for(const res of viewers){
@@ -134,7 +131,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
       graph:toRun,models:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
         [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
-      photo:{sha256:j.photo.sha256},video:{sha256:renderVideo(j).sha256}};
+      photo:{sha256:j.photo.sha256,...(j.photo.convertToSrgb?{convertToSrgb:true}:{})},video:{sha256:renderVideo(j).sha256}};
   }
   const runtime=leaseRuntime(dir,buildManifest);
   const jobs=createVastJobs({dir,provider,origin,watch,preflight,pinRuntime:runtime.pin,onChange:notifyHistory,resultExists:j=>!j.upload && confirmed(results,j),
@@ -235,7 +232,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     return src;
   }
   async function planFor(src){
-    if(src.spec.revision===revision)return {spec:src.spec,graph:jobs.graph(src)};
+    if(src.spec.revision===revision && !src.spec.eProfile)return {spec:src.spec,graph:jobs.graph(src)};
+    // A saved quote may specify a different mode. Reuse the original input
+    // metadata and compile a clean plan without re-fetching either file.
+    if([src.spec.photoWidth,src.spec.photoHeight,src.spec.sourceWidth,src.spec.sourceHeight,src.spec.frames]
+        .every(n=>Number.isFinite(n) && n>0) && typeof src.spec.hasAudio==='boolean' && src.spec.directE){
+      const {inputBytes,photoName,videoName}=src.spec;
+      const {spec,graph}=texturePlan(src.spec);
+      return {spec:{...spec,inputBytes,photoName,videoName},graph};
+    }
     if(!restored.has(src)){
       const pending=restoreStagedMedia(src,media).catch(error=>{restored.delete(src);throw error;});
       restored.set(src,pending);
@@ -260,7 +265,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       ]);
       for (const r of receipts) if (r.status==='rejected') throw r.reason;
       const [reference,guide]=receipts.map(r=>r.value);
-      return jobs.createSource({id,spec,graph:source.graph,photo:reference,video:guide,mediaExpires:expiry});
+      const storedPhoto=source.convertToSrgb?{...reference,convertToSrgb:true}:reference;
+      return jobs.createSource({id,spec,graph:source.graph,photo:storedPhoto,video:guide,mediaExpires:expiry});
     } finally {
       await Promise.allSettled([source?.release?.(),...[photo,video].filter(Boolean).map(f=>fs.promises.rm(f.path,{force:true}))]);
     }
@@ -296,20 +302,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
     const {spec,graph}=profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
-    let motionClip;
-    if(profile===singleProfile){
-      motionClip=await sceneFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
-      if(!motionClip)return res.status(202).json({state:'preparing_scene'});
-      jobs.source(src.id);
-      if(watch)console.info('Vanta E scene',JSON.stringify({guide:spec.sceneGuide,frames:spec.frames,
-        tracked:motionClip.tracked,moving:motionClip.moving,outfitFrames:motionClip.outfitFrames}));
-    }else if(profile===fl2vaProfile){
-      motionClip=await motionFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
-      if(!motionClip)return res.status(202).json({state:'preparing_motion'});
-      jobs.source(src.id);
-      if(watch)console.info('Vanta FL2VA motion',JSON.stringify({guide:spec.motionGuide,frames:spec.frames,
-        body:motionClip.body,face:motionClip.face,hands:motionClip.hands}));
-    }
+    // Quotes use the staged metadata only. The input node creates
+    // the guide when ComfyUI executes the existing graph.
     spec.requirements=photoRequirements(spec);
     const {offer,choices,repeated,alternatives,availability,rejectedAskIds}=await jobs.marketOptions(src.id,spec,maxMinutes);
     jobs.source(src.id);
@@ -318,7 +312,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       return res.json({state:'no_match',maxHour:null,maxMinutes,alternatives,availability,
         photoTarget:{native1080:spec.native1080,photoWidth:spec.photoWidth,photoHeight:spec.photoHeight,width:spec.width,height:spec.height,requirements:spec.requirements}});
     }
-    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,motionClip,rejectedAskIds,
+    const j=jobs.createQuote({sourceId:src.id,spec,photo:src.photo,video:src.video,rejectedAskIds,
       mediaExpires:src.mediaExpires ?? src.created+RETENTION,graph,offer,choices,maxHour:null,maxMinutes,autoExtend:true});
     if(watch){
       const scan=offer.comparison?.scan;

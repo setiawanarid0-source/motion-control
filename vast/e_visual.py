@@ -232,6 +232,13 @@ class VantaEGuide:
 
     def read(self, single_segment=False, **args):
         from nodes import NODE_CLASS_MAPPINGS as catalog
+        if single_segment:
+            import folder_paths
+            from pathlib import Path
+            from .workflow_guide import prepare
+            if args['video'] != 'guide.mp4' or args['skip_first_frames'] != 0:
+                raise ValueError('E Satu Segmen memerlukan seluruh video referensi.')
+            prepare('single', Path(folder_paths.get_input_directory()) / args['video'], args['frame_load_cap'])
         images = catalog['VHS_LoadVideo']().load_video(**args)[0]
         if single_segment and (args['skip_first_frames'] != 0 or len(images) != args['frame_load_cap']):
             raise ValueError('Jumlah frame panduan E Satu Segmen tidak sesuai video.')

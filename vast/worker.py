@@ -795,6 +795,9 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
+        mode = guide_mode(manifest)
+        if mode:
+            install_guide_nodes(node_dir, mode)
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
@@ -896,6 +899,10 @@ def guide_command(stage, args, **kwargs):
         log = (exc.stderr or b'')[-16384:].lower()
         reason = 'perintah gagal'
         for text, category in (
+                (b'photo_person', 'subjek foto tidak terbaca'),
+                (b'photo_scene', 'latar foto tidak terbaca'),
+                (b'video_person', 'subjek video tidak terbaca'),
+                (b'no_track', 'gerak orang tidak terbaca'),
                 (b'no space left', 'ruang disk tidak cukup'),
                 (b'unknown encoder', 'encoder tidak tersedia'),
                 (b'no such filter', 'filter tidak tersedia'),
@@ -955,8 +962,7 @@ def prepare_e_guide(path, spec):
         return ready, rotated or (video['width'], video['height']) != (w, h)
 
     ready, resize = probe(path)
-    # The single-segment scene guide was already prepared and padded on
-    # Vanta. Do not resize that padded frame or apply another lossy encode.
+    # A single-segment guide is already padded. Avoid another lossy encode.
     if spec.get('eProfile') == 'e-single-1' and spec.get('sceneGuide') in ('photo-scene-v1', 'photo-scene-v2'):
         if not ready:
             raise GuideError('Panduan latar foto tidak sesuai dengan ukuran atau durasi tugas.')
@@ -986,6 +992,83 @@ def prepare_e_guide(path, spec):
         out.replace(path)
     finally:
         out.unlink(missing_ok=True)
+
+
+# These versions require input-node processing inside the ComfyUI graph.
+SCENE_NODE = 'photo-scene-workflow-v1'
+MOTION_NODE = 'landmarks-workflow-v1'
+GUIDE_MODELS = {
+    'pose': ('pose_landmarker/pose_landmarker_full/float16/1/pose_landmarker_full.task',
+             '5134a3aad27a58b93da0088d431f366da362b44e3ccfbe3462b3827a839011b1'),
+    'parts': ('image_segmenter/selfie_multiclass_256x256/float32/1/selfie_multiclass_256x256.tflite',
+              'c6748b1253a99067ef71f7e26ca71096cd449baefa8f101900ea23016507e0e0'),
+    'face': ('face_landmarker/face_landmarker/float16/1/face_landmarker.task',
+             '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff'),
+    'hands': ('hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task',
+              'fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1'),
+}
+# The graph uses ComfyUI's own OpenCV, numpy and Pillow. Add only missing
+# tracking libraries to a directory private to these two input nodes.
+GUIDE_PACKAGES = (
+    'mediapipe==0.10.32', 'absl-py==2.3.1', 'flatbuffers==25.12.19',
+    'matplotlib==3.10.8', 'contourpy==1.3.3', 'cycler==0.12.1', 'fonttools==4.61.1',
+    'kiwisolver==1.4.9', 'packaging==25.0', 'pyparsing==3.2.5',
+    'python-dateutil==2.9.0.post0', 'six==1.17.0',
+)
+
+
+def guide_mode(manifest):
+    spec = manifest.get('spec', {})
+    scene, motion = spec.get('sceneGuide'), spec.get('motionGuide')
+    if scene == SCENE_NODE and not motion and visual_e(manifest) and spec.get('eProfile') == 'e-single-1':
+        return 'single'
+    if motion == MOTION_NODE and not scene and fl2va(manifest):
+        return 'fl2va'
+    if scene not in (None, 'photo-scene-v1', 'photo-scene-v2') or motion not in (None, 'landmarks-v1'):
+        raise GuideError('Versi panduan tidak sesuai dengan workflow.')
+
+
+def install_guide_nodes(root, mode):
+    # Only fetch node code and dependencies. No media paths or pixel work.
+    single = mode == 'single'
+    for name in ('workflow_guide.py', 'single_scene.py' if single else 'fl2va_guide.py'):
+        download(REMOTE + '/' + name, root / name, private=True)
+    for name in (('pose', 'parts') if single else ('pose', 'face', 'hands')):
+        url, sha = GUIDE_MODELS[name]
+        download('https://storage.googleapis.com/mediapipe-models/' + url, root / Path(url).name, sha)
+    install_command('Pemasangan pustaka node panduan gerak', [
+        sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-compile',
+        '--no-deps', '--only-binary=:all:', '--target', root / 'guide_packages', *GUIDE_PACKAGES], 240)
+
+
+def normalize_photo(root, photo, spec):
+    script = root / 'h3-reference-color.py'
+    download(REMOTE + '/' + script.name, script, private=True)
+    output = root / 'reference.png'
+    result = guide_command('Konversi profil warna foto', [sys.executable, script, photo, output],
+                           env={'PATH': os.environ['PATH']}, timeout=60)
+    info = json.loads(result.stdout)
+    if not (info.get('convertedToSrgb') and info.get('outputWritten') and
+            (info['width'], info['height']) == (spec['photoWidth'], spec['photoHeight'])):
+        raise GuideError('Ukuran atau profil warna foto tidak sesuai.')
+    output.replace(photo)
+
+
+def prepare_inputs(manifest, tools):
+    # The two workflow loaders must receive the authenticated original.
+    # Only pre-existing E modes use the legacy 24 fps file conversion.
+    mode = guide_mode(manifest)
+    photo = COMFY / 'input' / 'photo.png'
+    video = photo.with_name('guide.mp4')
+    download(REMOTE + '/photo', photo, manifest['photo']['sha256'], True)
+    download(REMOTE + '/video', video, manifest['video']['sha256'], True)
+    if manifest['photo'].get('convertToSrgb'):
+        tools.result()
+        with tempfile.TemporaryDirectory(prefix='reference-', dir=WORK) as tmp:
+            normalize_photo(Path(tmp), photo, manifest['spec'])
+    if not mode and original_e(manifest):
+        tools.result()
+        prepare_e_guide(video, manifest['spec'])
 
 
 def setup(manifest):
@@ -1042,21 +1125,13 @@ def setup(manifest):
             with z.open(entry) as f, target.open('wb') as out:
                 shutil.copyfileobj(f, out)
 
-    def input_file(key, filename, tools):
-        path = COMFY / 'input' / filename
-        download(REMOTE + '/' + key, path, manifest[key]['sha256'], True)
-        if key == 'video' and original_e(manifest):
-            tools.result()  # Ensure ffmpeg is installed before using it.
-            prepare_e_guide(path, manifest['spec'])
-
     # Small authenticated inputs need not queue behind multi-GB weight files.
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
         jobs = [pool.submit(install), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
-        for key, filename in [('photo', 'photo.png'), ('video', 'guide.mp4')]:
-            jobs.append(inputs.submit(input_file, key, filename, jobs[0]))
-        models_pending = set(jobs[1:-2])
+        models_pending = set(jobs[1:])
+        jobs.append(inputs.submit(prepare_inputs, manifest, jobs[0]))
         for j in concurrent.futures.as_completed(jobs):
             try:
                 j.result()
@@ -1071,8 +1146,7 @@ def setup(manifest):
                     pending.cancel()
                 stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
                          'persiapan RIFE' if j is jobs[1] else
-                         'persiapan video E' if j is jobs[-1] and original_e(manifest) else
-                         'unduhan referensi' if j in jobs[-2:] else 'unduhan model')
+                         'persiapan referensi' if j is jobs[-1] else 'unduhan model')
                 message = (str(exc) if isinstance(exc, (GuideError, InstallError))
                            else f'Gagal saat {stage} ({type(exc).__name__}).')
                 message += ' Vanta meminta pelepasan GPU.'
@@ -1502,6 +1576,11 @@ def render_env(manifest):
     env.pop('VANTA_PHOTO_CROP', None)
     env.pop('VANTA_ORIGINAL_E', None)
     env.pop('VANTA_FL2VA', None)
+    env.pop('VANTA_WORKFLOW_GUIDE', None)
+    mode = guide_mode(manifest)
+    if mode:
+        keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight', 'driverWidth', 'driverHeight')
+        env['VANTA_WORKFLOW_GUIDE'] = json.dumps(dict(mode=mode, **{k: manifest['spec'][k] for k in keys}))
     if fl2va(manifest):
         env['VANTA_FL2VA'] = '1'
     env.pop('VANTA_E_VISUAL', None)
@@ -1645,8 +1724,25 @@ def shape_counts():
     return counts if 0 < counts[0] <= 3592 else None
 
 
-def deliver(path, guide_counts=None):
-    if guide_counts:
+def outfit_count(frames):
+    # The node logs an aggregate count only. Missing telemetry never blocks export.
+    try:
+        with (WORK / 'comfy.log').open('rb') as f:
+            f.seek(max(0, f.seek(0, 2) - 2**20))
+            values = re.findall(rb'VANTA_OUTFIT_FRAMES (\d{1,4})[ \t]*[\r\n]', f.read())
+        if len(values) == 1 and int(values[0]) <= frames:
+            return int(values[0])
+    except OSError:
+        pass
+
+
+def deliver(path, guide_counts=None, outfit_frames=None):
+    if outfit_frames is not None:
+        report = {'outfitFrames': outfit_frames}
+        if _memory_high:
+            report['sampledMiB'] = memory_samples()
+        event('transfer', progress=report)
+    elif guide_counts:
         report = {'shapeCounts': guide_counts}
         if _memory_high:
             report['sampledMiB'] = memory_samples()
@@ -1761,6 +1857,8 @@ def run_job():
             render(manifest).replace(final)
     if manifest and manifest.get('spec', {}).get('eProfile') in ('e-shape-motion-1', 'e-motion-trial-1'):
         return deliver(final, guide_counts=shape_counts())
+    if manifest and guide_mode(manifest) == 'single':
+        return deliver(final, outfit_frames=outfit_count(manifest['spec']['frames']))
     deliver(final)
 
 
