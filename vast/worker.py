@@ -955,6 +955,12 @@ def prepare_e_guide(path, spec):
         return ready, rotated or (video['width'], video['height']) != (w, h)
 
     ready, resize = probe(path)
+    # The single-segment scene guide was already prepared and padded on
+    # Vanta. Do not resize that padded frame or apply another lossy encode.
+    if spec.get('eProfile') == 'e-single-1' and spec.get('sceneGuide') == 'photo-scene-v1':
+        if not ready:
+            raise GuideError('Panduan latar foto tidak sesuai dengan ukuran atau durasi tugas.')
+        return
     if ready and (w, h) == (width, height):
         return
     # Limit the video stream inside its filter. A global -frames:v limit

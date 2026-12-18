@@ -36,7 +36,7 @@
     el('GuideHint').hidden=!photoMotion();
     el('PoseTiming').hidden=photoMotion()!=='fl2va';
     el('GuideHint').textContent=photoMotion()==='single'
-      ?'H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
+      ?'Sebelum sewa, Vanta memakai latar foto di sepanjang panduan gerak. H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Area yang tertutup di foto diperkirakan. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
       :photoMotion()==='fl2va'
       ?'Foto menjadi acuan orang dan latar. Sebelum sewa, Vanta melacak gerakan, mimik dan kamera untuk membuat panduan tanpa gambar asli video. Gerak yang tertutup atau terlalu cepat bisa meleset.'
       :photoMotion()==='motion'
@@ -240,7 +240,8 @@
   function eligible(job) {
     const o=job.offer;
     // A restored quote must pass today's terms, just like a fresh response.
-    return (!usesFl2va(job) || motionClip(job)) && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
+    return (!usesSingle(job) || job.spec.sceneGuide==='photo-scene-v1') &&
+      (!usesFl2va(job) || motionClip(job)) && matchesMarket(job) && hasFreeTransfer(job) && o.classMarket===true && vramAllowed(o) &&
       Number.isSafeInteger(o.id) && o.id>0 && Number.isSafeInteger(Number(o.machineId)) && o.machineId>0 &&
       o.gpuCount===1 && o.verified===true && o.cpuArch==='amd64' && o.gpuArch==='nvidia' &&
       Number.isFinite(o.computeCap) && o.computeCap>=800 && Number.isFinite(o.cuda) && o.cuda>=13 &&
@@ -355,6 +356,7 @@
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
+          ...(job.spec.sceneGuide==='photo-scene-v1'?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
           ['Durasi H3',job.spec.h3ModelFrames+' frame'+(job.spec.h3Padding?' · '+job.spec.h3Padding+' frame pengisi dibuang sebelum RIFE':'')]]:
           usesFl2va(job)?[['Model','MiniMax H3 FL2VA · Pika Flex · Akatz V1.5'],
           ['Proses H3',job.spec.h3Segments+' segmen · 6 langkah per segmen'],
@@ -603,12 +605,16 @@
       }
       if(version!==inputVersion || !selected)return;
       const terms={...marketOptions,photoMotion:photoMotion(),...poseTerms(),includeAlternatives:true,sourceId:savedSource.id,maxMinutes:Number(initialMinutes())};
-      message('Feedback',terms.photoMotion==='fl2va'?'Menyiapkan gerak tubuh, tangan dan wajah sebelum mencari GPU…':
+      message('Feedback',terms.photoMotion==='single'?'Menyiapkan latar foto dan gerak video sebelum mencari GPU…':
+        terms.photoMotion==='fl2va'?'Menyiapkan gerak tubuh, tangan dan wajah sebelum mencari GPU…':
         renewingOffers?'Memeriksa kembali penawaran di Vast.ai…':'Mencari GPU dengan referensi tersimpan…');
       let job=await api('quotes','POST',terms);
-      while(terms.photoMotion==='fl2va' && job.state==='preparing_motion'){
+      while((terms.photoMotion==='fl2va' && job.state==='preparing_motion') ||
+            (terms.photoMotion==='single' && job.state==='preparing_scene')){
         if(version!==inputVersion || !selected)return;
-        message('Feedback','Vanta sedang memisahkan gerakan dari tampilan orang di video. GPU belum disewa.');
+        message('Feedback',terms.photoMotion==='single'
+          ?'Vanta sedang memisahkan subjek dari latar video dan memasang latar foto. GPU belum disewa.'
+          :'Vanta sedang memisahkan gerakan dari tampilan orang di video. GPU belum disewa.');
         await new Promise(resolve=>setTimeout(resolve,800));
         if(version!==inputVersion || !selected)return;
         job=await api('quotes','POST',terms);

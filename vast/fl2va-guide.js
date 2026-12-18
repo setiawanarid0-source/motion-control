@@ -8,6 +8,8 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {privateMediaKey} from '../private-media-bucket.js';
+import {singleRevision} from './single-e.js';
+import {singleVideo} from './single-scene.js';
 import {fl2vaMotion,fl2vaRevision} from './fl2va.js';
 
 const run=promisify(execFile);
@@ -16,6 +18,7 @@ const root='/opt/vanta-face';
 const fail=(message,status=422)=>Object.assign(Error(message),{status});
 
 export function renderVideo(j){
+  if(j.spec?.revision===singleRevision)return singleVideo(j);
   // Pinned, already running v1 jobs still expect their original hash.
   if(j.spec?.revision!==fl2vaRevision || (j.started && j.spec.motionGuide===undefined))return j.video;
   const guide=j.motionClip;
@@ -59,7 +62,7 @@ export function clipCache(prepare,media,waitMs=8000){
     if(!task){
       if(running)throw fail('Vanta masih menyiapkan video lain. Tunggu sebentar lalu cari GPU lagi.',409);
       task=Promise.resolve().then(()=>prepare(src,spec,media,expires))
-        .then(motionClip=>({value:renderVideo({video:src.video,spec,motionClip})}))
+        .then(motionClip=>({value:renderVideo({photo:src.photo,video:src.video,spec,motionClip})}))
         .catch(error=>({error})).finally(()=>{running=null;});
       cache.set(src,task);
       running=task;

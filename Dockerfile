@@ -14,6 +14,7 @@ COPY package*.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY . .
 RUN /opt/vanta-face/bin/python -B scripts/test-fl2va-guide.py /opt/vanta-face
+RUN /opt/vanta-face/bin/python -B scripts/test-single-scene.py /opt/vanta-face
 RUN gzip -dk camera-engine/camera_motion.py.gz && /usr/bin/python3 -c "import cv2,numpy; from PIL import ImageCms; print('camera-engine',cv2.__version__,'colour-engine',ImageCms.core.littlecms_version)"
 ENV PYTHONUNBUFFERED=1
 EXPOSE 8080

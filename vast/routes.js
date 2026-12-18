@@ -17,7 +17,8 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {clipCache,prepareFl2vaClip,renderVideo} from './fl2va-guide.js';
-import {singleProfile,singleRevision,singleQuote,singleDelivery} from './single-e.js';
+import {prepareSceneClip} from './single-scene.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
@@ -59,12 +60,13 @@ async function streamMedia(object, req, res) {
 }
 
 export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
-  prepare=prepareMedia,prepareMotion=prepareFl2vaClip,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
+  prepare=prepareMedia,prepareMotion=prepareFl2vaClip,prepareScene=prepareSceneClip,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
   const getKey=()=>env.VAST_API_KEY || savedKey();
   const provider=override || createVastProvider(getKey,request,()=>jobs.performanceHistory()), origin=trustedOrigin(env);
   const motionFor=clipCache(prepareMotion,media);
+  const sceneFor=clipCache(prepareScene,media);
   const viewers=new Set();
   function notifyHistory() {
     for(const res of viewers){
@@ -295,7 +297,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const {spec,graph}=profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
     let motionClip;
-    if(profile===fl2vaProfile){
+    if(profile===singleProfile){
+      motionClip=await sceneFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
+      if(!motionClip)return res.status(202).json({state:'preparing_scene'});
+      jobs.source(src.id);
+      if(watch)console.info('Vanta E scene',JSON.stringify({guide:spec.sceneGuide,frames:spec.frames,
+        tracked:motionClip.tracked,moving:motionClip.moving}));
+    }else if(profile===fl2vaProfile){
       motionClip=await motionFor(src,spec,src.mediaExpires ?? src.created+RETENTION);
       if(!motionClip)return res.status(202).json({state:'preparing_motion'});
       jobs.source(src.id);
@@ -332,6 +340,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
+      if(guide==='single' && selected.spec.sceneGuide!==sceneVersion)
+        throw bad('Panduan latar foto sudah berubah. Cari GPU lagi untuk E Satu Segmen.',410);
       if(guide==='single' && req.body.anchorFrame!==undefined)throw bad('E Satu Segmen memakai pose awal. Cari GPU lagi.',409);
       if(guide==='fl2va' && selected.spec.motionGuide!==fl2vaMotion)
         throw bad('Versi panduan FL2VA sudah berubah. Cari GPU lagi.',410);
@@ -424,7 +434,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       job:j.id.slice(0,8),revision:j.spec.revision,guide:j.spec.motionGuide,anchor:j.spec.anchorFrame,segments:j.spec.h3Segments,
       frames:j.spec.frames,padding:j.spec.h3Padding,models:manifest.models.length,sampler:toRun[9].inputs.sampler_name}));
     if(watch && [revision,singleRevision].includes(j.spec.revision))console.info('Vanta Akatz manifest',JSON.stringify({
-      job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,caption:!!toRun[86],
+      job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,sceneGuide:j.spec.sceneGuide,caption:!!toRun[86],
       motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide'||n.class_type==='VantaEShapeGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));
     res.json(manifest);
