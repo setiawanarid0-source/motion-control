@@ -64,7 +64,7 @@ def prepare(mode, source, frames, dimensions=None):
             output = Path(tmp) / 'prepared.mp4'
             info = _build(mode, root / 'photo.png', video, output, w, h, frames, audio)
             single = mode == 'single'
-            counts = ('tracked', 'moving', 'outfitFrames') if single else ('body', 'face', 'hands')
+            counts = ('tracked', 'moving') if single else ('body', 'face', 'hands')
             # Both builders probe frame count, clock, dimensions and audio
             # before returning. Never let a failed guide fall back to raw video.
             if (info.get('frames') != frames or not output.is_file() or not output.stat().st_size
@@ -79,5 +79,3 @@ def prepare(mode, source, frames, dimensions=None):
                 raise ValueError('Gerak orang pada video tidak terbaca.')
             output.replace(video)
             _ready = (config, video, _signature(video))
-            if single:
-                print('VANTA_OUTFIT_FRAMES', info['outfitFrames'], flush=True)
