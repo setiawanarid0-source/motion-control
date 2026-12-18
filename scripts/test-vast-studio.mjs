@@ -1076,7 +1076,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   const prepareScene=async(src,spec)=>{
     builds++;
     return {key:'scene',source:src.video.sha256,photo:src.photo.sha256,sha256:hash('scene'),size:5,
-      version:'photo-scene-v1',frames:spec.frames,tracked:spec.frames,audio:spec.hasAudio,
+      version:'photo-scene-v2',frames:spec.frames,tracked:spec.frames,outfitFrames:spec.frames-1,audio:spec.hasAudio,
       width:spec.driverWidth,height:spec.driverHeight};
   };
   const rentals=[];
@@ -1135,13 +1135,16 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(builds,pika||single?1:0);
   if(single){
     assert.equal(first.motionClip,undefined);
-    assert.equal(first.spec.sceneGuide,'photo-scene-v1');
+    assert.equal(first.spec.sceneGuide,'photo-scene-v2');
+    assert.equal(first.outfitFrames,first.spec.frames-1);
     assert.equal(old.video.sha256,hash('video'));
     const current=old.spec,clip=old.motionClip;
+    studio.jobs.save(old,{spec:{...current,sceneGuide:'photo-scene-v1'}});
+    assert.equal((await order()).status,410);
     studio.jobs.save(old,{spec:{...current,sceneGuide:undefined}});
     assert.equal((await order()).status,410);
     studio.jobs.save(old,{spec:current});
-    for(const motionClip of [undefined,...[{photo:hash('other')},{source:hash('other')},{tracked:359},
+    for(const motionClip of [undefined,...[{photo:hash('other')},{source:hash('other')},{tracked:359},{outfitFrames:361},{outfitFrames:-1},{outfitFrames:undefined},
         {frames:359},{version:'landmarks-v1'},{sha256:hash('video')},{audio:false},{height:0},{width:0}]
         .map(patch=>({...clip,...patch}))]){
       studio.jobs.save(old,{motionClip});
@@ -4227,8 +4230,15 @@ test('E Satu Segmen preserves Ref2VA, the first photo and every real frame in on
       assert.equal(s.revision,singleRevision);
       assert.deepEqual([s.h3Segments,s.peakFrames,s.h3ModelFrames,s.h3Padding],[1,modelFrames,modelFrames,modelFrames-frames]);
       assert.deepEqual([s.width,s.height,s.outputFrames],[1080,1922,Math.floor(frames*5/2)]);
-      for(const id of [1,2,3,4,6,7,8,9,30,31,32,33,34,40,41,85,86,87,1008,1009,1010,1011,1012,1016,490])
+      for(const id of [1,2,3,4,6,7,8,9,30,31,32,33,34,40,41,85,1008,1009,1010,1011,1012,1016,490])
         assert.deepEqual(g[id],original.graph[id],String(id));
+      assert.deepEqual(g[86].inputs.image,['30',0]);
+      assert.equal(g[86].inputs.video,undefined);
+      assert.match(g[86].inputs.prompt,/upper and lower garment/);
+      assert.ok(g[86].inputs.prompt.endsWith(original.graph[86].inputs.prompt));
+      assert.ok(g[87].inputs.string_a.endsWith(original.graph[87].inputs.string_a));
+      assert.deepEqual(g[87].inputs.string_b,['86',0]);
+      assert.deepEqual(g[1005].inputs.prompt,['87',0]);
       for(const kind of ['SamplerCustomAdvanced','MiniMaxH3ReferenceToVideo','MiniMaxH3AddGuide',
                           'VantaEGuide','VAEDecode','VantaStoreSegment','VantaRifeEncode'])
         assert.equal(kinds.filter(x=>x===kind).length,1,kind);
@@ -4284,7 +4294,7 @@ test('Single E ties the reusable motion copy to both original inputs and keeps o
     frames:175,hasAudio:true}));
   const src={photo:{key:'photo',sha256:hash('photo')},video:{key:'raw',sha256:hash('raw')}};
   const motionClip={key:'prepared',source:src.video.sha256,photo:src.photo.sha256,sha256:hash('prepared'),
-    size:99,frames:175,tracked:175,version:'photo-scene-v1',width:384,height:640,audio:true};
+    size:99,frames:175,tracked:175,outfitFrames:175,version:'photo-scene-v2',width:384,height:640,audio:true};
   let count=0,finish;
   const cached=clipCache(async ()=>{
     ++count;
@@ -4297,6 +4307,12 @@ test('Single E ties the reusable motion copy to both original inputs and keeps o
   for(const change of [{photo:src.video},{video:src.photo},{motionClip:undefined},
     {motionClip:{...motionClip,key:'raw'}},{motionClip:{...motionClip,key:'photo'}}])
     assert.throws(()=>renderVideo({...src,spec,motionClip,...change}),/Panduan latar foto/);
+  const v1={...spec,sceneGuide:'photo-scene-v1'};
+  const pinned={...motionClip,version:v1.sceneGuide,outfitFrames:undefined};
+  assert.equal(renderVideo({...src,spec:v1,motionClip:pinned,started:1}),pinned);
+  assert.throws(()=>renderVideo({...src,spec:v1,motionClip:pinned}));
+  assert.throws(()=>renderVideo({...src,spec,motionClip:pinned,started:1}));
+  assert.throws(()=>renderVideo({...src,spec:v1,motionClip,started:1}));
   const old={...spec,sceneGuide:undefined};
   assert.throws(()=>renderVideo({...src,spec:old}));
   assert.equal(renderVideo({...src,spec:old,started:1}),src.video);

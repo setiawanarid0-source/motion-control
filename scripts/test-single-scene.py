@@ -11,7 +11,6 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'vast'))
 import single_scene as scene
-from e_visual import StrapColor, strap_frames
 
 
 class SceneTest(unittest.TestCase):
@@ -70,100 +69,84 @@ class SceneTest(unittest.TestCase):
                     result = np.zeros(rgb.shape[:2],np.float32)
                     if i is None or root != 'lost':
                         result[32:,15:50] = 1
-                    return result
+                    return result if i is None else (result, np.zeros_like(result))
                 return mask
             for audio in [False,True]:
                 result=scene.build(photo,source,tmp/f'{audio}.mp4',94,122,24,audio,None,masks)
                 self.assertEqual((result['width'],result['height'],result['tracked']),(96,128,24))
                 self.assertEqual(result['audio'],audio)
+                self.assertEqual(result['outfitFrames'],0)
             with self.assertRaisesRegex(ValueError,'video_person'):
                 scene.build(photo,source,tmp/'lost.mp4',94,122,24,False,'lost',masks)
 
 
-class StrapTest(unittest.TestCase):
-    @staticmethod
-    def shot(faded=False, shift=0, hide=False):
-        image = np.full((1440,1080,3), (181,149,125), np.uint8)
-        image[850:1100,240+shift:840+shift] = (18,15,17)
-        for x in (300+shift,780+shift):
-            if not faded:
-                image[562:850,x-5:x+5] = (21,18,20)
-                continue
-            image[562:850,x-9:x+9] = (169,131,110)
-            for y in range(568,850,12):
-                for dx in (-5,5):
-                    image[y:y+2,x+dx:x+dx+2] = (77,51,44)
-        if hide:
-            image[500:697,235+shift:345+shift] = (184,141,125)
-        return image
+class OutfitTest(unittest.TestCase):
+    def test_all_garments_and_small_accessories_on_a_moving_subject(self):
+        # Different cloth colours and prints on the torso, sleeves, waist,
+        # legs and footwear. An accessory is a separate, disconnected island.
+        h, w = 320, 240
+        y, x = np.indices((h,w))
+        for shift in (0,24,-20):
+            dx = x - shift
+            top = (dx>=77)&(dx<163)&(y>=86)&(y<160)
+            sleeve = (dx>=43)&(dx<77)&(y>=86)&(y<113)
+            skirt = (dx>=70)&(dx<170)&(y>=173)&(y<257)
+            shoe = (dx>=67)&(dx<111)&(y>=291)&(y<309)
+            accessory = (dx>=182)&(dx<194)&(y>=140)&(y<151)
+            clothes = (top|sleeve|skirt|shoe).astype(np.float32)
+            blank = np.zeros_like(clothes)
+            skin = ((y>=112)&(y<134)&(dx>=94)&(dx<142)).astype(np.float32)
+            face = ((y<87)&(dx>=90)&(dx<140)).astype(np.float32)
+            mask = scene.outfit_mask(clothes,accessory.astype(np.float32),skin,face,blank)
+            rgb = np.full((h,w,3), (206,162,118), np.uint8)
+            pattern = ((x+y)//2)%2 == 1
+            for zone, color in zip([top,sleeve,skirt,shoe,accessory],
+                                   [(255,208,50),(38,10,211),(218,39,132),(20,47,96),(4,214,192)]):
+                rgb[zone] = (16,4,3)
+                rgb[zone&pattern] = color
+            original = rgb.copy()
+            out = scene.motion_outfit(rgb,1.-blank,mask)
+            np.testing.assert_array_equal(rgb,original)
+            keep = (face+skin>0)|(mask==0)
+            np.testing.assert_array_equal(out[keep],rgb[keep])
+            for zone in [top,sleeve,skirt,shoe,accessory]:
+                core = zone & ~keep
+                self.assertGreater(np.count_nonzero(core),80)
+                self.assertLess(np.ptp(out[core],axis=1).mean(),1)
+                self.assertLess(out[core].astype(float).std(),rgb[core].astype(float).std())
+            # A previously obscured garment uses the new frame immediately.
+            exposed = scene.outfit_mask(clothes,blank,blank,face,blank)
+            self.assertTrue(np.all(exposed[skin>0]>.95))
 
-    def test_follow_seams_not_a_fixed_photo_position(self):
-        ref = self.shot()
-        tracker = StrapColor(ref,ref.copy())
-        self.assertIsNotNone(tracker.bands)
-        self.assertIs(tracker.correct(ref),ref)
-        for shift in (-35,-22,0,40):
-            shot = self.shot(True,shift,hide=True)
-            before = shot.copy()
-            out = tracker.correct(shot)
-            np.testing.assert_array_equal(shot,before)
-            self.assertLess(out[762,300+shift].max(),32)
-            self.assertLess(out[680,780+shift].max(),32)
-            np.testing.assert_array_equal(out[:697,:500],shot[:697,:500])
-            allowed = np.zeros(shot.shape[:2],bool)
-            for x in (300+shift,780+shift):
-                allowed[552:851,x-10:x+10] = True
-            self.assertFalse(np.any(cv.absdiff(out,shot)[~allowed]))
-        hidden = self.shot(True)
-        hidden[510:850] = (180,140,115)
-        self.assertIs(tracker.correct(hidden),hidden)
-        self.assertIs(tracker.correct(ref),ref)
+    def test_motion_filter_never_fills_background_or_forces_a_missing_outfit(self):
+        rng = np.random.default_rng(52)
+        frame = rng.integers(0,255,(480,320,3),np.uint8)
+        empty = np.zeros((240,160),np.float32)
+        person = empty.copy()
+        person[20:220,35:120] = 1.
+        weak = scene.outfit_mask(empty+.12,empty+.13,empty,empty,empty)
+        self.assertIs(scene.motion_outfit(frame,person,weak),frame)
+        self.assertIs(scene.motion_outfit(frame,empty,person),frame)
+        front = scene.motion_outfit(frame,person,1.-empty)
+        np.testing.assert_array_equal(front[:35],frame[:35])
+        np.testing.assert_array_equal(front[:,250:],frame[:,250:])
+        self.assertEqual(front.shape,frame.shape)
+        self.assertEqual(front.dtype,frame.dtype)
 
-    def test_no_invention_or_inherited_tracker(self):
-        ref = self.shot()
-        faded = self.shot(True)
-        for photo,first in [(faded,ref),(ref,faded),(self.shot(shift=100),ref),
-                            (np.zeros_like(ref),ref)]:
-            self.assertIs(StrapColor(photo,first).correct(faded),faded)
-        blank = faded.copy()
-        blank[560:850] = (155,135,110)
-        self.assertIs(StrapColor(ref,ref).correct(blank),blank)
-        with tempfile.TemporaryDirectory() as d:
-            path = Path(d)/'photo.png'
-            cv.imwrite(str(path),cv.cvtColor(ref,cv.COLOR_RGB2BGR))
-            frames = (ref.tobytes(),faded.tobytes(),blank.tobytes(),ref.tobytes())
-            stream = list(strap_frames(iter(frames),path,1080,1440))
-            self.assertEqual(len(frames),len(stream))
-            self.assertIs(stream[0],frames[0])
-            self.assertNotEqual(stream[1],frames[1])
-            self.assertEqual(stream[2:],list(frames[2:]))
-            self.assertEqual(list(strap_frames([frames[1],frames[0]],path,1080,1440)),[frames[1],frames[0]])
+    def test_pose_guards_face_and_hand_even_when_accessory_detector_overlaps(self):
+        from types import SimpleNamespace
+        points = [SimpleNamespace(x=.5,y=.25,visibility=1.) for _ in range(33)]
+        points[11].x,points[12].x = .85,.15
+        points[15].y = .66
+        zero = np.zeros((240,160),np.float32)
+        skin = zero.copy()
+        skin[140:175,64:96] = .88
+        cloth = np.ones_like(zero)
+        mask = scene.outfit_mask(cloth,cloth,skin,zero,zero,points)
+        self.assertEqual(mask[60,80],0.)
+        self.assertEqual(mask[158,80],0.)
+        self.assertEqual(mask[205,80],1.)
 
-    def test_real_rgb_writer_without_audio_or_inference(self):
-        import os
-        from unittest.mock import patch
-        from compact_nodes import encode_mp4
-
-        with tempfile.TemporaryDirectory() as d:
-            path, output = Path(d)/'photo.png', Path(d)/'clip.mp4'
-            ref = self.shot()
-            cv.imwrite(str(path),cv.cvtColor(ref,cv.COLOR_RGB2BGR))
-            moved = self.shot(True,12)
-            frames = (ref.tobytes(),moved.tobytes(),moved.tobytes())
-            env = {'VANTA_E_STRAP_REFERENCE':str(path), 'VANTA_FFMPEG_THREADS':'2'}
-            with patch.dict(os.environ,env):
-                encode_mp4(output,iter(frames),1080,1440,3,3/60,None,12)
-            video = cv.VideoCapture(str(output))
-            try:
-                self.assertEqual(int(video.get(cv.CAP_PROP_FRAME_COUNT)),3)
-                self.assertEqual(video.get(cv.CAP_PROP_FPS),60)
-                for index in range(3):
-                    ok, frame = video.read()
-                    self.assertTrue(ok)
-                    self.assertLess(frame[726,312 if index else 300].max(),44)
-                    self.assertGreater(frame[726,300 if index else 312].min(),95)
-            finally:
-                video.release()
 
 if __name__ == '__main__':
     if len(sys.argv) == 2:
@@ -172,6 +155,7 @@ if __name__ == '__main__':
             find = scene.person_models(stack,root)
             blank = np.full((180,120,3),128,np.uint8)
             for i in (None,0):
-                mask = find(blank,i)
+                result = find(blank,i)
+                mask = result if i is None else result[0]
                 assert mask.shape == blank.shape[:2] and np.isfinite(mask).all()
     unittest.main()
