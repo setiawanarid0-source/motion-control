@@ -129,6 +129,123 @@ class ClothTest(unittest.TestCase):
         self.assertLess(error(second, changed, a), error(first, changed, a)*.4)
         np.testing.assert_array_equal(first[b], second[b])
 
+    def test_low_contrast_motifs_are_not_plain_even_if_lost_in_motion(self):
+        ref, _, _, _ = swatches()
+        self.assertFalse(fabric.FabricLock(ref, segment).ref.plain)
+
+    def test_partial_plain_cloth_survives_a_hand_without_colouring_it(self):
+        ref, _, a, b = swatches()
+        ref[a] = (30, 27, 26)
+        ref[b] = (46, 37, 38)
+        shot = ref.copy()
+        shot[a] -= 14
+        shot[b] -= 13
+        lock = fabric.FabricLock(ref, segment)
+        y, x = np.indices(a.shape)
+        for offset in (0, 12, -6):
+            hand = (y > 65+offset + x//6) & (y < 112+offset + x//6)
+            raw = shot.copy()
+            raw[hand] = [197, 163, 155]
+            before = raw.copy()
+            out = lock.apply(raw)
+            np.testing.assert_array_equal(raw, before)
+            np.testing.assert_array_equal(out[~(a|b) | hand], raw[~(a|b) | hand])
+            for region in (a & (y < 65+offset+x//6), a & (y >= 112+offset+x//6), b):
+                self.assertLess(error(out,ref,region), .42*error(raw,ref,region))
+
+    def test_no_recolour_of_unrelated_or_patterned_piece(self):
+        ref, result, a, b = swatches()
+        ref[a] = 8
+        ref[b] = [70,100,93]
+        y, x = np.indices(a.shape)
+        ref[b & ((x//6)%2 == 1)] = [20,45,18]
+        lock = fabric.FabricLock(ref,segment)
+        self.assertEqual(set(lock.ref.plain), {1})
+        result[a] = [100,90,110]
+        out = lock.apply(result)
+        np.testing.assert_array_equal(out[a], result[a])
+        np.testing.assert_array_equal(lock.apply(ref), ref)
+        np.testing.assert_array_equal(lock.apply(result)[~(a|b)], result[~(a|b)])
+
+
+class DetailTest(unittest.TestCase):
+    @staticmethod
+    def shot(faded=False, shift=0, hide=False):
+        image = np.full((1440,1080,3), (181,149,125), np.uint8)
+        image[850:1100,240+shift:840+shift] = (18,15,17)
+        for x in (300+shift,780+shift):
+            if not faded:
+                image[562:850,x-5:x+5] = (21,18,20)
+                continue
+            image[562:850,x-9:x+9] = (169,131,110)
+            for y in range(568,850,12):
+                for dx in (-5,5):
+                    image[y:y+2,x+dx:x+dx+2] = (77,51,44)
+        if hide:
+            image[500:697,235+shift:345+shift] = (184,141,125)
+        return image
+
+    def test_follow_seams_not_a_fixed_photo_position(self):
+        ref = self.shot()
+        tracker = fabric._NarrowBands(ref,ref.copy())
+        self.assertIsNotNone(tracker.bands)
+        self.assertIs(tracker.correct(ref,ref),ref)
+        for shift in (-35,-22,0,40):
+            shot = self.shot(True,shift,hide=True)
+            before = shot.copy()
+            out = tracker.correct(shot,shot)
+            np.testing.assert_array_equal(shot,before)
+            self.assertLess(out[762,300+shift].max(),32)
+            self.assertLess(out[680,780+shift].max(),32)
+            np.testing.assert_array_equal(out[:697,:500],shot[:697,:500])
+            allowed = np.zeros(shot.shape[:2],bool)
+            for x in (300+shift,780+shift):
+                allowed[552:851,x-16:x+16] = True
+            self.assertFalse(np.any(cv.absdiff(out,shot)[~allowed]))
+        hidden = self.shot(True)
+        hidden[510:850] = (180,140,115)
+        self.assertIs(tracker.correct(hidden,hidden),hidden)
+        self.assertIs(tracker.correct(ref,ref),ref)
+
+    def test_no_invention_or_inherited_tracker(self):
+        ref = self.shot()
+        faded = self.shot(True)
+        for photo,first in [(faded,ref),(ref,faded),(self.shot(shift=100),ref),
+                            (np.zeros_like(ref),ref)]:
+            self.assertIs(fabric._NarrowBands(photo,first).correct(faded,faded),faded)
+        blank = faded.copy()
+        blank[560:850] = (155,135,110)
+        self.assertIs(fabric._NarrowBands(ref,ref).correct(blank,blank),blank)
+
+    def test_perforated_trim_needs_reference_and_current_evidence(self):
+        ref = np.full((1440,1080,3), (181,149,125), np.uint8)
+        ref[1100:,160:900] = [16,15,13]
+        raw = ref.copy()
+        raw[1077:1100,235:810] = (193,163,141)
+        for x in range(236,800,11):
+            raw[1084:1086,x:x+2] = [98,78,69]
+            raw[1091:1093,x:x+2] = [98,78,69]
+        # Another object interrupts the visible boundary.
+        raw[1050:,465:555] = (208,165,142)
+        def surface(image):
+            return fabric.Surface(image, (image[:,:,2]<40).astype(np.float32))
+        photo, target = surface(ref), surface(raw)
+        hem = fabric._Hem(ref, photo, ref, photo)
+        self.assertTrue(hem.active)
+        clean = hem.correct(raw, target, raw)
+        np.testing.assert_array_equal(clean[:,465:555],raw[:,465:555])
+        np.testing.assert_array_equal(clean[:1050],raw[:1050])
+        np.testing.assert_array_equal(clean[1100:],raw[1100:])
+        def difference(img):
+            return abs(int(img[1084,346,0]) - int(img[1084,350,0]))
+        self.assertLess(difference(clean), difference(raw)/2)
+        self.assertGreater(int(clean[1084,346,0]),124)
+        # Actual matching print on the photo or initial pose must survive.
+        self.assertFalse(fabric._Hem(raw,target,ref,photo).active)
+        self.assertFalse(fabric._Hem(ref,photo,raw,target).active)
+        self.assertIs(hem.correct(ref,photo,ref),ref)
+        self.assertIs(hem.correct(raw, surface(np.full_like(raw,220)), raw),raw)
+
 
 class ExportTest(unittest.TestCase):
     def test_optional_port_and_wrong_mode(self):
