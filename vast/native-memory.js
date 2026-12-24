@@ -20,13 +20,14 @@ export function nativeMinimumMB(s){
 }
 
 // A different listing or host in a failed class does not make more memory.
-// Carry failures forward across the memory fix until real runs prove capacity.
+// Keep older revisions in history, but only apply failures from this revision.
 export function failedNativeClass(spec,history){
   const rows=nativeRows(spec);
   let largest=0;
   if(spec.revision!==nativeRevision || !rows)return largest;
   for(const r of history){
-    if(r.state!=='failed' || r.failure!=='vram' || r.verified || r.offer?.gpuCount!==1 ||
+    if(r.spec?.revision!==spec.revision || r.state!=='failed' || r.failure!=='vram' ||
+       r.verified || r.offer?.gpuCount!==1 ||
        !Number.isSafeInteger(r.offer.vramClass))continue;
     const failed=nativeRows(r.spec);
     if(failed && failed<=rows)largest=Math.max(largest,r.offer.vramClass);

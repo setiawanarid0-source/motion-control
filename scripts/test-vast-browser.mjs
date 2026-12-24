@@ -5,6 +5,7 @@ import multer from 'multer';
 import { chromium } from 'playwright-core';
 import {revision} from '../vast/workflow.js';
 import {nativeQuote} from '../vast/alissonerdx.js';
+import {failedNativeClass,previousNative} from '../vast/native-memory.js';
 import {texturePlan} from '../vast/original-e.js';
 import {findGpuOptions,offerInfo,PRICING_POLICY} from '../vast/provider.js';
 import {photoRequirements,motionLayout} from '../vast/photo-grid.js';
@@ -69,6 +70,7 @@ const small={...fixture,id:61,machine_id:106,gpu_name:'RTX 4080',compute_cap:890
   cpu_cores_effective:undefined,dph_total:.17};
 listings.push(small,{...small,id:62,machine_id:107,gpu_ram:16384,dph_total:.12,inet_up_cost:.001});
 let audit,miss,marketReads=0,generateMode='check',generationRequests=0;
+let nativeFailureRevision;
 function checkTerms(body){
   assert.equal(body.workflow,'akatz');
   assert.equal(body.classMarket,true);
@@ -105,18 +107,22 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     Object.assign(spec,nativeQuote(texturePlan({...spec,hasAudio:true})).spec);
   }
   spec.requirements=photoRequirements(spec);
+  const blocked=req.body.photoMotion==='alissonerdx'?failedNativeClass(spec,[{
+    state:'failed',failure:'vram',spec:{...spec,revision:nativeFailureRevision??spec.revision},
+    offer:{gpuCount:1,vramClass:32}
+  }]):0;
   const provider={search:async(spec,cap)=>{
     marketReads++;
     assert.equal(cap,Infinity);
     const rows=miss?[]:listings.map(row=>offerInfo(row,spec)).filter(Boolean)
-      .filter(o=>req.body.photoMotion!=='alissonerdx' || o.vramClass>32);
+      .filter(o=>!blocked || o.vramClass>blocked);
     rows.audit=audit || {received:listings.length,compatible:rows.length};
     return rows;
   }};
   const maxMinutes=req.body.maxMinutes;
   const result=await findGpuOptions(provider,spec,null,maxMinutes);
   if(!result.offer)return res.json({...result,state:'no_match',maxMinutes,photoTarget:spec});
-  if(req.body.photoMotion==='alissonerdx')result.offer.comparison.nativeFailedClass=32;
+  if(blocked)result.offer.comparison.nativeFailedClass=blocked;
   if(toolHistory && result.offer)Object.assign(result.choices.find(o=>o.vramClass===24).comparison,toolHistory);
   const job={id:'offer-'+(quotes.length+1),pricing:PRICING_POLICY,sourceId:src.id,mediaExpires:src.expires,
     maxHour:null,maxMinutes,autoExtend:true,state:'quoted',expires:Date.now()+300000,quoteVersion:1,spec,...result};
@@ -801,11 +807,16 @@ try{
   await choose(80);
   assert.match(await page.locator('#vastHardware').textContent(),/Alissonerdx.*Native Guide Latents.*1 segmen · 8 langkah.*Frame pertama video/s);
   assert.match(await page.locator('#vastLeaseNote').textContent(),/Alissonerdx.*32 GB ke bawah diblokir.*memori/);
+  nativeFailureRevision=previousNative;
+  await scanMarket(60,[['24','42'],['32','43'],['80','44']]);
+  assert.doesNotMatch(await page.locator('#vastFeedback').textContent(),/diblokir/);
+  await choose(32);
+  assert.doesNotMatch(await page.locator('#vastLeaseNote').textContent(),/diblokir/);
   await page.reload();
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'alissonerdx');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
-  await choose(80);
+  await choose(32);
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,priorGenerateRequests);
   // Inspect the browser payload at the localhost boundary. No provider request.
