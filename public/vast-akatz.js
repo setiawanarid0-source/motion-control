@@ -6,9 +6,11 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
-  const nativeTitle='Alissonerdx · Motion Transfer v1.0 · Native Guide Latents (uji coba)';
-  const nativeVersion='akatz-alissonerdx-native.2+vast-rife60.1';
-  const usesNative=job=>[nativeVersion,'akatz-alissonerdx-native.1+vast-rife60.1'].includes(job?.spec?.revision) &&
+  const nativeTitle=job=>job.spec.revision===nativeVersion
+    ?'Alissonerdx · Character Swap v1.1 Native (uji coba)'
+    :'Alissonerdx · Motion Transfer v1.0 · Native Guide Latents (uji coba)';
+  const nativeVersion='akatz-alissonerdx-swap-v1.1-native.1+vast-rife60.1';
+  const usesNative=job=>[nativeVersion,'akatz-alissonerdx-native.2+vast-rife60.1','akatz-alissonerdx-native.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='alissonerdx-native-v1' && job.spec.h3Segments===1;
   const usesSingle=job=>job?.spec?.revision==='akatz-v1.5-texture-e-single.1+vast-rife60.1' &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
@@ -31,9 +33,9 @@
     return seconds>=0?Math.floor(seconds*24):null;
   }
   const selectedEdge=()=>photoMotion()==='alissonerdx'?Number(el('Resolution').value):1080;
-  const guideTerms=()=>photoMotion()==='alissonerdx'?{nativeResolution:selectedEdge()}:
+  const guideTerms=()=>photoMotion()==='alissonerdx'?{nativeResolution:selectedEdge(),nativeRevision:nativeVersion}:
     photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
-  const guideMatches=job=>usesNative(job)?photoMotion()==='alissonerdx' &&
+  const guideMatches=job=>usesNative(job)?job.spec.revision===nativeVersion && photoMotion()==='alissonerdx' &&
     selectedEdge()===(job.spec.nativeResolution??1080) && selectedEdge()===Math.min(job.spec.width,job.spec.height):
     usesSingle(job)?photoMotion()==='single':usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
     usesMotionTrial(job)
@@ -45,11 +47,11 @@
     const native=photoMotion()==='alissonerdx';
     el('ResolutionField').hidden=!native;
     el('WorkflowSummary').textContent=native?'Alissonerdx · '+selectedEdge()+'p native · RIFE 60 FPS':originalSummary;
-    el('WorkflowDetail').textContent=native?'Motion Transfer v1.0 · Native Guide Latents. Satu segmen dari awal sampai akhir, tanpa upscale atau refine.':originalDetail;
+    el('WorkflowDetail').textContent=native?'Character Swap v1.1 Native · Satu segmen tanpa upscale atau refine.':originalDetail;
     el('GuideHint').hidden=!photoMotion();
     el('PoseTiming').hidden=photoMotion()!=='fl2va';
     el('GuideHint').textContent=photoMotion()==='alissonerdx'
-      ?'Satu proses H3 dari awal sampai akhir. Foto menjadi acuan wajah, tubuh, seluruh pakaian, latar dan cahaya. Pose awal, gerak, mimik dan kamera mengikuti video. Tekstur kain dan latar masih bisa berubah. Kebutuhan VRAM dan waktu proses belum terukur.'
+      ?'Foto menjadi acuan wajah, rambut, tubuh, seluruh pakaian dan aksesori. Pose awal, gerak, mimik, kamera, latar dan cahaya mengikuti video. Detail bisa berubah. Waktu dan kebutuhan VRAM belum terukur.'
       :photoMotion()==='single'
       ?'Saat Generate, workflow memakai latar foto di seluruh panduan gerak. Waktu persiapan termasuk waktu sewa, meski panduan gagal. H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Area yang tertutup di foto diperkirakan. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
       :photoMotion()==='fl2va'
@@ -68,7 +70,7 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesNative(job)?nativeTitle+' · '+(job.spec.nativeResolution??1080)+'p · 60 FPS':
+  const workflow=job=>usesNative(job)?nativeTitle(job)+' · '+(job.spec.nativeResolution??1080)+'p · 60 FPS':
     usesSingle(job)?'E Satu Segmen · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
     usesFl2va(job)?'E FL2VA · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
     usesMotionTrial(job)?'Akatz V1.5 · E Gerak (uji coba) · 1080p · 60 FPS':
@@ -371,7 +373,7 @@
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
       el('LeaseNote').textContent=(usesNative(job)?
-        'Alissonerdx memproses video utuh dalam satu segmen.'+memoryWarning(o.comparison?.nativeFailedClass)+' Penghematan memori bisa menambah waktu sewa. Jika memori habis, waktu terpakai tetap ditagih dan Vanta tidak mencoba ulang otomatis. ':usesSingle(job)?
+        'Alissonerdx memproses video utuh dalam satu segmen.'+memoryWarning(o.comparison?.nativeFailedClass)+' GPU yang tampil memenuhi batas minimum, tetapi memori masih bisa habis. Jika memori habis, waktu terpakai tetap ditagih dan Vanta tidak mencoba ulang otomatis. ':usesSingle(job)?
         'E Satu Segmen masih dalam uji coba. Jika VRAM kurang, proses bisa gagal dan waktu sewa tetap ditagih. Vanta tidak akan membagi video atau mencoba ulang otomatis. ':'')+
         (o.comparison?.toolRiskAt?
         'Mesin ini sudah dua kali gagal memasang alat sistem. Biaya sewa tetap berjalan selama persiapan. ':'')+
@@ -382,7 +384,9 @@
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesNative(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Frame pertama video'],
-          ['Acuan foto','Wajah, tubuh, pakaian, latar dan pencahayaan'],
+          ...(job.spec.revision===nativeVersion
+            ?[['Acuan foto','Wajah, rambut, tubuh, seluruh pakaian dan aksesori'],['Latar dan cahaya','Video referensi']]
+            :[['Acuan foto','Wajah, tubuh, pakaian, latar dan pencahayaan']]),
           ['Durasi H3',job.spec.h3ModelFrames+' frame'+(job.spec.h3Padding?' · '+job.spec.h3Padding+' frame pengisi dibuang sebelum RIFE':'')]]:
           usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
@@ -1245,7 +1249,7 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:usesNative(j)?nativeTitle:usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
+      historyTitle:usesNative(j)?nativeTitle(j):usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
         usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),

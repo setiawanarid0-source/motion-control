@@ -302,6 +302,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const {nativeResolution}=req.body;
     if(nativeResolution!==undefined && (profile!==nativeProfile || ![768,1080].includes(nativeResolution)))
       throw bad('Pilihan 768p dan 1080p hanya tersedia untuk Alissonerdx.',400);
+    // An open Motion Transfer tab must not silently book a Character Swap.
+    if(profile===nativeProfile && req.body.nativeRevision!==nativeRevision)
+      throw bad('Alissonerdx sudah berganti ke Character Swap. Muat ulang halaman dan cari GPU lagi.',409);
     const staged=await planFor(src);
     const {anchorFrame}=req.body;
     if(anchorFrame!==undefined && (profile!==fl2vaProfile || !Number.isSafeInteger(anchorFrame) ||
@@ -342,8 +345,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
-      // Requests from older pages have no size. They can only confirm the
-      // original 1080p offers. Never change a graph at confirmation time.
+      if(guide==='alissonerdx' && req.body.nativeRevision!==selected.spec.revision)
+        throw bad('Versi Alissonerdx berubah. Muat ulang halaman dan cari GPU lagi.',409);
       const {nativeResolution=1080}=req.body;
       if(guide==='alissonerdx'?nativeResolution!==(selected.spec.nativeResolution??1080):req.body.nativeResolution!==undefined)
         throw bad('Resolusi berubah. Cari GPU lagi dengan referensi tersimpan.',409);

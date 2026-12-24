@@ -1,5 +1,5 @@
 import {revision} from './workflow.js';
-import {nativeRevision,nativeProfile,previousNative,failedNativeClass,nativeRows,tracksMemory} from './native-memory.js';
+import {nativeRevision,nativeProfile,previousNative,motionTransferRevision,failedNativeClass,nativeRows,tracksMemory} from './native-memory.js';
 import {singleRevision,singleProfile} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
@@ -22,7 +22,7 @@ export const currentMarket = spec => spec?.classMarket===true && (
   (spec.revision===singleRevision && spec.eProfile===singleProfile && spec.h3Segments===1) ||
   (spec.revision===fl2vaRevision && spec.eProfile===fl2vaProfile));
 // Existing leases retain the policy the owner selected. Old quotes cannot start.
-const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && [legacyRevision,previousNative].includes(j.spec.revision));
+const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && [legacyRevision,previousNative,motionTransferRevision].includes(j.spec.revision));
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
