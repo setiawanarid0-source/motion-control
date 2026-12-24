@@ -17,6 +17,7 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {renderVideo} from './fl2va-guide.js';
+import {nativeRevisions} from './native-memory.js';
 import {nativeProfile,nativeRevision,nativeQuote,nativeDelivery,nativeModels} from './alissonerdx.js';
 import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
@@ -390,7 +391,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || (currentMarket(j.spec) && (j.state==='quoted' || j.state==='expired'))).filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment((j.spec.revision===nativeRevision?'Vanta-Alissonerdx-Native-60fps-':j.spec.revision===singleRevision?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment((nativeRevisions.includes(j.spec.revision)?'Vanta-Alissonerdx-Native-60fps-':j.spec.revision===singleRevision?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);

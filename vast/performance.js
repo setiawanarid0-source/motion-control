@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import {nativeRevisions} from './native-memory.js';
 import {startupText} from './startup.js';
 
 // Original E jobs carried no revision. Unrelated recipes must not train Akatz.
@@ -11,6 +12,8 @@ const hostIssues=new Set(['driver','disk','hardware','offline','exited','stopped
 export function failureType(j) {
   if(j.state!=='failed' || j.verified || j.definitelyRejected)return null;
   if(j.leaseExpired || j.error==='Batas waktu sewa tercapai.')return 'timeout';
+  if(nativeRevisions.includes(j.spec?.revision) &&
+     /SamplerCustomAdvanced\b[\s\S]*\bran out of memory on your GPU\b/i.test(j.error||''))return 'vram';
   if(j.failure==='vram' || /CUDA out of memory|CUDA error: out of memory|VRAM\) tidak cukup|torch\.OutOfMemoryError/i.test(j.error||''))return 'vram';
   if(j.failure==='technical' || j.failure==='interrupted')return j.failure;
   if(hostIssues.has(j.startup) && j.error?.startsWith(startupText(j.startup)+'.'))return 'technical';

@@ -1,3 +1,4 @@
+import {nativeRevision,nativeMinimumMB} from './native-memory.js';
 import {gpuMinimum,fitsGpuQuote} from './gpu-market.js';
 
 // Photo sizes are post-EXIF. Only the temporary H3 border is disposable.
@@ -45,7 +46,12 @@ export function photoRequirements(spec){
     const output=width*height*12;
     const diskGB=74+Math.ceil(((guide+output)*frames+
       (spec.motionBytes||0)+(spec.inputBytes||0))/1e9);
-    return {...gpuMinimum,diskGB:Math.max(gpuMinimum.diskGB,diskGB)};
+    const req={...gpuMinimum,diskGB:Math.max(gpuMinimum.diskGB,diskGB)};
+    if(spec.revision===nativeRevision){
+      req.vramMB=Math.max(req.vramMB,nativeMinimumMB(spec));
+      req.vramGiB=Math.ceil(req.vramMB/1024);
+    }
+    return req;
   }
   if(spec.native1080){
     // Use Relay's normal offload policy. The sampler workspace is a placement
