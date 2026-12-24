@@ -93,7 +93,12 @@ function sample(j) {
 export function createPerformanceHistory(dir,jobs) {
   const file=path.join(dir,'performance-v1.json');
   const records=new Map();
-  const key=r=>[r.offer.machineId,r.offer.gpuCount,r.started].join(':');
+  const key=r=>{
+    const parts=[r.offer.machineId,r.offer.gpuCount,r.started];
+    // Replay and late bills must keep different Alissonerdx revisions separate.
+    if(nativeRevisions.includes(r.spec?.revision))parts.push(r.spec.revision);
+    return parts.join(':');
+  };
   try {
     const stored=JSON.parse(fs.readFileSync(file,'utf8'));
     for(const r of stored.slice(0,limit)){

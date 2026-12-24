@@ -4453,6 +4453,7 @@ test('Alissonerdx rejects changes in stored plans before a rental can be created
 });
 
 import {previousNative,nativeRows,failedNativeClass} from '../vast/native-memory.js';
+import {createPerformanceHistory} from '../vast/performance.js';
 
 const nativeTest=(frames=480,photoWidth=768,photoHeight=1366)=>nativeQuote(texturePlan({
   photoWidth,photoHeight,sourceWidth:360,sourceHeight:640,frames,hasAudio:true}));
@@ -4471,6 +4472,25 @@ test('Alissonerdx only applies VRAM failures from the requested revision',()=>{
   assert.equal(failedNativeClass(spec,mixed),24);
   assert.equal(failedNativeClass(spec,[...mixed,failure(spec.revision,32)]),32);
   assert.equal(failedNativeClass(nativeTest(360).spec,mixed),0);
+});
+
+test('Alissonerdx keeps both revisions on history replay in either order, even with identical host and time',t=>{
+  const {spec}=nativeTest(),offer=nativeGpu(spec,32);
+  const current={spec,offer,started:1000,releasedAt:2000,state:'failed',error:samplerMemory};
+  const old={...current,spec:{...spec,revision:previousNative}};
+  for(const ordered of [[current,old],[old,current]]){
+    const dir=root(t);
+    const history=createPerformanceHistory(dir,ordered);
+    assert.equal(history.list().length,2);
+    assert.equal(failedNativeClass(spec,history.list()),32);
+    history.record({...current,charges:.08,chargesAt:3000});
+    const restored=createPerformanceHistory(dir,[]).list();
+    assert.equal(restored.length,2);
+    assert.equal(restored.find(r=>r.spec.revision===previousNative).charges,undefined);
+    assert.equal(restored.find(r=>r.spec.revision===spec.revision).charges,.08);
+    assert.equal(failedNativeClass(spec,restored),32);
+    assert.equal(failedNativeClass(spec,createPerformanceHistory(dir,ordered).list()),32);
+  }
 });
 
 test('Alissonerdx checks native video rows, history and the actual selection before spending',async t=>{
@@ -4500,7 +4520,8 @@ test('Alissonerdx checks native video rows, history and the actual selection bef
   const file=path.join(dir,current.id,'job.json');
   const finished={...current,state:'failed',started:Date.now()-60000,releasedAt:Date.now()};
   const oldFile=path.join(dir,previous.id,'job.json');
-  fs.writeFileSync(oldFile,JSON.stringify({...finished,id:previous.id,spec:old,error:samplerMemory}));
+  fs.writeFileSync(oldFile,JSON.stringify({...previous,state:'failed',started:finished.started-120000,
+    releasedAt:finished.started-60000,error:samplerMemory}));
   jobs=createVastJobs(opts);
   assert.ok(jobs.performanceHistory().some(r=>r.spec.revision===previousNative && r.failure==='vram'));
   assert.deepEqual(await classes(spec),[24,32,48]);
