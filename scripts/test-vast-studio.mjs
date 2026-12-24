@@ -13,7 +13,7 @@ import express from 'express';
 import { h3PhotoPlan } from '../minimax-h3-motion.js';
 import {photoLayout,photoRequirements,fitsPhotoHardware} from '../vast/photo-grid.js';
 import {samModel,revision as poseRevision,priorMotionPlan as relayPlan,relayWindows,relayDelivery,photoRelayRevision,fixedRelayRevision} from '../vast/relay.js';
-import { compactGraph, nativeGraph, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
+import { compactGraph, nativeGraph, relayModels, models, verifyOutput, originalEGraph, revision, photoEncoderBytes } from '../vast/workflow.js';
 import { turbo8GraphForInputs, turbo8TemporalPlan } from '../h3-akatz-turbo8.js';
 import { createVastProvider, offerInfo, estimateOffer, needs, fitsLimits, findGpuOptions, fitsBudget, rentalWindowMs } from '../vast/provider.js';
 import { machineState } from '../vast/startup.js';
@@ -1153,7 +1153,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
   const trial=photoMotion==='motion',single=photoMotion==='single';
-  assert.equal(first.spec.visualProfile,!photoMotion||trial||single?'e-visual-1':undefined);
+  assert.equal(first.spec.visualProfile,!photoMotion||trial?'e-visual-1':undefined);
   assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
   assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
@@ -1180,6 +1180,10 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   if(single || pika){
     if(single){
       const current=old.spec;
+      assert.equal(current.revision,singleRevision);
+      studio.jobs.save(old,{spec:{...current,revision:priorSingleRevision}});
+      for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
+      studio.jobs.save(old,{spec:current});
       for(const patch of [{photoMotion:'alissonerdx'},{nativeRevision},{nativeResolution:768},{nativeResolution:1080}])
         assert.equal((await order(patch)).status,410);
       for(const revision of nativeRevisions){
@@ -1244,7 +1248,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
   assert.deepEqual(manifest.graph,(single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
-  assert.deepEqual(manifest.models,pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+  assert.deepEqual(manifest.models,single?relayModels:pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
     photoMotion&&!single?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
@@ -3460,7 +3464,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {singleProfile,singleRevision,singleQuote,singleDelivery} from '../vast/single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
 import {motionQuote,motionDelivery} from '../vast/e-motion.js';
 import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaWindows} from '../vast/fl2va.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
@@ -4257,15 +4261,15 @@ test('FL2VA retains the protected input of already running leases',()=>{
   assert.deepEqual(renderVideo({...src,spec:{revision:'other'}}),src.video);
 });
 
-test('E Satu Segmen preserves Ref2VA, the first photo and every real frame in one eight-step sampler',()=>{
+test('Archived E Satu Segmen preserves Ref2VA, the first photo and every real frame in one eight-step sampler',()=>{
   for(const [frames,modelFrames] of [[6,22],[22,22],[124,124],[125,141],[175,175],
     [360,362],[362,362],[363,379],[480,481],[719,719],[720,736],[1440,1450],[3592,3592]]){
     for(const hasAudio of [false,true]){
       const source=texturePlan({photoWidth:1439,photoHeight:2560,sourceWidth:360,sourceHeight:640,frames,hasAudio});
       const original=textureQuote(source);
-      const {graph:g,spec:s}=singleQuote(source);
+      const {graph:g,spec:s}=priorSingleQuote(source);
       const kinds=Object.values(g).map(x=>x.class_type);
-      assert.equal(s.revision,singleRevision);
+      assert.equal(s.revision,priorSingleRevision);
       assert.deepEqual([s.h3Segments,s.peakFrames,s.h3ModelFrames,s.h3Padding],[1,modelFrames,modelFrames,modelFrames-frames]);
       assert.deepEqual([s.width,s.height,s.outputFrames],[1080,1922,Math.floor(frames*5/2)]);
       for(const id of [1,2,3,4,6,7,8,9,30,31,32,33,34,40,41,85,1008,1009,1010,1011,1012,1016,490])
@@ -4300,34 +4304,34 @@ test('E Satu Segmen preserves Ref2VA, the first photo and every real frame in on
       assert.equal(g[g[1015].inputs.image[0]].class_type,'VAEDecode');
       assert.deepEqual(g.vast_part_0.inputs,{images:['1015',0],next_start:0,start_frame:0,frame_count:frames});
       assert.deepEqual(textureModels(g),models);
-      assert.deepEqual(singleDelivery(g,s),g);
+      assert.deepEqual(priorSingleDelivery(g,s),g);
       assert.deepEqual(textureQuote(source),original);
       assert.equal(original.spec.h3Segments,1+Math.ceil(Math.max(0,frames-124)/119));
     }
   }
 });
 
-test('E Satu Segmen rejects mode substitution, edited frame grids, extra samplers and missing pose guides',()=>{
+test('Archived E Satu Segmen rejects mode substitution, edited frame grids, extra samplers and missing pose guides',()=>{
   const source=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:96,sourceHeight:128,frames:720,hasAudio:true});
-  const {graph,spec}=singleQuote(source);
+  const {graph,spec}=priorSingleQuote(source);
   assert.throws(()=>textureDelivery(graph,spec));
-  assert.throws(()=>singleDelivery(source.graph,spec));
+  assert.throws(()=>priorSingleDelivery(source.graph,spec));
   for(const patch of [{revision},{eProfile:undefined},{h3Segments:2},{visualProfile:undefined},{h3Padding:0},
     {h3ModelFrames:124},{peakFrames:124},{anchorFrame:10},{classMarket:false},{sceneGuide:undefined}])
-    assert.throws(()=>singleDelivery(graph,{...spec,...patch}));
+    assert.throws(()=>priorSingleDelivery(graph,{...spec,...patch}));
   for(const edit of [g=>{g[1000].inputs.frame_load_cap=124;},g=>{g[1008].inputs.frame_idx=1;},
       g=>{g[1005].inputs.length=124;},g=>{g[9999]=g[1011];},g=>{delete g[1008];}]){
     const modified=structuredClone(graph);
     edit(modified);
-    assert.throws(()=>singleDelivery(modified,spec));
+    assert.throws(()=>priorSingleDelivery(modified,spec));
   }
   assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/single-check.json','utf8')),{
-    graph:singleDelivery(graph,spec),spec,models:textureModels(graph).map(m=>m.path),memoryProfile:true
+    graph:priorSingleDelivery(graph,spec),spec,models:textureModels(graph).map(m=>m.path),memoryProfile:true
   });
 });
 
 test('Single E binds the old guide to the original pair only for leases already running',()=>{
-  const {spec}=singleQuote(texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,
+  const {spec}=priorSingleQuote(texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,
     frames:175,hasAudio:true}));
   const src={photo:{key:'photo',sha256:hash('photo')},video:{key:'raw',sha256:hash('raw')}};
   const motionClip={key:'prepared',source:src.video.sha256,photo:src.photo.sha256,sha256:hash('prepared'),
@@ -4390,5 +4394,49 @@ test('Alissonerdx keeps both revisions on history replay in either order, even w
     assert.equal(restored.length,2);
     assert.equal(restored.find(r=>r.spec.revision===previousNative).charges,undefined);
     assert.equal(restored.find(r=>r.spec.revision===spec.revision).charges,.08);
+  }
+});
+
+test('Akatz single uses one full timeline, the recovered subject and E background on both video paths',()=>{
+  const official=JSON.parse(fs.readFileSync('vast/relay/H3-Character-Swap-Relay-V2.api.json','utf8'));
+  for(const frames of [6,22,124,125,135,175,360,362,363,480,504,720,1440,3592]){
+    for(const hasAudio of [true,false]){
+      const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:96,sourceHeight:128,frames,hasAudio});
+      const control=structuredClone(staged);
+      const {graph:g,spec:s}=singleQuote(staged);
+      const length=5+17*Math.ceil((frames-5)/17);
+      assert.deepEqual([s.h3Segments,s.h3ModelFrames,s.peakFrames,s.h3Padding],[1,length,length,length-frames]);
+      assert.equal(g.prepare.inputs.frames,frames);
+      assert.equal(g.prepare.inputs.audio,hasAudio);
+      assert.deepEqual(g.plan.inputs,{source_frames:['prepare',5],model_frames:length,seed:official.plan.inputs.seed});
+      assert.equal(g.plan.class_type,'VantaAkatzSinglePlan');
+      assert.deepEqual(g.scene.inputs.masks,['recover',0]);
+      assert.deepEqual(g.scene.inputs.photo,['reference',0]);
+      assert.deepEqual(g.scene.inputs.images,['prepare',0]);
+      assert.deepEqual(g.window.inputs,{...official.window.inputs,source:['scene',0]});
+      assert.deepEqual(g.guide.inputs,{...official.guide.inputs,image:['32',0],vae:['video_vae',0]});
+      assert.deepEqual(g[33].inputs.image,['reference',0]);
+      assert.deepEqual(g[32].inputs.image,['33',0]);
+      for(const [key,node] of Object.entries(official)){
+        if(!['reference','source','prepare','plan','window','guide','mask_preview','video','save'].includes(key))
+          assert.deepEqual(g[key],node,key);
+      }
+      assert.equal(Object.values(g).filter(n=>n.class_type==='SamplerCustomAdvanced').length,1);
+      assert.deepEqual(g[1015].inputs.image,['finish',0]);
+      assert.equal(g.vast_part_0.inputs.frame_count,frames);
+      assert.deepEqual(g[490],staged.graph[490]);
+      assert.deepEqual(singleDelivery(g,s),g);
+      assert.deepEqual(staged,control);
+      if(frames===720 && hasAudio)
+        assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/akatz-single-check.json','utf8')),{
+          graph:g,spec:s,models:relayModels.map(m=>m.path),memoryProfile:true
+        });
+      for(const edit of [a=>{a.window.inputs.source=['prepare',0];},a=>{a.plan.inputs.model_frames+=17;},
+        a=>{a.edit_mask.inputs.mask=['recover',0];},a=>{delete a.guide.inputs.image;},
+        a=>{a.plan=official.plan;},a=>{a.guider.inputs.cfg=2;},a=>{a.extra=g.sample;}]){
+        const copy=structuredClone(g);edit(copy);
+        assert.throws(()=>singleDelivery(copy,s));
+      }
+    }
   }
 });

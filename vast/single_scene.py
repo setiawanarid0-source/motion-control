@@ -15,7 +15,7 @@ def reduced(image):
                                               interpolation=cv.INTER_AREA)
 
 
-def person_models(stack, root):
+def person_models(stack, root, *, photo_only=False):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
 
@@ -23,7 +23,7 @@ def person_models(stack, root):
         str(root / 'selfie_multiclass_256x256.tflite')))
     if list(parts.labels) != ['background', 'hair', 'body-skin', 'face-skin', 'clothes', 'others']:
         raise ValueError('wrong_labels')
-    body = stack.enter_context(vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
+    body = None if photo_only else stack.enter_context(vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(root / 'pose_landmarker_full.task')),
         running_mode=vision.RunningMode.VIDEO, output_segmentation_masks=True)))
 

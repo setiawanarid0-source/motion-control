@@ -373,13 +373,14 @@ class VantaPhotoRelaySource:
         return {'required':{'video':('VIDEO',), 'photo':('IMAGE',), 'width':dim,'height':dim,
                             'frames':('INT',{'min':6,'max':3592}),'audio':('BOOLEAN',)},
                 'optional':{'motion_analysis':('BOOLEAN',{'default':False}),
-                            'photo_width':dim,'photo_height':dim}}
+                            'photo_width':dim,'photo_height':dim,
+                            'trim_to_frames':('BOOLEAN',{'default':False})}}
     RETURN_TYPES = ('IMAGE','AUDIO','IMAGE','INT','INT','INT')
     FUNCTION = 'prepare'
     CATEGORY = 'Vanta'
 
     def prepare(self, video, photo, width, height, frames, audio, motion_analysis=False,
-                photo_width=None, photo_height=None):
+                photo_width=None, photo_height=None, trim_to_frames=False):
         import torch.nn.functional as F
         pw, ph = photo_width or width, photo_height or height
         if tuple(photo.shape) != (1,ph,pw,3):
@@ -398,7 +399,7 @@ class VantaPhotoRelaySource:
         if motion_analysis:
             scale = min(1., 1024 / max(width+dx, height+dy))
             aw, ah = [max(32, round(side*scale/32)*32) for side in (width+dx,height+dy)]
-        guide, track = _photo_guide(source,aw,ah,frames,audio)
+        guide, track = _photo_guide(source,aw,ah,frames,audio,trim=trim_to_frames)
         return guide, track, photo, width+dx, height+dy, frames
 
 
@@ -841,6 +842,9 @@ if __package__ and os.environ.get('VANTA_NODE_INPUTS'):
     # Bind the readers after VideoHelperSuite has registered, irrespective
     # of custom-node load order. This never runs in the second RIFE process.
     from .workflow_inputs import register
+    if json.loads(os.environ['VANTA_NODE_INPUTS']).get('mode') == 'akatz-single':
+        from .workflow_guide import VantaAkatzSinglePlan, VantaAkatzScene
+        NODE_CLASS_MAPPINGS.update(VantaAkatzSinglePlan=VantaAkatzSinglePlan, VantaAkatzScene=VantaAkatzScene)
     register()
 
 

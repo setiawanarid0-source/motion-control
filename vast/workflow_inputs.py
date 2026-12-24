@@ -209,7 +209,7 @@ class Inputs:
             updates[key] = type(base.__name__, (base,), {'__module__': base.__module__, method: read})
 
         mode = self.spec['mode']
-        if mode not in ('single', 'video', 'fl2va'):
+        if mode not in ('single', 'video', 'fl2va', 'akatz-single'):
             raise GuideError('Pilihan workflow tidak sesuai.')
         if self.spec['convertToSrgb']:
             reader('LoadImage', 'load_image', self.photo)
@@ -217,7 +217,7 @@ class Inputs:
                 reader('VantaEGuide', 'read', self.photo)
         if mode == 'video':
             reader('VHS_LoadVideo', 'load_video', self.video)
-        if mode != 'fl2va' and self.spec['hasAudio']:
+        if mode in ('single', 'video') and self.spec['hasAudio']:
             reader('VHS_LoadAudioUpload', 'load_audio', self.video)
         catalog.update(updates)
 

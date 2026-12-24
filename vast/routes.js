@@ -18,7 +18,7 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {renderVideo} from './fl2va-guide.js';
-import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,priorSingleRevision,priorSingleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
@@ -38,6 +38,7 @@ const errorHandler = (err,req,res,next) => {
 // server will reject the new literal instead of renting with the wrong graph.
 const guideFor=profile=>profile===singleProfile?'single':profile===fl2vaProfile?'fl2va':profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
 function deliverE(graph,spec,smallGpu){
+  if(spec.revision===priorSingleRevision)return priorSingleDelivery(graph,spec,smallGpu);
   if(spec.revision===singleRevision)return singleDelivery(graph,spec,smallGpu);
   if(spec.revision===fl2vaRevision)return fl2vaDelivery(graph,spec,smallGpu);
   return (spec.eProfile===motionTrialProfile?motionDelivery:textureDelivery)(graph,spec,smallGpu);
@@ -126,12 +127,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     requireAvailableGuide(j.spec);
     const compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
-    const legacy=j.spec.revision===legacyRevision,texture=[revision,singleRevision].includes(j.spec.revision);
+    const legacy=j.spec.revision===legacyRevision,texture=[revision,singleRevision,priorSingleRevision].includes(j.spec.revision);
     const direct=texture||j.spec.revision===fl2vaRevision||legacy;
     const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     return {revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
-      graph:toRun,models:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
+      graph:toRun,models:j.spec.revision===singleRevision?relayModels:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
         [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256,...(j.photo.convertToSrgb?{convertToSrgb:true}:{})},video:{sha256:renderVideo(j).sha256}};
   }
@@ -397,7 +398,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || (currentMarket(j.spec) && (j.state==='quoted' || j.state==='expired'))).filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment((nativeRevisions.includes(j.spec.revision)?'Vanta-Alissonerdx-Native-60fps-':j.spec.revision===singleRevision?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment((nativeRevisions.includes(j.spec.revision)?'Vanta-Alissonerdx-Native-60fps-':[singleRevision,priorSingleRevision].includes(j.spec.revision)?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -440,7 +441,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(watch && j.spec.revision===fl2vaRevision)console.info('Vanta FL2VA manifest',JSON.stringify({
       job:j.id.slice(0,8),revision:j.spec.revision,guide:j.spec.motionGuide,anchor:j.spec.anchorFrame,segments:j.spec.h3Segments,
       frames:j.spec.frames,padding:j.spec.h3Padding,models:manifest.models.length,sampler:toRun[9].inputs.sampler_name}));
-    if(watch && [revision,singleRevision].includes(j.spec.revision))console.info('Vanta Akatz manifest',JSON.stringify({
+    if(watch && [revision,singleRevision,priorSingleRevision].includes(j.spec.revision))console.info('Vanta Akatz manifest',JSON.stringify({
       job:j.id.slice(0,8),eProfile:j.spec.eProfile??'original',visualProfile:j.spec.visualProfile,sceneGuide:j.spec.sceneGuide,caption:!!toRun[86],
       motionGuides:Object.values(toRun).filter(n=>n.class_type==='VantaEMotionGuide'||n.class_type==='VantaEShapeGuide').length,
       frames:j.spec.frames,segments:j.spec.h3Segments,padding:j.spec.h3Padding}));

@@ -1,12 +1,12 @@
 // For new jobs this is the unmodified source for the workflow input node.
-import {singleRevision} from './single-e.js';
+import {singleRevision,priorSingleRevision} from './single-e.js';
 import {singleVideo} from './single-scene.js';
 import {fl2vaMotion,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 
 const fail=(message,status=422)=>Object.assign(Error(message),{status});
 
 export function renderVideo(j){
-  if(j.spec?.revision===singleRevision)return singleVideo(j);
+  if([singleRevision,priorSingleRevision].includes(j.spec?.revision))return singleVideo(j);
   // Pinned, already running v1 jobs still expect their original hash.
   if(j.spec?.revision!==fl2vaRevision || (j.started && j.spec.motionGuide===undefined))return j.video;
   const guide=j.motionClip;

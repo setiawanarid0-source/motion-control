@@ -516,8 +516,15 @@ def clone(name):
     install_command(f'Checkout {label}', ['git', '-C', path, 'checkout', '--quiet', '--detach', ref], 60)
 
 
+def akatz_single(manifest):
+    spec = manifest.get('spec', {})
+    return (spec.get('revision') == 'akatz-v1.5-relay-e-single.2+vast-rife60.1'
+            and spec.get('eProfile') == 'e-single-1' and spec.get('h3Segments') == 1
+            and manifest.get('graph', {}).get('plan', {}).get('class_type') == 'VantaAkatzSinglePlan')
+
+
 def is_relay(manifest):
-    return manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
+    return akatz_single(manifest) or manifest.get('graph', {}).get('plan', {}).get('class_type') == 'H3RelayWindowPlan'
 
 
 def fl2va(manifest):
@@ -766,7 +773,7 @@ def install_system_tools(recover):
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in SYSTEM_TOOLS):
-        install_system_tools(original_e(manifest) or fl2va(manifest))
+        install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest))
     start_stage('source')
     clone('ComfyUI')
     start_stage('nodes')
@@ -796,7 +803,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         mode = guide_mode(manifest)
-        if original_e(manifest) or fl2va(manifest):
+        if original_e(manifest) or fl2va(manifest) or akatz_single(manifest):
             download(REMOTE + '/workflow_inputs.py', node_dir / 'workflow_inputs.py', private=True)
             if manifest.get('photo', {}).get('convertToSrgb'):
                 download(REMOTE + '/h3-reference-color.py', node_dir / 'reference_color.py', private=True)
@@ -922,6 +929,10 @@ GUIDE_PACKAGES = (
 def guide_mode(manifest):
     spec = manifest.get('spec', {})
     scene, motion = spec.get('sceneGuide'), spec.get('motionGuide')
+    if akatz_single(manifest):
+        if scene != SCENE_NODE or motion:
+            raise GuideError('Latar foto tidak sesuai dengan versi Akatz.')
+        return 'akatz-single'
     if scene == SCENE_NODE and not motion and visual_e(manifest) and spec.get('eProfile') == 'e-single-1':
         return 'single'
     if motion == MOTION_NODE and not scene and fl2va(manifest):
@@ -932,10 +943,11 @@ def guide_mode(manifest):
 
 def install_guide_nodes(root, mode):
     # Only fetch node code and dependencies. No media paths or pixel work.
-    single = mode == 'single'
+    single = mode in ('single', 'akatz-single')
     for name in ('workflow_guide.py', 'single_scene.py' if single else 'fl2va_guide.py'):
         download(REMOTE + '/' + name, root / name, private=True)
-    for name in (('pose', 'parts') if single else ('pose', 'face', 'hands')):
+    assets = ('pose', 'parts') if single else ('pose', 'face', 'hands')
+    for name in (('parts',) if mode == 'akatz-single' else assets):
         url, sha = GUIDE_MODELS[name]
         download('https://storage.googleapis.com/mediapipe-models/' + url, root / Path(url).name, sha)
     install_command('Pemasangan pustaka node panduan gerak', [
@@ -1434,7 +1446,7 @@ def render_env(manifest):
     env.pop('VANTA_WORKFLOW_GUIDE', None)
     env.pop('VANTA_NODE_INPUTS', None)
     mode = guide_mode(manifest)
-    if original_e(manifest) or fl2va(manifest):
+    if original_e(manifest) or fl2va(manifest) or akatz_single(manifest):
         spec = manifest['spec']
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight',
                 'driverWidth', 'driverHeight', 'photoWidth', 'photoHeight')
@@ -1453,7 +1465,8 @@ def render_env(manifest):
     env.pop('VANTA_E_AAC', None)
     if original_e(manifest):
         env['VANTA_ORIGINAL_E'] = '1'
-    if is_relay(manifest):
+    # Single Akatz already crops to the photo before the E output spool.
+    if is_relay(manifest) and not akatz_single(manifest):
         spec = manifest['spec']
         if bool(spec.get('photoGrid')) != (manifest['graph'].get('prepare',{}).get('class_type')=='VantaPhotoRelaySource'):
             raise RuntimeError('Versi persiapan foto dan ekspor tidak sesuai.')
