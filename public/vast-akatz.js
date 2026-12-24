@@ -12,11 +12,12 @@
   const nativeVersion='akatz-alissonerdx-swap-v1.1-native.1+vast-rife60.1';
   const usesNative=job=>[nativeVersion,'akatz-alissonerdx-native.2+vast-rife60.1','akatz-alissonerdx-native.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='alissonerdx-native-v1' && job.spec.h3Segments===1;
-  const usesSingle=job=>job?.spec?.revision==='akatz-v1.5-texture-e-single.1+vast-rife60.1' &&
+  const singleVersion='akatz-v1.5-relay-e-single.2+vast-rife60.1';
+  const usesSingle=job=>[singleVersion,'akatz-v1.5-texture-e-single.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
-  const currentMotion=job=>Boolean(job.started && usesNative(job))||usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const currentMotion=job=>Boolean(job.started && usesNative(job))||(usesSingle(job)&&(job.started||job.spec.revision===singleVersion))||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};

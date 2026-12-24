@@ -1,6 +1,6 @@
 import {retiredAlissonerdx,tracksMemory} from './alissonerdx-history.js';
 import {revision} from './workflow.js';
-import {singleRevision,singleProfile} from './single-e.js';
+import {singleRevision,priorSingleRevision,singleProfile} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
@@ -24,7 +24,7 @@ export const currentMarket = spec => spec?.classMarket===true && !retiredAlisson
   (spec.revision===singleRevision && spec.eProfile===singleProfile && spec.h3Segments===1) ||
   (spec.revision===fl2vaRevision && spec.eProfile===fl2vaProfile));
 // Existing leases retain the policy the owner selected. Old quotes cannot start.
-const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && (j.spec.revision===legacyRevision || retiredAlissonerdx(j.spec)));
+const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && (j.spec.revision===legacyRevision || j.spec.revision===priorSingleRevision || retiredAlissonerdx(j.spec)));
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
@@ -593,7 +593,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
     if (stage === 'failed') save(j,{state:'releasing',releaseReason:'worker',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
-      if(stage==='transfer' && j.spec?.revision===singleRevision && Number.isSafeInteger(report?.outfitFrames)
+      if(stage==='transfer' && [singleRevision,priorSingleRevision].includes(j.spec?.revision) && Number.isSafeInteger(report?.outfitFrames)
           && report.outfitFrames>=0 && report.outfitFrames<=j.spec.frames)
         j.outfitFrames=report.outfitFrames;
       const step=report?.value, total=report?.max;

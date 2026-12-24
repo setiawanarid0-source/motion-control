@@ -167,6 +167,12 @@ env['PYTHONPATH'] = os.pathsep.join([str(worker.COMFY),str(worker.COMFY/'custom_
 subprocess.run([sys.executable,str(Path('check_photo.py').resolve())],env=env,check=True)
 print('ComfyUI CPU startup succeeded, required nodes present')
 
+akatz = json.loads(Path('akatz-single-check.json').read_text())
+akatz_env = worker.render_env(akatz)
+akatz_env['PYTHONPATH'] = str(worker.COMFY)
+subprocess.run([sys.executable, str(Path('check_akatz_single.py').resolve()), '--cpu', *worker.memory_flags(akatz)],
+               cwd=worker.COMFY, env=akatz_env, check=True, timeout=160)
+
 # Exercise FL2VA in an isolated CPU process before installing original E's nodes.
 pika = json.loads(Path('fl2va-check.json').read_text())
 pika_env = worker.render_env(pika)

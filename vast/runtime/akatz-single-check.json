@@ -1,0 +1,875 @@
+{
+  "graph": {
+    "32": {
+      "class_type": "ImagePadForOutpaint",
+      "inputs": {
+        "image": [
+          "33",
+          0
+        ],
+        "left": 4,
+        "top": 0,
+        "right": 4,
+        "bottom": 0,
+        "feathering": 0
+      }
+    },
+    "33": {
+      "class_type": "ImageScale",
+      "inputs": {
+        "image": [
+          "reference",
+          0
+        ],
+        "upscale_method": "lanczos",
+        "width": 1080,
+        "height": 1920,
+        "crop": "disabled"
+      }
+    },
+    "490": {
+      "class_type": "VantaRifeEncode",
+      "inputs": {
+        "segments": [
+          "vast_part_0",
+          0
+        ],
+        "frames": 720,
+        "output_frames": 1800,
+        "audio": true,
+        "crf": 12,
+        "model_name": "flownet.pkl",
+        "batch_size": 2
+      }
+    },
+    "1015": {
+      "class_type": "ImageCrop",
+      "inputs": {
+        "width": 1080,
+        "height": 1920,
+        "x": 4,
+        "y": 0,
+        "image": [
+          "finish",
+          0
+        ]
+      }
+    },
+    "model": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      },
+      "_meta": {
+        "title": "UNETLoader"
+      }
+    },
+    "shift": {
+      "class_type": "MiniMaxH3SigmaShift",
+      "inputs": {
+        "model": [
+          "model",
+          0
+        ],
+        "shift_video": 12,
+        "shift_audio": 3
+      },
+      "_meta": {
+        "title": "MiniMaxH3SigmaShift"
+      }
+    },
+    "attention": {
+      "class_type": "ModelAttentionBackend",
+      "inputs": {
+        "model": [
+          "shift",
+          0
+        ],
+        "attention": "comfy kitchen attention"
+      },
+      "_meta": {
+        "title": "ModelAttentionBackend"
+      }
+    },
+    "text": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      },
+      "_meta": {
+        "title": "CLIPLoader"
+      }
+    },
+    "text_device": {
+      "class_type": "SelectCLIPDevice",
+      "inputs": {
+        "clip": [
+          "text",
+          0
+        ],
+        "device": "gpu:0"
+      },
+      "_meta": {
+        "title": "SelectCLIPDevice"
+      }
+    },
+    "text_memory": {
+      "class_type": "H3RelayTextMemory",
+      "inputs": {
+        "clip": [
+          "text_device",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayTextMemory"
+      }
+    },
+    "video_vae": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      },
+      "_meta": {
+        "title": "VAELoader"
+      }
+    },
+    "audio_vae": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      },
+      "_meta": {
+        "title": "VAELoader"
+      }
+    },
+    "turbo": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "attention",
+          0
+        ],
+        "lora_name": "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+        "strength_model": 1
+      },
+      "_meta": {
+        "title": "LoraLoaderModelOnly"
+      }
+    },
+    "adapter": {
+      "class_type": "LoraLoaderModelOnly",
+      "inputs": {
+        "model": [
+          "turbo",
+          0
+        ],
+        "lora_name": "h3-v2-challenge-eval-20261013/v2-1000.safetensors",
+        "strength_model": 1
+      },
+      "_meta": {
+        "title": "LoraLoaderModelOnly"
+      }
+    },
+    "source": {
+      "class_type": "LoadVideo",
+      "inputs": {
+        "file": "guide.mp4"
+      },
+      "_meta": {
+        "title": "LoadVideo"
+      }
+    },
+    "prepare": {
+      "class_type": "VantaPhotoRelaySource",
+      "inputs": {
+        "video": [
+          "source",
+          0
+        ],
+        "photo": [
+          "reference",
+          0
+        ],
+        "width": 1080,
+        "height": 1920,
+        "photo_width": 1152,
+        "photo_height": 2048,
+        "frames": 720,
+        "audio": true,
+        "trim_to_frames": true
+      }
+    },
+    "dimensions": {
+      "class_type": "GetImageSize",
+      "inputs": {
+        "image": [
+          "prepare",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "GetImageSize"
+      }
+    },
+    "reference": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "photo.png"
+      },
+      "_meta": {
+        "title": "LoadImage"
+      }
+    },
+    "sam": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "sam3.1_multiplex_fp16.safetensors"
+      },
+      "_meta": {
+        "title": "CheckpointLoaderSimple"
+      }
+    },
+    "subject": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "sam",
+          1
+        ],
+        "text": "person"
+      },
+      "_meta": {
+        "title": "CLIPTextEncode"
+      }
+    },
+    "first_frame": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "prepare",
+          0
+        ],
+        "batch_index": 0,
+        "length": 1
+      },
+      "_meta": {
+        "title": "ImageFromBatch"
+      }
+    },
+    "detect": {
+      "class_type": "SAM3_Detect",
+      "inputs": {
+        "model": [
+          "sam",
+          0
+        ],
+        "image": [
+          "first_frame",
+          0
+        ],
+        "conditioning": [
+          "subject",
+          0
+        ],
+        "threshold": 0.35,
+        "refine_iterations": 2,
+        "individual_masks": true
+      },
+      "_meta": {
+        "title": "SAM3_Detect"
+      }
+    },
+    "select": {
+      "class_type": "H3RelaySelectMask",
+      "inputs": {
+        "masks": [
+          "detect",
+          0
+        ],
+        "selection": "largest",
+        "index": 0
+      },
+      "_meta": {
+        "title": "H3RelaySelectMask"
+      }
+    },
+    "track": {
+      "class_type": "SAM3_VideoTrack",
+      "inputs": {
+        "model": [
+          "sam",
+          0
+        ],
+        "images": [
+          "prepare",
+          0
+        ],
+        "initial_mask": [
+          "select",
+          0
+        ],
+        "conditioning": [
+          "subject",
+          0
+        ],
+        "detection_threshold": 0.5,
+        "max_objects": 1,
+        "detect_interval": 1
+      },
+      "_meta": {
+        "title": "SAM3_VideoTrack"
+      }
+    },
+    "mask": {
+      "class_type": "SAM3_TrackToMask",
+      "inputs": {
+        "track_data": [
+          "track",
+          0
+        ],
+        "object_indices": ""
+      },
+      "_meta": {
+        "title": "SAM3_TrackToMask"
+      }
+    },
+    "recover": {
+      "class_type": "H3RelayRecoverMasks",
+      "inputs": {
+        "masks": [
+          "mask",
+          0
+        ],
+        "images": [
+          "prepare",
+          0
+        ],
+        "source_frames": [
+          "prepare",
+          5
+        ],
+        "model": [
+          "sam",
+          0
+        ],
+        "conditioning": [
+          "subject",
+          0
+        ],
+        "selection": [
+          "select",
+          1
+        ],
+        "recover_empty_frames": true
+      },
+      "_meta": {
+        "title": "H3RelayRecoverMasks"
+      }
+    },
+    "expand_mask": {
+      "class_type": "H3RelayExpandMask",
+      "inputs": {
+        "masks": [
+          "recover",
+          0
+        ],
+        "images": [
+          "prepare",
+          0
+        ],
+        "source_frames": [
+          "prepare",
+          5
+        ],
+        "expansion_px": 64
+      },
+      "_meta": {
+        "title": "H3RelayExpandMask"
+      }
+    },
+    "plan": {
+      "class_type": "VantaAkatzSinglePlan",
+      "inputs": {
+        "source_frames": [
+          "prepare",
+          5
+        ],
+        "model_frames": 736,
+        "seed": 904239
+      }
+    },
+    "start": {
+      "class_type": "StartLoop",
+      "inputs": {
+        "mode": "simple",
+        "mode.num_iterations": [
+          "plan",
+          2
+        ],
+        "cache_iterations": false
+      },
+      "_meta": {
+        "title": "Native loop · one H3 window"
+      }
+    },
+    "window": {
+      "class_type": "H3RelayWindowInputs",
+      "inputs": {
+        "source": [
+          "scene",
+          0
+        ],
+        "window": [
+          "plan",
+          3
+        ],
+        "iteration_index": [
+          "start",
+          0
+        ],
+        "previous": [
+          "start",
+          4
+        ],
+        "reference_history": true,
+        "fps": 24,
+        "resize_anchor": true,
+        "history_audio_mode": "source",
+        "source_audio": [
+          "prepare",
+          1
+        ],
+        "mask": [
+          "expand_mask",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayWindowInputs"
+      }
+    },
+    "reference_conditioning": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "text_memory",
+          0
+        ],
+        "prompt": "Replace the selected person with the reference character. Preserve source performance, scene and audio timing.",
+        "width": [
+          "dimensions",
+          0
+        ],
+        "height": [
+          "dimensions",
+          1
+        ],
+        "length": [
+          "window",
+          8
+        ],
+        "ref_image_size": "match",
+        "ref_videos.ref_video_0": [
+          "window",
+          5
+        ],
+        "ref_images.ref_image_0": [
+          "reference",
+          0
+        ],
+        "vae": [
+          "video_vae",
+          0
+        ],
+        "audio_vae": [
+          "audio_vae",
+          0
+        ],
+        "ref_audios.ref_audio_0": [
+          "window",
+          6
+        ]
+      },
+      "_meta": {
+        "title": "Native H3 reference conditioning"
+      }
+    },
+    "history": {
+      "class_type": "H3RelayApplyHistory",
+      "inputs": {
+        "positive": [
+          "reference_conditioning",
+          0
+        ],
+        "latent": [
+          "reference_conditioning",
+          1
+        ],
+        "vae": [
+          "video_vae",
+          0
+        ],
+        "audio_vae": [
+          "audio_vae",
+          0
+        ],
+        "frames": [
+          "window",
+          3
+        ],
+        "history_frames": [
+          "window",
+          7
+        ],
+        "first_frame_guide": false,
+        "target_audio_guide": true,
+        "audio": [
+          "window",
+          4
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayApplyHistory"
+      }
+    },
+    "encode_source": {
+      "class_type": "VAEEncode",
+      "inputs": {
+        "pixels": [
+          "window",
+          0
+        ],
+        "vae": [
+          "video_vae",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAEEncode"
+      }
+    },
+    "edit_mask": {
+      "class_type": "H3RelayApplyEditMask",
+      "inputs": {
+        "latent": [
+          "history",
+          1
+        ],
+        "source_latent": [
+          "encode_source",
+          0
+        ],
+        "mask": [
+          "window",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayApplyEditMask"
+      }
+    },
+    "guide": {
+      "class_type": "MiniMaxH3AddGuide",
+      "inputs": {
+        "positive": [
+          "history",
+          0
+        ],
+        "latent": [
+          "edit_mask",
+          0
+        ],
+        "frame_idx": 0,
+        "audio_vae": [
+          "audio_vae",
+          0
+        ],
+        "audio": [
+          "window",
+          2
+        ],
+        "image": [
+          "32",
+          0
+        ],
+        "vae": [
+          "video_vae",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "Native target guide"
+      }
+    },
+    "sampling_memory": {
+      "class_type": "H3RelaySamplingMemory",
+      "inputs": {
+        "model": [
+          "adapter",
+          0
+        ],
+        "latent": [
+          "edit_mask",
+          0
+        ],
+        "conditioning": [
+          "guide",
+          0
+        ],
+        "activation_memory_gib": 17
+      },
+      "_meta": {
+        "title": "H3RelaySamplingMemory"
+      }
+    },
+    "noise": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": [
+          "window",
+          10
+        ]
+      },
+      "_meta": {
+        "title": "RandomNoise"
+      }
+    },
+    "guider": {
+      "class_type": "CFGGuider",
+      "inputs": {
+        "model": [
+          "sampling_memory",
+          0
+        ],
+        "positive": [
+          "guide",
+          0
+        ],
+        "negative": [
+          "guide",
+          0
+        ],
+        "cfg": 1
+      },
+      "_meta": {
+        "title": "CFGGuider"
+      }
+    },
+    "sampler": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "er_sde"
+      },
+      "_meta": {
+        "title": "KSamplerSelect"
+      }
+    },
+    "schedule": {
+      "class_type": "BasicScheduler",
+      "inputs": {
+        "model": [
+          "adapter",
+          0
+        ],
+        "scheduler": "normal",
+        "steps": 8,
+        "denoise": 1
+      },
+      "_meta": {
+        "title": "BasicScheduler"
+      }
+    },
+    "sample": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "noise",
+          0
+        ],
+        "guider": [
+          "guider",
+          0
+        ],
+        "sampler": [
+          "sampler",
+          0
+        ],
+        "sigmas": [
+          "schedule",
+          0
+        ],
+        "latent_image": [
+          "edit_mask",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "SamplerCustomAdvanced"
+      }
+    },
+    "separate": {
+      "class_type": "LTXVSeparateAVLatent",
+      "inputs": {
+        "av_latent": [
+          "sample",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "LTXVSeparateAVLatent"
+      }
+    },
+    "decode": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "separate",
+          0
+        ],
+        "vae": [
+          "video_vae",
+          0
+        ]
+      },
+      "_meta": {
+        "title": "VAEDecode"
+      }
+    },
+    "append": {
+      "class_type": "H3RelayAppendWindow",
+      "inputs": {
+        "frames": [
+          "decode",
+          0
+        ],
+        "window": [
+          "window",
+          12
+        ],
+        "previous": [
+          "start",
+          4
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayAppendWindow"
+      }
+    },
+    "end": {
+      "class_type": "EndLoop",
+      "inputs": {
+        "output_value": [
+          "append",
+          0
+        ],
+        "next_iteration_value": [
+          "append",
+          0
+        ],
+        "accumulate": false
+      },
+      "_meta": {
+        "title": "EndLoop"
+      }
+    },
+    "finish": {
+      "class_type": "H3RelayFinishWindows",
+      "inputs": {
+        "state": [
+          "end",
+          0
+        ],
+        "audio_mode": "source",
+        "source_audio": [
+          "prepare",
+          1
+        ]
+      },
+      "_meta": {
+        "title": "H3RelayFinishWindows"
+      }
+    },
+    "scene": {
+      "class_type": "VantaAkatzScene",
+      "inputs": {
+        "images": [
+          "prepare",
+          0
+        ],
+        "masks": [
+          "recover",
+          0
+        ],
+        "photo": [
+          "reference",
+          0
+        ],
+        "width": 1080,
+        "height": 1920,
+        "frames": 720
+      }
+    },
+    "vast_part_0": {
+      "class_type": "VantaStoreSegment",
+      "inputs": {
+        "images": [
+          "1015",
+          0
+        ],
+        "next_start": 0,
+        "start_frame": 0,
+        "frame_count": 720
+      }
+    }
+  },
+  "spec": {
+    "revision": "akatz-v1.5-relay-e-single.2+vast-rife60.1",
+    "directE": true,
+    "photoGrid": true,
+    "width": 1080,
+    "height": 1920,
+    "nativeWidth": 1088,
+    "nativeHeight": 1920,
+    "padLeft": 4,
+    "padTop": 0,
+    "pixelFormat": "yuv420p",
+    "photoWidth": 1152,
+    "photoHeight": 2048,
+    "native1080": true,
+    "sourceWidth": 96,
+    "sourceHeight": 128,
+    "driverWidth": 96,
+    "driverHeight": 128,
+    "frames": 720,
+    "hasAudio": true,
+    "duration": 30,
+    "outputFrames": 1800,
+    "fps": 60,
+    "h3Segments": 1,
+    "peakFrames": 736,
+    "h3ModelFrames": 736,
+    "h3Padding": 16,
+    "motionBytes": 1745546848,
+    "originalE": true,
+    "guideFrames": [],
+    "driverContentWidth": 96,
+    "driverContentHeight": 128,
+    "classMarket": true,
+    "eProfile": "e-single-1",
+    "sceneGuide": "photo-scene-workflow-v1"
+  },
+  "models": [
+    "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "vae/minimax_h3_video_vae_fp16.safetensors",
+    "vae/minimax_h3_audio_vae_fp32.safetensors",
+    "loras/minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors",
+    "loras/h3-v2-challenge-eval-20261013/v2-1000.safetensors",
+    "checkpoints/sam3.1_multiplex_fp16.safetensors"
+  ],
+  "memoryProfile": true
+}

@@ -21,6 +21,8 @@ const raw = readFileSync(new URL('./relay/H3-Character-Swap-Relay-V2.api.json', 
 export const graphHash='d128d297ecb2696d9560a6eaffec261f29eb502b31c08288dc34d517f65bc476';
 if (createHash('sha256').update(raw).digest('hex')!==graphHash) throw Error('Graf resmi Akatz Relay berubah.');
 const official=JSON.parse(raw);
+// Only expose a fresh copy of the hash-checked upstream Character Swap.
+export const akatzTemplate=()=>structuredClone(official);
 const rife=JSON.parse(readFileSync(new URL('../workflows/rife60-api.json',import.meta.url)))['2'].inputs;
 export const samModel={
   path:'checkpoints/sam3.1_multiplex_fp16.safetensors',

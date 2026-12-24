@@ -79,3 +79,87 @@ def prepare(mode, source, frames, dimensions=None):
                 raise ValueError('Gerak orang pada video tidak terbaca.')
             output.replace(video)
             _ready = (config, video, _signature(video))
+
+
+class VantaAkatzSinglePlan:
+    """One H3 window on the E grid. No overlap, continuation or 362-frame clamp."""
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'source_frames': ('INT', {'min': 6, 'max': 3592}),
+                             'model_frames': ('INT', {'min': 22, 'max': 3592}),
+                             'seed': ('INT', {'min': 0, 'max': 2**64-1})}}
+
+    RETURN_TYPES = ('H3_RELAY_WINDOW', 'STRING', 'INT', 'H3_RELAY_WINDOWS')
+    OUTPUT_IS_LIST = (True, False, False, False)
+    FUNCTION = 'plan'
+    CATEGORY = 'Vanta'
+
+    def plan(self, source_frames, model_frames, seed):
+        n = source_frames
+        if not 6 <= n <= 3592 or model_frames != 5 + 17 * ((n - 5 + 16) // 17):
+            raise ValueError('Durasi satu segmen tidak sesuai dengan video.')
+        entry = dict(contract='h3-relay-window-v2', schedule='adaptive', seed=seed, index=0,
+                     source_frames=n, source_start=0, source_end_exclusive=n,
+                     window_frames=model_frames, padded_tail_frames=model_frames-n,
+                     history_frames=0, history_start=None, history_end_exclusive=None,
+                     initial_history_frames=0, discarded_overlap=0, delivered_frames=n)
+        windows = [entry]
+        return windows, json.dumps(dict(contract=entry['contract'], fps=24, windows=windows)), 1, {'windows': windows}
+
+
+class VantaAkatzScene:
+    """Re-use Akatz's tracked person; E supplies the photo plate and camera transform."""
+    @classmethod
+    def INPUT_TYPES(cls):
+        dim = ('INT', {'min': 64, 'max': 8192})
+        return {'required': {'images': ('IMAGE',), 'masks': ('MASK',), 'photo': ('IMAGE',),
+                             'width': dim, 'height': dim, 'frames': ('INT', {'min': 6, 'max': 3592})}}
+
+    RETURN_TYPES = ('IMAGE',)
+    FUNCTION = 'compose'
+    CATEGORY = 'Vanta'
+
+    def compose(self, images, masks, photo, width, height, frames):
+        import numpy as np
+        import torch
+        from contextlib import ExitStack
+        from .single_scene import Camera, clean_plate, composite, person_models, reduced, cv
+        w, h = width, height
+        W, H = ((d+31)//32*32 for d in (w, h))
+        if (tuple(images.shape) != (frames, H, W, 3) or tuple(masks.shape) != (frames, H, W)
+                or len(photo) != 1 or photo.shape[-1] != 3):
+            raise ValueError('Kanvas, durasi atau mask Akatz tidak sesuai.')
+        x, y = (W-w)//2, (H-h)//2
+
+        def rgb8(tensor):
+            return np.rint(tensor.detach().cpu().numpy().clip(0, 1) * 255).astype(np.uint8)
+
+        vendor = str(_ROOT / 'guide_packages')
+        if vendor not in sys.path:
+            sys.path.append(vendor)
+        with ExitStack() as stack:
+            stack.callback(cv.setNumThreads, cv.getNumThreads())
+            cv.setNumThreads(2)
+            original = rgb8(photo[0])
+            mask = person_models(stack, _ROOT, photo_only=True)
+            plate = clean_plate(original, mask(reduced(original)), w, h)
+            del original
+            camera = Camera()
+            # Never mutate a shared input. The independent expanded mask is
+            # still consumed by the official latent branch on this same grid.
+            output = torch.empty_like(images, device='cpu')
+            for i in range(frames):
+                frame = rgb8(images[i, y:y+h, x:x+w])
+                prob = masks[i, y:y+h, x:x+w].detach().cpu().float().numpy()
+                if not np.isfinite(prob).all() or not (prob > .5).any():
+                    raise ValueError(f'Mask subjek Akatz kosong pada frame {i}.')
+                small = reduced(frame)
+                matrix = camera.update(small, cv.resize(prob, small.shape[1::-1], interpolation=cv.INTER_AREA))
+                # Camera tracks on a reduced image. Map that transform to the
+                # full mask coordinates expected by E's compositor.
+                scale = np.diag([w/small.shape[1], h/small.shape[0], 1.])
+                rgb = composite(plate, frame, prob, scale @ matrix @ np.linalg.inv(scale))
+                if x or y or W != w or H != h:
+                    rgb = cv.copyMakeBorder(rgb, y, H-h-y, x, W-w-x, cv.BORDER_REPLICATE)
+                np.multiply(rgb, 1/255, out=output[i].numpy(), dtype=np.float32)
+            return (output,)
