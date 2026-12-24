@@ -7,13 +7,14 @@
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
   const nativeTitle='Alissonerdx · Motion Transfer v1.0 · Native Guide Latents (uji coba)';
-  const usesNative=job=>job?.spec?.revision==='akatz-alissonerdx-native.1+vast-rife60.1' &&
+  const nativeVersion='akatz-alissonerdx-native.2+vast-rife60.1';
+  const usesNative=job=>[nativeVersion,'akatz-alissonerdx-native.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='alissonerdx-native-v1' && job.spec.h3Segments===1;
   const usesSingle=job=>job?.spec?.revision==='akatz-v1.5-texture-e-single.1+vast-rife60.1' &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
-  const currentMotion=job=>usesNative(job)||usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const currentMotion=job=>(usesNative(job)&&(job.started||job.spec.revision===nativeVersion))||usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
@@ -268,6 +269,7 @@
     for(const key of ['Selection','GpuName','Specs','Hardware','LeaseNote','QuoteAge'])el(key).replaceChildren();
   }
   const searchTime=new Intl.DateTimeFormat('id-ID',{timeZone:'Asia/Jakarta',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+  const memoryWarning=limit=>limit?' Alissonerdx pernah kehabisan memori pada beban setara atau lebih ringan. Kelas '+number(limit)+' GB ke bawah diblokir.':'';
   function showSearchResult(job,previous){
     const time=searchTime.format(job.created)+' WIB';
     let result='Pencarian selesai pukul '+time+'. Pilih kelas VRAM untuk melanjutkan.';
@@ -282,7 +284,7 @@
         'Mesin dan tarif yang ditampilkan masih sama.';
       result='Diperbarui pukul '+time+'. '+summary;
     }
-    message('Feedback',result);
+    message('Feedback',result+memoryWarning(job.offer?.comparison?.nativeFailedClass));
     el('Feedback').setAttribute('data-checked','');
     el('Feedback').scrollIntoView({block:'nearest'});
   }
@@ -353,7 +355,7 @@
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
       el('LeaseNote').textContent=(usesNative(job)?
-        'Alissonerdx masih dalam uji coba. Video diproses utuh tanpa dibagi atau diulang otomatis. Waktu sewa tetap ditagih jika memori habis. ':usesSingle(job)?
+        'Alissonerdx memproses video utuh dalam satu segmen.'+memoryWarning(o.comparison?.nativeFailedClass)+' Penghematan memori bisa menambah waktu sewa. Jika memori habis, waktu terpakai tetap ditagih dan Vanta tidak mencoba ulang otomatis. ':usesSingle(job)?
         'E Satu Segmen masih dalam uji coba. Jika VRAM kurang, proses bisa gagal dan waktu sewa tetap ditagih. Vanta tidak akan membagi video atau mencoba ulang otomatis. ':'')+
         (o.comparison?.toolRiskAt?
         'Mesin ini sudah dua kali gagal memasang alat sistem. Biaya sewa tetap berjalan selama persiapan. ':'')+
@@ -438,7 +440,7 @@
       summary='Dari '+number(received)+' penawaran yang diperiksa, belum ada yang memenuhi syarat.';
     else if(received===0)
       summary='Vast.ai belum mengirim penawaran untuk pencarian ini.';
-    message('Feedback',(partial?'Hasil sebagian. ':'')+summary+' GPU belum disewa.',partial);
+    message('Feedback',(partial?'Hasil sebagian. ':'')+summary+memoryWarning(result.availability?.nativeFailedClass)+' GPU belum disewa.',partial);
     if(received>0 && !near){
       const reasons={transfer:'tanpa konfirmasi transfer gratis',hardware:'tidak memenuhi spesifikasi mesin',
         network:'tidak memenuhi syarat jaringan',disk:'belum terkonfirmasi punya ruang disk '+(result.photoTarget?.requirements?.diskGB ?? 140)+' GB',

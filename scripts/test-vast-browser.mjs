@@ -108,13 +108,15 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   const provider={search:async(spec,cap)=>{
     marketReads++;
     assert.equal(cap,Infinity);
-    const rows=miss?[]:listings.map(row=>offerInfo(row,spec)).filter(Boolean);
+    const rows=miss?[]:listings.map(row=>offerInfo(row,spec)).filter(Boolean)
+      .filter(o=>req.body.photoMotion!=='alissonerdx' || o.vramClass>32);
     rows.audit=audit || {received:listings.length,compatible:rows.length};
     return rows;
   }};
   const maxMinutes=req.body.maxMinutes;
   const result=await findGpuOptions(provider,spec,null,maxMinutes);
   if(!result.offer)return res.json({...result,state:'no_match',maxMinutes,photoTarget:spec});
+  if(req.body.photoMotion==='alissonerdx')result.offer.comparison.nativeFailedClass=32;
   if(toolHistory && result.offer)Object.assign(result.choices.find(o=>o.vramClass===24).comparison,toolHistory);
   const job={id:'offer-'+(quotes.length+1),pricing:PRICING_POLICY,sourceId:src.id,mediaExpires:src.expires,
     maxHour:null,maxMinutes,autoExtend:true,state:'quoted',expires:Date.now()+300000,quoteVersion:1,spec,...result};
@@ -370,7 +372,7 @@ try{
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   miss=false;
   audit={received:listings.length,compatible:5,incomplete:true,failed:1};
-  async function scanMarket(duration=60){
+  async function scanMarket(duration=60,expected){
     const previous=marketReads;
     const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
     await search.click();
@@ -381,7 +383,7 @@ try{
     await page.locator('#vastSearch:enabled').waitFor();
     assert.equal(marketReads,previous+1,'Every click must fetch current offers');
     assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
-      [['16','61'],['24','42'],['32','43'],['80','44']]);
+      expected??[['16','61'],['24','42'],['32','43'],['80','44']]);
     assert.equal(await page.locator('#vastList input:checked').count(),0);
     assert.ok(await generate.isHidden());
     assert.equal(await search.innerText(),'Perbarui penawaran');
@@ -793,16 +795,17 @@ try{
   assert.ok(await generate.isHidden());
   assert.ok(await time.isHidden());
   assert.match(await page.locator('#vastGuideHint').innerText(),/Pose awal.*video/);
-  await scanMarket();
+  await scanMarket(60,[['80','44']]);
+  assert.match(await page.locator('#vastFeedback').textContent(),/32 GB ke bawah diblokir/);
   assert.equal(quotes.at(-1).spec.eProfile,'alissonerdx-native-v1');
-  await choose(24);
+  await choose(80);
   assert.match(await page.locator('#vastHardware').textContent(),/Alissonerdx.*Native Guide Latents.*1 segmen · 8 langkah.*Frame pertama video/s);
-  assert.match(await page.locator('#vastLeaseNote').textContent(),/Alissonerdx.*memori/);
+  assert.match(await page.locator('#vastLeaseNote').textContent(),/Alissonerdx.*32 GB ke bawah diblokir.*memori/);
   await page.reload();
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'alissonerdx');
   assert.equal(await page.locator('#vastList input:checked').count(),0);
-  await choose(24);
+  await choose(80);
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,priorGenerateRequests);
   // Inspect the browser payload at the localhost boundary. No provider request.

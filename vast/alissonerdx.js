@@ -10,8 +10,8 @@ import {textureDelivery, revision as sourceRevision} from './original-e.js';
 import {layoutFor, connected} from './texture-e.js';
 import {readFileSync} from 'node:fs';
 
-export const nativeProfile='alissonerdx-native-v1';
-export const nativeRevision='akatz-alissonerdx-native.1+vast-rife60.1';
+import {nativeProfile,nativeRevision} from './native-memory.js';
+export {nativeProfile,nativeRevision};
 const release='5da7d6851a8f333e045f11ef6664cac3a544a82d';
 const turbo='minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors';
 const transfer='minimax_h3_motion_transfer_v1.0_ref2va.safetensors';
@@ -82,6 +82,7 @@ function compile(inputs){
     58:node('ModelAttentionBackend',{model:link(9),attention:'comfy kitchen attention'}),
     64:node('LoraLoaderModelOnly',{model:link(58),lora_name:turbo,strength_model:1}),
     586:node('LoraLoaderModelOnly',{model:link(64),lora_name:transfer,strength_model:1}),
+    native_memory:node('VantaNativeH3Memory',{model:link(586)}),
     349:node('LoadImage',{image:'photo.png'}),
     866:node('ResizeImageMaskNode',{input:link(349),resize_type:'scale total pixels',
       'resize_type.megapixels':1,scale_method:'lanczos'}),
@@ -100,10 +101,10 @@ function compile(inputs){
     289:node('EmptyMiniMaxH3LatentAV',{width,height,length}),
     81:node('MiniMaxH3AddGuide',{positive:link(400),latent:link(289),vae:link(3),
       image:link(padding?924:320),frame_idx:0,...(hasAudio?{audio_vae:link(29),audio:link(863)}:{})}),
-    11:node('CFGGuider',{model:link(586),positive:link(81),negative:link(81),cfg:1}),
+    11:node('CFGGuider',{model:link('native_memory'),positive:link(81),negative:link(81),cfg:1}),
     13:node('RandomNoise',{noise_seed:42}),
     15:node('KSamplerSelect',{sampler_name:'euler'}),
-    181:node('BasicScheduler',{model:link(586),scheduler:'simple',steps:8,denoise:1}),
+    181:node('BasicScheduler',{model:link('native_memory'),scheduler:'simple',steps:8,denoise:1}),
     14:node('SamplerCustomAdvanced',{noise:link(13),guider:link(11),sampler:link(15),sigmas:link(181),latent_image:link(289)}),
     22:node('LTXVSeparateAVLatent',{av_latent:link(14)}),
     45:node('VAEDecode',{samples:link(22),vae:link(3)}),
