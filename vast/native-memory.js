@@ -1,11 +1,12 @@
 // Only the dense Alissonerdx graph packs a full-length guide AND a target.
 export const nativeProfile='alissonerdx-native-v1';
 export const previousNative='akatz-alissonerdx-native.1+vast-rife60.1';
-export const nativeRevision='akatz-alissonerdx-native.2+vast-rife60.1';
-export const nativeRevisions=[previousNative,nativeRevision];
+export const motionTransferRevision='akatz-alissonerdx-native.2+vast-rife60.1';
+export const nativeRevision='akatz-alissonerdx-swap-v1.1-native.1+vast-rife60.1';
+export const nativeRevisions=[previousNative,motionTransferRevision,nativeRevision];
 
 // Preserve memory sampling for the smaller canvas without marking it as 1080p.
-export const tracksMemory=s=>s?.native1080 || (s?.revision===nativeRevision && s.nativeResolution===768);
+export const tracksMemory=s=>s?.native1080 || (nativeRevisions.includes(s?.revision) && s.nativeResolution===768);
 
 export function nativeRows(s){
   if(!nativeRevisions.includes(s?.revision))return 0;
@@ -15,11 +16,13 @@ export function nativeRows(s){
 }
 
 // Necessary, never sufficient. Count just the two visual streams in the
-// pinned Ref2VA checkpoint. BF16 residual, reassembled heads and one QKV
-// group coexist. Excludes weights, reference image, text, audio and scratch.
+// pinned Ref2VA checkpoint. During the full QKV projection the BF16
+// residual, modulated input and all 56 heads coexist. Excludes weights,
+// reference image, text, audio and scratch. Keep historical planning separate.
 export function nativeMinimumMB(s){
   const n=nativeRows(s);
-  return Math.ceil(n*(5376+56*128+3*8*128)*2/2**20)+1024; // worker reserve
+  const columns=s?.revision===nativeRevision ? 5376+5376+3*56*128 : 5376+56*128+3*8*128;
+  return Math.ceil(n*columns*2/2**20)+1024; // worker reserve
 }
 
 // A different listing or host in a failed class does not make more memory.
