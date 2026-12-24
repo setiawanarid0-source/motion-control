@@ -4,6 +4,9 @@ export const previousNative='akatz-alissonerdx-native.1+vast-rife60.1';
 export const nativeRevision='akatz-alissonerdx-native.2+vast-rife60.1';
 export const nativeRevisions=[previousNative,nativeRevision];
 
+// Preserve memory sampling for the smaller canvas without marking it as 1080p.
+export const tracksMemory=s=>s?.native1080 || (s?.revision===nativeRevision && s.nativeResolution===768);
+
 export function nativeRows(s){
   if(!nativeRevisions.includes(s?.revision))return 0;
   const {nativeWidth:w,nativeHeight:h,h3ModelFrames:f}=s;

@@ -299,12 +299,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
       photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
     if((photoMotion!==undefined || profile===nativeProfile || profile===singleProfile || profile===motionTrialProfile || profile===fl2vaProfile) && photoMotion!==guideFor(profile))
       throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
+    const {nativeResolution}=req.body;
+    if(nativeResolution!==undefined && (profile!==nativeProfile || ![768,1080].includes(nativeResolution)))
+      throw bad('Pilihan 768p dan 1080p hanya tersedia untuk Alissonerdx.',400);
     const staged=await planFor(src);
     const {anchorFrame}=req.body;
     if(anchorFrame!==undefined && (profile!==fl2vaProfile || !Number.isSafeInteger(anchorFrame) ||
         anchorFrame<0 || anchorFrame>=staged.spec.frames))
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
-    const {spec,graph}=profile===nativeProfile?nativeQuote(staged):
+    const {spec,graph}=profile===nativeProfile?nativeQuote(staged,nativeResolution):
       profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
     // Quotes use the staged metadata only. The input node creates
@@ -339,6 +342,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
+      // Requests from older pages have no size. They can only confirm the
+      // original 1080p offers. Never change a graph at confirmation time.
+      const {nativeResolution=1080}=req.body;
+      if(guide==='alissonerdx'?nativeResolution!==(selected.spec.nativeResolution??1080):req.body.nativeResolution!==undefined)
+        throw bad('Resolusi berubah. Cari GPU lagi dengan referensi tersimpan.',409);
       if(guide==='alissonerdx' && (req.body.anchorFrame!==undefined || selected.motionClip))
         throw bad('Panduan Alissonerdx harus memakai video asli dari awal. Cari GPU lagi.',409);
       if(guide==='single' && selected.spec.sceneGuide!==sceneVersion)
@@ -432,6 +440,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const j=req.vastJob, manifest=runtime.get(j), toRun=manifest.graph;
     // Record what was actually served to the worker, without media or prompts.
     if(watch && j.spec.revision===nativeRevision)console.info('Vanta Alissonerdx manifest',JSON.stringify({
+      output:[toRun.crop.inputs.width,toRun.crop.inputs.height],canvas:[toRun[289].inputs.width,toRun[289].inputs.height],
       job:j.id.slice(0,8),revision:j.spec.revision,frames:j.spec.frames,modelFrames:toRun[289].inputs.length,
       guide:toRun[81].inputs.image[0],audio:!!toRun[81].inputs.audio,outputFrames:toRun[490].inputs.output_frames,
       steps:toRun[181].inputs.steps,seed:toRun[13].inputs.noise_seed,models:manifest.models.length}));

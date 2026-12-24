@@ -75,6 +75,8 @@ function checkTerms(body){
   assert.equal(body.workflow,'akatz');
   assert.equal(body.classMarket,true);
   assert.equal(body.autoExtend,true);
+  if(body.photoMotion==='alissonerdx')assert.ok([768,1080].includes(body.nativeResolution));
+  else assert.equal(body.nativeResolution,undefined);
   for(const key of ['maxBudget','maxHour','role','resolution','recent'])assert.ok(!Object.hasOwn(body,key),key);
 }
 let releaseCheck;
@@ -104,7 +106,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
   if(req.body.photoMotion==='alissonerdx'){
     assert.equal(req.body.anchorFrame,undefined);
-    Object.assign(spec,nativeQuote(texturePlan({...spec,hasAudio:true})).spec);
+    Object.assign(spec,nativeQuote(texturePlan({...spec,hasAudio:true}),req.body.nativeResolution).spec);
   }
   spec.requirements=photoRequirements(spec);
   const blocked=req.body.photoMotion==='alissonerdx'?failedNativeClass(spec,[{
@@ -796,8 +798,13 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,priorGenerateRequests);
   const time=page.locator('#vastPoseTime');
+  const resolution=page.locator('#vastResolution');
+  assert.ok(await resolution.isHidden());
   assert.ok(await time.isHidden());
   await guide.selectOption('alissonerdx');
+  assert.ok(await resolution.isVisible());
+  assert.equal(await resolution.inputValue(),'1080');
+  assert.deepEqual(await resolution.locator('option').allTextContents(),['1080p','768p']);
   assert.ok(await generate.isHidden());
   assert.ok(await time.isHidden());
   assert.match(await page.locator('#vastGuideHint').innerText(),/Pose awal.*video/);
@@ -812,9 +819,29 @@ try{
   assert.doesNotMatch(await page.locator('#vastFeedback').textContent(),/diblokir/);
   await choose(32);
   assert.doesNotMatch(await page.locator('#vastLeaseNote').textContent(),/diblokir/);
+  const scansBeforeChange=marketReads;
+  await resolution.selectOption('768');
+  assert.equal(await offers.count(),0);
+  assert.ok(await generate.isHidden());
+  assert.match(await page.locator('#vastPhotoTarget').innerText(),/768 × 1366 .*RIFE 60 FPS/);
+  assert.match(await vast.textContent(),/Alissonerdx · 768p native/);
+  assert.equal(marketReads,scansBeforeChange);
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.nativeResolution,768);
+  assert.match(await page.locator('#vastList label').filter({hasText:'16 GB VRAM'}).innerText(),/768p.*VRAM 16 GB/);
+  await choose(24);
+  assert.match(await page.locator('#vastHardware').textContent(),/768p.*768 × 1376.*1 segmen/s);
+  await resolution.selectOption('1080');
+  assert.ok(await generate.isHidden());
+  assert.equal(await offers.count(),0);
+  assert.match(await page.locator('#vastPhotoTarget').innerText(),/1080 × 1920/);
+  await resolution.selectOption('768');
+  await scanMarket();
   await page.reload();
   await offers.first().waitFor();
   assert.equal(await guide.inputValue(),'alissonerdx');
+  assert.equal(await resolution.inputValue(),'768');
+  assert.match(await page.locator('#vastPhotoTarget').innerText(),/768 × 1366/);
   assert.equal(await page.locator('#vastList input:checked').count(),0);
   await choose(32);
   assert.equal(uploads.length,2);
@@ -830,10 +857,14 @@ try{
   await generate.click();
   await page.getByText(/Akhir simulasi lokal/).first().waitFor();
   assert.equal(payload.photoMotion,'alissonerdx');
+  assert.equal(payload.nativeResolution,768);
   assert.equal(payload.anchorFrame,undefined);
   assert.equal(payload.quoteVersion,nativeOffer.quoteVersion);
   assert.equal(generationRequests,priorGenerateRequests);
   await guide.selectOption('fl2va');
+  assert.ok(await resolution.isHidden());
+  assert.match(await page.locator('#vastPhotoTarget').innerText(),/1080 × 1920/);
+  assert.match(await vast.textContent(),/Turbo8 Tekstur E · 1080p native/);
   assert.ok(await generate.isHidden());
   assert.ok(await time.isVisible());
   assert.equal(await time.inputValue(),'0');

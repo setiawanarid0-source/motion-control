@@ -1,4 +1,5 @@
 import {failureType} from './performance.js';
+import {tracksMemory} from './native-memory.js';
 import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-motion.js';
 
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
@@ -249,7 +250,7 @@ export function estimateOffer(offer, spec, history=[]) {
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
   // A sample is evidence of a successful class, never a capacity ceiling.
   // Restrict OOM suppression to a matching card, host and render shape.
-  const matches=spec.native1080?history.filter(j=>j.offer?.name===offer.name &&
+  const matches=tracksMemory(spec)?history.filter(j=>j.offer?.name===offer.name &&
     j.offer.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
     Math.floor((j.offer.vram??0)+.5)===Math.floor(offer.vram+.5) &&
     j.spec?.nativeWidth===spec.nativeWidth && j.spec.nativeHeight===spec.nativeHeight &&
@@ -257,7 +258,7 @@ export function estimateOffer(offer, spec, history=[]) {
     j.spec.photoWidth===spec.photoWidth && j.spec.photoHeight===spec.photoHeight):[];
   const proven=matches.filter(j=>j.verified && j.state==='done');
   const peaks=proven.flatMap(j=>j.sampledMiB?.h3??[]).filter(positive);
-  const memory=spec.native1080?{
+  const memory=tracksMemory(spec)?{
     successes:proven.length,observedMiB:peaks.length?Math.max(...peaks):null,
     failed:matches.some(j=>sameHost(j)&&failureType(j)==='vram'&&
       j.started>proven.filter(sameHost).reduce((t,p)=>Math.max(t,p.started),0))}:null;
