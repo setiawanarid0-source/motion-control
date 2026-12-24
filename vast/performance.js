@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {nativeRevisions} from './native-memory.js';
+import {nativeRevisions,tracksMemory} from './native-memory.js';
 import {startupText} from './startup.js';
 
 // Original E jobs carried no revision. Unrelated recipes must not train Akatz.
@@ -62,14 +62,15 @@ function sample(j) {
   };
   return {started:j.started,state:j.state,verified,failure,phaseMs,
     ...(preparation?{preparation}:{}),
-    ...(s.native1080 && j.sampledMiB?{sampledMiB:j.sampledMiB}:{}),
+    ...(tracksMemory(s) && j.sampledMiB?{sampledMiB:j.sampledMiB}:{}),
     ...(elapsed?{releaseMs:Math.max(0,j.releasedAt-j.started-elapsed)}:{}),
     ...(failure==='timeout'?{leaseExpired:true,deadline:j.deadline}:{}),
     spec:{width:s.width,height:s.height,frames:s.frames,
       ...(legacyRife60?{legacyRife60:true}:{}),
       ...(typeof s.revision==='string' && /^[a-zA-Z0-9.+_-]{1,120}$/.test(s.revision)?{revision:s.revision}:{}),
       ...(positive(s.h3ModelFrames)?{h3ModelFrames:s.h3ModelFrames}:{}),
-      ...(s.native1080?{native1080:true,peakFrames:s.peakFrames,photoWidth:s.photoWidth,photoHeight:s.photoHeight}:{}),
+      ...(tracksMemory(s)?{native1080:!!s.native1080,peakFrames:s.peakFrames,photoWidth:s.photoWidth,photoHeight:s.photoHeight,
+        ...(!s.native1080?{nativeResolution:s.nativeResolution}:{})}:{}),
       ...(s.directE?{directE:true}:{}),
       ...(s.photoGrid?{photoGrid:true,nativeWidth:s.nativeWidth,nativeHeight:s.nativeHeight}:{}),
       ...(positive(s.motionBytes)?{motionBytes:s.motionBytes,h3Segments:s.h3Segments}:{}),

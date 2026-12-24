@@ -1,5 +1,5 @@
 import {revision} from './workflow.js';
-import {nativeRevision,nativeProfile,previousNative,failedNativeClass,nativeRows} from './native-memory.js';
+import {nativeRevision,nativeProfile,previousNative,failedNativeClass,nativeRows,tracksMemory} from './native-memory.js';
 import {singleRevision,singleProfile} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
@@ -53,7 +53,7 @@ function usageSample(raw,count,at) {
 
 // Observed device use, not an allocation requirement. No filenames or IDs.
 function sampledMemory(j,report){
-  if(!j.spec?.native1080 || !report?.sampledMiB)return {};
+  if(!tracksMemory(j.spec) || !report?.sampledMiB)return {};
   const sampledMiB={...j.sampledMiB};
   for(const key of ['setup','pose','h3','decode','rife']){
     const values=report.sampledMiB[key];

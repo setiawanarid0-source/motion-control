@@ -8,6 +8,7 @@ import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {models, photoEncoderBytes} from './workflow.js';
 import {textureDelivery, revision as sourceRevision} from './original-e.js';
 import {layoutFor, connected} from './texture-e.js';
+import {photoLayout} from './photo-grid.js';
 import {readFileSync} from 'node:fs';
 
 import {nativeProfile,nativeRevision} from './native-memory.js';
@@ -61,8 +62,18 @@ function promptImage(id,w,h,size){
   return node('ImageScale',{image:link(id),width:snap(w),height:snap(h),upscale_method:'lanczos',crop:'disabled'});
 }
 
-function compile(inputs){
+function compile(inputs,nativeResolution=1080){
+  if(nativeResolution!==768 && nativeResolution!==1080)throw invalid();
   const {spec:base}=layoutFor(inputs,sourceRevision);
+  // Never scale an already rounded 1080p canvas or the cached upload. Match
+  // the original aspect policy, including the fallback for ratios above 2:1.
+  if(nativeResolution===768){
+    const {photoWidth:w,photoHeight:h}=base;
+    const short=Math.min(w,h),long=Math.max(w,h);
+    const edge=2*Math.round((long<=2*short?long/short:16/9)*nativeResolution/2);
+    const target=w>h?photoLayout(edge,nativeResolution):photoLayout(nativeResolution,edge);
+    Object.assign(base,target,{native1080:false,nativeResolution});
+  }
   const {frames:n,nativeWidth:width,nativeHeight:height,hasAudio}=base;
   const length=h3ModelFrames(n),padding=length-n;
   // Fit the entire driving frame in the same spatial grid as AddGuide.
@@ -125,15 +136,15 @@ function compile(inputs){
   return {spec,graph:g};
 }
 
-export function nativeQuote(staged){
+export function nativeQuote(staged,nativeResolution){
   if(staged.spec.eProfile!==undefined)throw invalid();
   textureDelivery(staged.graph,staged.spec);
-  const {graph,spec}=compile(staged.spec);
+  const {graph,spec}=compile(staged.spec,nativeResolution);
   for(const key of ['inputBytes','photoName','videoName'])if(staged.spec[key]!==undefined)spec[key]=staged.spec[key];
   return {graph,spec};
 }
 export function nativeDelivery(graph,spec,smallGpu=false){
-  const expected=compile(spec);
+  const expected=compile(spec,spec.nativeResolution);
   if(['samBytes','sceneGuide','motionGuide','anchorFrame','visualProfile'].some(k=>spec[k]!=null) ||
     Object.entries(expected.spec).some(([k,v])=>!equal(spec[k],v)) || !equal(graph,expected.graph))throw invalid();
   if(smallGpu)expected.graph[490].inputs.batch_size=1;

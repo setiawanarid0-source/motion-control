@@ -1702,7 +1702,8 @@ def run_job():
             except requests.RequestException:
                 pass
         marker.touch()
-        if manifest.get('spec',{}).get('native1080'):
+        spec = manifest.get('spec', {})
+        if spec.get('native1080') or (spec.get('eProfile') == 'alissonerdx-native-v1' and spec.get('nativeResolution') == 768):
             stop_sample = threading.Event()
             threading.Thread(target=sample_memory,args=(stop_sample,),daemon=True).start()
             try:
