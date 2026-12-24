@@ -161,7 +161,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const readGB=spec.motionBytes ? Math.ceil(weightsGB(spec)*10)/10 : relayWeightsGB;
   const target=work(spec);
   // A single full timeline has no measured continuation or overlap time.
-  if(spec.eProfile==='e-single-1')history=history.filter(j=>j.spec?.revision===spec.revision);
+  if(['e-single-1','alissonerdx-native-v1'].includes(spec.eProfile))history=history.filter(j=>j.spec?.revision===spec.revision);
   const peers=phaseHistory(history,offer,spec);
   // Do not treat measurements from RGB editing as pose-control measurements.
   history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes &&
@@ -299,7 +299,7 @@ export function liveForecast(job, phases, now) {
     return null;
   const spent=now-job.started, handoff=o.deliveryMinutes*minute, render=o.renderMinutes*minute;
   const tail=(o.estimate?.tailMinutes ?? (o.estimate?.rife-(o.estimate?.overlap||0)))*minute;
-  const windowLength=['e-fl2va-1','e-single-1'].includes(spec?.eProfile)?spec.peakFrames:windowFrames;
+  const windowLength=['e-fl2va-1','e-single-1','alissonerdx-native-v1'].includes(spec?.eProfile)?spec.peakFrames:windowFrames;
   let left, basis='plan';
   if(state==='setup'){
     left=o.setupMinutes*minute-spent;

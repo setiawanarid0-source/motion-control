@@ -1104,7 +1104,8 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
+import {nativeRevision,nativeProfile,nativeQuote,nativeDelivery,nativeModels} from '../vast/alissonerdx.js';
+for(const photoMotion of [false,true,'shape','motion','fl2va','single','alissonerdx'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file,open:async key=>({body:Readable.from([key])})};
@@ -1141,7 +1142,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
-  const trial=photoMotion==='motion',single=photoMotion==='single';
+  const trial=photoMotion==='motion',single=photoMotion==='single',native=photoMotion==='alissonerdx';
   assert.equal(first.spec.visualProfile,!photoMotion||trial||single?'e-visual-1':undefined);
   assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
@@ -1154,7 +1155,16 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     assert.equal(first.spec.eProfile,singleProfile);
     assert.equal((await order({anchorFrame:0})).status,409);
   }
-  for(const wrong of [true,false,'shape','motion','fl2va','single','invalid'].filter(v=>v!==photoMotion))
+  if(native){
+    assert.equal(first.spec.revision,nativeRevision);
+    assert.equal(first.spec.eProfile,nativeProfile);
+    assert.equal((await order({anchorFrame:0})).status,409);
+    const held=studio.jobs.get(first.id), spec=held.spec;
+    studio.jobs.save(held,{spec:{...spec,h3Segments:2}});
+    assert.equal((await order()).status,410);
+    studio.jobs.save(held,{spec});
+  }
+  for(const wrong of [true,false,'shape','motion','fl2va','single','alissonerdx','invalid'].filter(v=>v!==photoMotion))
     assert.equal((await order({photoMotion:wrong})).status,409);
   if(photoMotion)assert.equal((await order({photoMotion:undefined})).status,409);
   assert.deepEqual(rentals,[]);
@@ -1203,7 +1213,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.video.sha256,hash('video'));
   assert.equal(manifest.photo.sha256,hash('photo'));
-  if(pika||single){
+  if(pika||single||native){
     const response=await fetch(base+'/w/'+first.id+'/video',{headers:{Authorization:'Bearer '+token}});
     assert.equal(await response.text(),'video');
     assert.equal(downloads,0);
@@ -1216,11 +1226,11 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   }
   assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
   assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
-  const expected=single?singleQuote({graph,spec}):pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
+  const expected=native?nativeQuote({graph,spec}):single?singleQuote({graph,spec}):pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
-  assert.deepEqual(manifest.graph,(single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
-  assert.deepEqual(manifest.models,pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+  assert.deepEqual(manifest.graph,(native?nativeDelivery:single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
+  assert.deepEqual(manifest.models,native?nativeModels:pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
     photoMotion&&!single?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
@@ -4349,4 +4359,95 @@ test('pre-release leases still serve the exact v1 files, missing v2 readers fail
   assert.throws(()=>runtime.get(j,'workflow_inputs.py'),/Berkas tidak tersedia/);
   data.version=2;save();
   assert.throws(()=>runtime.get(j,'worker.py'),/belum dapat membaca/);
+});
+
+test('Alissonerdx native first pass keeps photo and guide separate from model load through final MP4',()=>{
+  const dims=[[768,1366,720,1280],[1600,900,1920,1080],[1024,1024,540,960],[740,1998,1280,720]];
+  const counts=[6,24,48,120,123,124,125,135,175,176,243,244,360,361,362,363,480,504,719,720,721,1080,1128,1440,2160,2880,3592];
+  assert.deepEqual(nativeModels.filter(m=>m.path.startsWith('loras/')).map(m=>m.path),[
+    'loras/minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors',
+    'loras/minimax_h3_motion_transfer_v1.0_ref2va.safetensors']);
+  assert.equal(nativeModels.length,7);
+  for(const [photoWidth,photoHeight,sourceWidth,sourceHeight] of dims)
+  for(const frames of counts)for(const hasAudio of [true,false]){
+    const src=texturePlan({photoWidth,photoHeight,sourceWidth,sourceHeight,frames,hasAudio});
+    const original=structuredClone(src);
+    const {spec:s,graph:g}=nativeQuote(src);
+    assert.deepEqual(src,original);
+    const length=5+Math.ceil((frames-5)/17)*17;
+    assert.deepEqual([s.h3Segments,s.h3ModelFrames,s.h3Padding,s.peakFrames],[1,length,length-frames,length]);
+    assert.equal(Math.min(s.width,s.height),1080);
+    assert.ok(s.driverContentWidth<=s.nativeWidth && s.driverContentHeight<=s.nativeHeight);
+    const types=Object.values(g).map(n=>n.class_type);
+    for(const kind of ['VHS_LoadVideo','MiniMaxH3AddGuide','MiniMaxH3ReferenceToVideo','EmptyMiniMaxH3LatentAV',
+      'SamplerCustomAdvanced','VantaStoreSegment','VAEDecode','VantaRifeEncode'])assert.equal(types.filter(t=>t===kind).length,1);
+    assert.ok(!types.some(t=>/MotionContext|JoinMatch|TARA|Upscaler|FL2VA|VantaE|SAM3/.test(t)));
+    assert.equal(g[320].inputs.frame_load_cap,frames);
+    assert.equal(g[320].inputs.skip_first_frames,0);
+    assert.equal(g[320].inputs.force_rate,24);
+    assert.equal(g[320].inputs.select_every_nth,1);
+    assert.deepEqual(g[866].inputs.input,['349',0]);
+    assert.equal(g[349].inputs.image,'photo.png');
+    const ref=g[400].inputs,guide=g[81].inputs;
+    assert.deepEqual(Object.keys(ref).filter(k=>k.includes('.ref_')),['ref_images.ref_image_0']);
+    assert.deepEqual(ref['ref_images.ref_image_0'],['866',0]);
+    assert.deepEqual([ref.width,ref.height,ref.length],[s.nativeWidth,s.nativeHeight,length]);
+    assert.deepEqual(g[289].inputs,{width:ref.width,height:ref.height,length});
+    assert.deepEqual(ref.prompt,['916',0]);
+    assert.equal(g[916].inputs.string_a,'motion_transfer:\n');
+    assert.deepEqual(g[826].inputs.image,['888',0]);
+    assert.deepEqual(g[888].inputs.image,['349',0]);
+    assert.deepEqual(g[902].inputs.image,['898',0]);
+    assert.deepEqual(g[896].inputs.images,['320',0]);
+    assert.deepEqual(guide.positive,['400',0]);
+    assert.equal(guide.frame_idx,0);
+    assert.deepEqual(guide.latent,['289',0]);
+    assert.deepEqual(guide.image,[length===frames?'320':'924',0]);
+    if(length>frames){
+      assert.deepEqual(g[924].inputs,{image1:['320',0],image2:['tail',0]});
+      assert.deepEqual(g.last.inputs,{image:['320',0],batch_index:frames-1,length:1});
+      assert.deepEqual(g.tail.inputs,{image:['last',0],amount:length-frames});
+    }else assert.equal(g.tail,undefined);
+    assert.deepEqual(guide.audio,hasAudio?['863',0]:undefined);
+    assert.equal(g[863]?.inputs.duration,hasAudio?frames/24:undefined);
+    assert.equal(g[490].inputs.audio,hasAudio);
+    for(const [id,from] of [[9,2],[58,9],[64,58],[586,64],[11,586],[181,586]])
+      assert.deepEqual(g[id].inputs.model,[String(from),0]);
+    for(const id of [64,586]){
+      assert.equal(g[id].inputs.strength_model,1);
+      assert.equal('loras/'+g[id].inputs.lora_name,nativeModels[id===64?5:6].path);
+    }
+    assert.deepEqual([g[9].inputs.shift_video,g[9].inputs.shift_audio,g[11].inputs.cfg,g[13].inputs.noise_seed,
+      g[181].inputs.steps,g[181].inputs.scheduler,g[15].inputs.sampler_name],[12,3,1,42,8,'simple','euler']);
+    assert.deepEqual(g[11].inputs.positive,['81',0]);
+    assert.deepEqual(g[14].inputs.latent_image,guide.latent);
+    assert.deepEqual(g[22].inputs.av_latent,['14',0]);
+    assert.deepEqual(g[45].inputs.samples,['22',0]);
+    assert.deepEqual(g.crop.inputs.image,['45',0]);
+    assert.deepEqual(g.vast_part_0.inputs,{images:['crop',0],start_frame:0,frame_count:frames,next_start:0});
+    assert.deepEqual(g[490].inputs.segments,['vast_part_0',0]);
+    assert.equal(g[490].inputs.output_frames,Math.floor(5*frames/2));
+    assert.deepEqual(nativeDelivery(g,s),g);
+    const small=nativeDelivery(g,s,true);
+    assert.equal(small[490].inputs.batch_size,1);
+    small[490].inputs.batch_size=g[490].inputs.batch_size;
+    assert.deepEqual(small,g);
+  }
+});
+
+test('Alissonerdx rejects changes in stored plans before a rental can be created',()=>{
+  const input={photoWidth:1080,photoHeight:1920,sourceWidth:1080,sourceHeight:1920,frames:360,hasAudio:true};
+  const src=texturePlan(input),{spec,graph}=nativeQuote(src);
+  for(const patch of [{sceneGuide:'photo-scene-workflow-v1'},{visualProfile:'e-visual-1'},{h3Segments:3},
+    {anchorFrame:0},{motionGuide:'landmarks-workflow-v1'},{revision:singleRevision},{eProfile:singleProfile}]){
+    assert.throws(()=>nativeDelivery(graph,{...spec,...patch}),/Alissonerdx/);
+  }
+  for(const [key,patch] of [[81,{image:['349',0]}],[400,{'ref_videos.ref_video_1':['320',0]}],
+    [586,{strength_model:0}],[320,{frame_load_cap:124}],[490,{frames:124}]]){
+    const edited=structuredClone(graph);
+    Object.assign(edited[key].inputs,patch);
+    assert.throws(()=>nativeDelivery(edited,spec),/Alissonerdx/);
+  }
+  assert.throws(()=>nativeQuote(singleQuote(src)));
+  assert.throws(()=>nativeQuote(texturePlan({...input,frames:3593})));
 });

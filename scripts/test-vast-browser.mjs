@@ -4,6 +4,8 @@ import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
 import {revision} from '../vast/workflow.js';
+import {nativeQuote} from '../vast/alissonerdx.js';
+import {texturePlan} from '../vast/original-e.js';
 import {findGpuOptions,offerInfo,PRICING_POLICY} from '../vast/provider.js';
 import {photoRequirements,motionLayout} from '../vast/photo-grid.js';
 
@@ -87,7 +89,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.ok([false,true,'shape','motion','fl2va','single'].includes(req.body.photoMotion));
+  assert.ok([false,true,'shape','motion','fl2va','single','alissonerdx'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
     ...(req.body.photoMotion==='fl2va'?{revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',
         eProfile:'e-fl2va-1',motionGuide:'landmarks-workflow-v1',anchorFrame:req.body.anchorFrame}:
@@ -98,6 +100,10 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.1+vast-rife60.1',
     eProfile:'e-single-1',sceneGuide:'photo-scene-workflow-v1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
+  if(req.body.photoMotion==='alissonerdx'){
+    assert.equal(req.body.anchorFrame,undefined);
+    Object.assign(spec,nativeQuote(texturePlan({...spec,hasAudio:true})).spec);
+  }
   spec.requirements=photoRequirements(spec);
   const provider={search:async(spec,cap)=>{
     marketReads++;
@@ -783,7 +789,38 @@ try{
   assert.equal(generationRequests,priorGenerateRequests);
   const time=page.locator('#vastPoseTime');
   assert.ok(await time.isHidden());
+  await guide.selectOption('alissonerdx');
+  assert.ok(await generate.isHidden());
+  assert.ok(await time.isHidden());
+  assert.match(await page.locator('#vastGuideHint').innerText(),/Pose awal.*video/);
+  await scanMarket();
+  assert.equal(quotes.at(-1).spec.eProfile,'alissonerdx-native-v1');
+  await choose(24);
+  assert.match(await page.locator('#vastHardware').textContent(),/Alissonerdx.*Native Guide Latents.*1 segmen · 8 langkah.*Frame pertama video/s);
+  assert.match(await page.locator('#vastLeaseNote').textContent(),/Alissonerdx.*memori/);
+  await page.reload();
+  await offers.first().waitFor();
+  assert.equal(await guide.inputValue(),'alissonerdx');
+  assert.equal(await page.locator('#vastList input:checked').count(),0);
+  await choose(24);
+  assert.equal(uploads.length,2);
+  assert.equal(generationRequests,priorGenerateRequests);
+  // Inspect the browser payload at the localhost boundary. No provider request.
+  const nativeOffer=quotes.at(-1);
+  const submitPath='**/api/vast/jobs/'+nativeOffer.id+'/generate';
+  let payload;
+  await page.route(submitPath,route=>{
+    payload=route.request().postDataJSON();
+    return route.fulfill({status:409,json:{error:'Akhir simulasi lokal.'}});
+  },{times:1});
+  await generate.click();
+  await page.getByText(/Akhir simulasi lokal/).first().waitFor();
+  assert.equal(payload.photoMotion,'alissonerdx');
+  assert.equal(payload.anchorFrame,undefined);
+  assert.equal(payload.quoteVersion,nativeOffer.quoteVersion);
+  assert.equal(generationRequests,priorGenerateRequests);
   await guide.selectOption('fl2va');
+  assert.ok(await generate.isHidden());
   assert.ok(await time.isVisible());
   assert.equal(await time.inputValue(),'0');
   await time.fill('3.25');
@@ -969,5 +1006,22 @@ try{
   assert.equal(generationRequests,previousRequests);assert.equal(uploads.length,2);
   assert.deepEqual(rentals,['offer-2']);assert.deepEqual(errors,[]);
   await retry.close();
+  // A finished native job must stay distinct from older jobs on a fresh phone view.
+  const history=await browser.newPage({viewport:{width:360,height:780}});
+  history.setDefaultTimeout(8000);
+  history.on('pageerror',e=>errors.push(e.message));
+  await history.route('https://**',r=>r.abort());
+  const finished={...jobs[0],id:'native-complete',spec:nativeOffer.spec};
+  await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,jobs[0]]}}));
+  await history.goto(base+'/?view=history');
+  const card=history.locator('#motionGalleryGrid [data-gallery-open="native-complete"]');
+  await card.waitFor();
+  assert.match(await card.innerText(),/Alissonerdx.*Native Guide Latents/);
+  await card.click();
+  assert.match(await history.locator('#noraViewerTitle').innerText(),/Alissonerdx.*Motion Transfer v1.0.*Native Guide Latents/);
+  assert.ok(await history.locator('.vast-view .nora-viewer-layout').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.equal(generationRequests,previousRequests);
+  assert.deepEqual(errors,[]);
+  await history.close();
   console.log('PASS: Akatz Motion Control above RIFE, shared source media, stale quote invalidation, separate rent action, return to Motion History and deep link.');
 }finally{releaseOffer();await browser.close();server.close();}
