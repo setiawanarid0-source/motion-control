@@ -122,7 +122,8 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     // Verify restoration on startup without logging job, source or host IDs.
     const history=performance.list();
     const loads=history.filter(r=>r.failure==='vram' && nativeRows(r.spec)).slice(0,8).map(r=>r.spec);
-    const limits=loads.map(s=>({rows:nativeRows(s),blockedThrough:failedNativeClass({...s,revision:nativeRevision},history)}));
+    const limits=loads.map(s=>({rows:nativeRows(s),observedRevision:s.revision,
+      blockedThrough:failedNativeClass({...s,revision:nativeRevision},history)}));
     console.info('Alissonerdx memory guard',JSON.stringify({revision:nativeRevision,limits}));
   }
   // A probe can become unavailable after the first running observation.

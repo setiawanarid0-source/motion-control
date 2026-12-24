@@ -4452,7 +4452,7 @@ test('Alissonerdx rejects changes in stored plans before a rental can be created
   assert.throws(()=>nativeQuote(texturePlan({...input,frames:3593})));
 });
 
-import {previousNative,nativeRows} from '../vast/native-memory.js';
+import {previousNative,nativeRows,failedNativeClass} from '../vast/native-memory.js';
 
 const nativeTest=(frames=480,photoWidth=768,photoHeight=1366)=>nativeQuote(texturePlan({
   photoWidth,photoHeight,sourceWidth:360,sourceHeight:640,frames,hasAudio:true}));
@@ -4460,6 +4460,18 @@ const nativeGpu=(spec,gb,id=gb)=>offerInfo({...listing,id,machine_id:id+100,
   gpu_arch:'nvidia',gpu_name:'Card '+gb,gpu_ram:gb*1024,inet_up:500,
   compute_cap:900,cuda_max_good:13,verification:'verified',reliability:.99},spec);
 const samplerMemory='ComfyUI: SamplerCustomAdvanced · Allocation on device This error means you ran out of memory on your GPU. TIPS: If the workflow worked before you might have accidentally set the batch_size to a large number.';
+
+test('Alissonerdx only applies VRAM failures from the requested revision',()=>{
+  const {spec}=nativeTest();
+  const failure=(revision,vramClass)=>({state:'failed',failure:'vram',spec:{...spec,revision},
+    offer:{gpuCount:1,vramClass}});
+  const unrelated=[previousNative,undefined,'unknown',singleRevision].map(r=>failure(r,48));
+  assert.equal(failedNativeClass(spec,unrelated),0);
+  const mixed=[failure(spec.revision,24),...unrelated];
+  assert.equal(failedNativeClass(spec,mixed),24);
+  assert.equal(failedNativeClass(spec,[...mixed,failure(spec.revision,32)]),32);
+  assert.equal(failedNativeClass(nativeTest(360).spec,mixed),0);
+});
 
 test('Alissonerdx checks native video rows, history and the actual selection before spending',async t=>{
   const dir=root(t),{spec,graph}=nativeTest();
@@ -4481,12 +4493,24 @@ test('Alissonerdx checks native video rows, history and the actual selection bef
     return jobs.createQuote({spec:s,graph,offer,choices:[offer],photo:{},video:{},maxMinutes:60});
   };
   assert.deepEqual(await classes(spec),[24,32,48]);
-  const previous=quoteFor(old),stale=quoteFor(spec);
+  const previous=quoteFor(old),current=quoteFor(spec),stale=quoteFor(spec);
   await assert.rejects(jobs.generate(previous,1,false,32),/Workflow sudah berubah/);
   // Backfill an existing failed job on startup, including ComfyUI's actual
   // allocation error. No stored performance sample from the old code.
-  const file=path.join(dir,previous.id,'job.json');
-  const finished={...previous,state:'failed',started:Date.now()-60000,releasedAt:Date.now()};
+  const file=path.join(dir,current.id,'job.json');
+  const finished={...current,state:'failed',started:Date.now()-60000,releasedAt:Date.now()};
+  const oldFile=path.join(dir,previous.id,'job.json');
+  fs.writeFileSync(oldFile,JSON.stringify({...finished,id:previous.id,spec:old,error:samplerMemory}));
+  jobs=createVastJobs(opts);
+  assert.ok(jobs.performanceHistory().some(r=>r.spec.revision===previousNative && r.failure==='vram'));
+  assert.deepEqual(await classes(spec),[24,32,48]);
+  assert.deepEqual(await classes(nativeTest(480,1366,768).spec),[24,32,48]);
+  assert.deepEqual(await classes(nativeTest(720).spec),[32,48]);
+  stock=[32];
+  const eligible=await jobs.marketOptions(randomUUID(),spec,60);
+  assert.equal(eligible.offer.vramClass,32);
+  assert.equal(eligible.offer.comparison.nativeFailedClass,undefined);
+  stock=[16,24,32,48];
   for(const patch of [{error:'Dihentikan pemilik'},{error:samplerMemory,leaseExpired:true},
     {error:samplerMemory,definitelyRejected:true},{error:'ComfyUI: SamplerCustomAdvanced · Allocation on device'}]){
     fs.writeFileSync(file,JSON.stringify({...finished,...patch}));
@@ -4500,7 +4524,8 @@ test('Alissonerdx checks native video rows, history and the actual selection bef
   assert.deepEqual(await classes(nativeTest(720).spec),[48]);
   assert.deepEqual(await classes(small),[16,24,32,48]);
   const src=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:360,sourceHeight:640,frames:480,hasAudio:true});
-  for(const other of [singleQuote(src),fl2vaQuote(src),textureQuote(src,'original')])
+  for(const other of [singleQuote(src),fl2vaQuote(src),textureQuote(src,'original'),
+    textureQuote(src,'e-photo-motion-1'),textureQuote(src,'e-shape-motion-1'),motionQuote(src)])
     assert.deepEqual(await classes(other.spec),[16,24,32,48]);
   const renewed=await jobs.generate(jobs.get(stale.id),1,false,32);
   assert.equal(renewed.state,'quoted');
@@ -4508,6 +4533,7 @@ test('Alissonerdx checks native video rows, history and the actual selection bef
   assert.equal(renewed.offer.comparison.nativeFailedClass,32);
   assert.equal(renewed.started,undefined);
   fs.rmSync(path.dirname(file),{recursive:true});
+  fs.rmSync(path.dirname(oldFile),{recursive:true});
   jobs=createVastJobs(opts);
   stock=[24,32];
   const none=await jobs.marketOptions(randomUUID(),spec,60);
