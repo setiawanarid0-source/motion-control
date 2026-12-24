@@ -102,8 +102,8 @@
             <div class="workflow-list" id="workflowList">
               <button class="workflow-card" data-workflow="vastAkatzE3" aria-pressed="false" type="button">
                 <div class="workflow-row"><strong>MiniMax H3 · Akatz V1.5 · Motion Control</strong><span class="badge">Vast.ai</span></div>
-                <p id="vastWorkflowSummary">Turbo8 Tekstur E · 1080p native · RIFE 60 FPS</p>
-                <small id="vastWorkflowDetail">E asli 10 Desember. Foto utuh menjadi acuan subjek, proporsi dan pakaian di setiap segmen. Video langsung memandu gerakan, ekspresi dan kamera. Tanpa upscale atau refine.</small>
+                <p>Turbo8 Tekstur E · 1080p native · RIFE 60 FPS</p>
+                <small>E asli 10 Desember. Foto utuh menjadi acuan subjek, proporsi dan pakaian di setiap segmen. Video langsung memandu gerakan, ekspresi dan kamera. Tanpa upscale atau refine.</small>
               </button>
               <button class="workflow-card" data-workflow="rife60" aria-pressed="false" type="button">
                 <div class="workflow-row"><strong>RIFE · ≤60 → 60 FPS</strong><span class="badge badge-accent">NEW</span></div>
@@ -196,7 +196,6 @@
                 <select id="vastGuide" aria-describedby="vastGuideHint">
                   <option value="original">E asli</option>
                   <option value="single">E Satu Segmen (uji coba)</option>
-                  <option value="alissonerdx">Alissonerdx · Character Swap v1.1 Native (uji coba)</option>
                   <option value="photo">Prioritaskan foto (uji coba)</option>
                   <option value="shape">Gerak dan bentuk (uji coba)</option>
                   <option value="motion">E Gerak (uji coba)</option>
@@ -204,13 +203,6 @@
                 </select>
               </label>
               <p id="vastGuideHint" hidden>Vanta membaca siluet dan perubahan gerak untuk mengurangi pengaruh pakaian dan latar video. Ekspresi halus bisa berkurang. Model tambahan perlu diunduh jika belum tersedia (1,75 GB).</p>
-              <label id="vastResolutionField" for="vastResolution" hidden>Resolusi video
-                <select id="vastResolution" aria-describedby="vastPhotoTarget" disabled>
-                  <option value="1080" selected>1080p</option>
-                  <option value="768">768p</option>
-                </select>
-                <small>768p memakai lebih sedikit memori untuk gambar. Detail halus bisa berkurang.</small>
-              </label>
               <div id="vastPoseTiming" hidden>
                 <label for="vastPoseTime">Waktu pose foto di video (detik)
                   <input id="vastPoseTime" type="number" min="0" step="any" value="0" inputmode="decimal" aria-describedby="vastPoseHint">
@@ -517,7 +509,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261224-swap-v11-1" defer></script>
+  <script src="/vast-akatz.js?v=20261224-six-1" defer></script>
   <script src="/app.js?v=20261216-akatz-market" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261216-vast-billing" defer></script>

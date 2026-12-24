@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import {nativeRevisions,tracksMemory} from './native-memory.js';
+import {nativeRevisions,tracksMemory} from './alissonerdx-history.js';
 import {startupText} from './startup.js';
 
 // Original E jobs carried no revision. Unrelated recipes must not train Akatz.

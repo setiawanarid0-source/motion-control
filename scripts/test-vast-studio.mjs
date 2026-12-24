@@ -1,3 +1,5 @@
+import {nativeProfile,nativeRevisions,nativeRevision,previousNative} from '../vast/alissonerdx-history.js';
+import {createPerformanceHistory} from '../vast/performance.js';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import fs from 'node:fs';
@@ -1104,11 +1106,7 @@ test('HTTP photo/video → free quote → one lease → validated MP4 in Vanta �
   assert.equal(creates,1);
 });
 
-import {nativeRevision,nativeProfile,nativeQuote,nativeDelivery,nativeModels} from '../vast/alissonerdx.js';
-for(const photoMotion of [false,true,'shape','motion','fl2va','single','alissonerdx'])
-for(const nativeResolution of photoMotion==='alissonerdx'?[undefined,768,1080]:[undefined])
-test('cached Akatz upload with compatible GPU and a price change, photoMotion='+photoMotion+(nativeResolution?' '+nativeResolution+'p':''),async t=>{
-  const larger=photoMotion==='alissonerdx' && nativeResolution!==768;
+for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('cached Akatz upload with 16 GB and a price change, photoMotion='+photoMotion,async t=>{
   const {spec,graph}=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:720,sourceHeight:1280,
     frames:360,hasAudio:true});
   const storage={ready:true,verify:async file=>file,open:async key=>({body:Readable.from([key])})};
@@ -1117,7 +1115,7 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
   const rentals=[];
   let token,hour=.53;
   const provider={
-    search:async current=>[offerInfo({...listing,gpu_arch:'nvidia',gpu_name:larger?'RTX 5090':'RTX 5080',gpu_ram:larger?32560:16376,
+    search:async current=>[offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5080',gpu_ram:16376,
       cpu_ram:undefined,cpu_cores_effective:undefined,inet_up:500,compute_cap:1200,cuda_max_good:13,
       verification:'verified',reliability:.95,dph_total:hour},current)],
     rent:async(o,_label,_url,bearer)=>{rentals.push([o.id,o.hour,o.disk,o.ram]);token=bearer;return 123;}
@@ -1136,25 +1134,30 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
   const terms={workflow:'akatz',classMarket:true,autoExtend:true};
   const post=(route,patch)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...patch})});
+  if(photoMotion==='single'){
+    const search=provider.search;
+    provider.search=async()=>assert.fail('retired requests must not look up GPU offers');
+    for(const params of [{photoMotion:'alissonerdx'},{nativeRevision},{nativeResolution:768},{nativeResolution:1080},{eProfile:nativeProfile}]){
+      assert.equal((await post('quotes',{sourceId,...params})).status,410);
+    }
+    provider.search=search;
+    assert.deepEqual(rentals,[]);
+  }
   assert.equal((await post('quotes',{sourceId,photoMotion:'true'})).status,400);
   assert.equal((await post('quotes',{sourceId,photoMotion:'e-shape-motion-1'})).status,400);
-  const pika=photoMotion==='fl2va', timing=pika?{anchorFrame:200}:photoMotion==='alissonerdx'?{nativeResolution,nativeRevision}:{};
-  for(const invalidSize of photoMotion==='alissonerdx'?[null,0,720,'768',768.5,2160]:[768])
-    assert.equal((await post('quotes',{sourceId,photoMotion,nativeResolution:invalidSize})).status,400);
+  const pika=photoMotion==='fl2va', timing=pika?{anchorFrame:200}:{};
   if(pika)for(const anchorFrame of [null,-1,1.2,'1',spec.frames])
     assert.equal((await post('quotes',{sourceId,photoMotion,anchorFrame})).status,400);
   const quote=await post('quotes',{sourceId,photoMotion,...timing,eProfile:'e-short-tail-1',visualProfile:photoMotion?'e-visual-1':'off'});
   const first=await quote.json();
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
-  const trial=photoMotion==='motion',single=photoMotion==='single',native=photoMotion==='alissonerdx';
+  const trial=photoMotion==='motion',single=photoMotion==='single';
   assert.equal(first.spec.visualProfile,!photoMotion||trial||single?'e-visual-1':undefined);
   assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
-  assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[larger?32:16,.53]]);
+  assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
   const order=(patch={})=>post('jobs/'+first.id+'/generate',{quoteVersion:first.quoteVersion,offerId:42,photoMotion,...timing,...patch});
-  for(const wrongSize of nativeResolution===768?[undefined,1080,'768']:[768])
-    assert.equal((await order({nativeResolution:wrongSize})).status,409);
   if(pika)for(const anchorFrame of [undefined,0,201])
     assert.equal((await order({anchorFrame})).status,409);
   if(single){
@@ -1162,20 +1165,7 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
     assert.equal(first.spec.eProfile,singleProfile);
     assert.equal((await order({anchorFrame:0})).status,409);
   }
-  if(native){
-    for(const stale of [previousNative,motionTransferRevision,undefined]){
-      assert.equal((await post('quotes',{sourceId,photoMotion,nativeResolution,nativeRevision:stale})).status,409);
-      assert.equal((await order({nativeRevision:stale})).status,409);
-    }
-    assert.equal(first.spec.revision,nativeRevision);
-    assert.equal(first.spec.eProfile,nativeProfile);
-    assert.equal((await order({anchorFrame:0})).status,409);
-    const held=studio.jobs.get(first.id), spec=held.spec;
-    studio.jobs.save(held,{spec:{...spec,h3Segments:2}});
-    assert.equal((await order()).status,410);
-    studio.jobs.save(held,{spec});
-  }
-  for(const wrong of [true,false,'shape','motion','fl2va','single','alissonerdx','invalid'].filter(v=>v!==photoMotion))
+  for(const wrong of [true,false,'shape','motion','fl2va','single','invalid'].filter(v=>v!==photoMotion))
     assert.equal((await order({photoMotion:wrong})).status,409);
   if(photoMotion)assert.equal((await order({photoMotion:undefined})).status,409);
   assert.deepEqual(rentals,[]);
@@ -1188,6 +1178,19 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
   assert.equal(old.motionClip,undefined);
   assert.equal(first.outfitFrames,undefined);
   if(single || pika){
+    if(single){
+      const current=old.spec;
+      for(const patch of [{photoMotion:'alissonerdx'},{nativeRevision},{nativeResolution:768},{nativeResolution:1080}])
+        assert.equal((await order(patch)).status,410);
+      for(const revision of nativeRevisions){
+        studio.jobs.save(old,{spec:{...current,revision,eProfile:nativeProfile}});
+        for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
+        assert.ok(!(await (await fetch(base+'/o/jobs')).json()).jobs.some(j=>j.id===first.id));
+        await assert.rejects(studio.jobs.marketOptions(sourceId,old.spec,60),{status:410});
+      }
+      studio.jobs.save(old,{spec:current});
+      assert.deepEqual(rentals,[]);
+    }
     const key=single?'sceneGuide':'motionGuide';
     assert.equal(first.spec[key],single?'photo-scene-workflow-v1':'landmarks-workflow-v1');
     const current=old.spec;
@@ -1224,7 +1227,7 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
   const manifest=await (await fetch(base+'/w/'+first.id+'/manifest',{headers:{Authorization:'Bearer '+token}})).json();
   assert.equal(manifest.video.sha256,hash('video'));
   assert.equal(manifest.photo.sha256,hash('photo'));
-  if(pika||single||native){
+  if(pika||single){
     const response=await fetch(base+'/w/'+first.id+'/video',{headers:{Authorization:'Bearer '+token}});
     assert.equal(await response.text(),'video');
     assert.equal(downloads,0);
@@ -1235,14 +1238,13 @@ test('cached Akatz upload with compatible GPU and a price change, photoMotion='+
       assert.equal(studio.jobs.publicJob(old).outfitFrames,359);
     }
   }
-  assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,!larger);
-  assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],
-    nativeResolution===768?[768,1366,60,900]:[1080,1920,60,900]);
-  const expected=native?nativeQuote({graph,spec},nativeResolution):single?singleQuote({graph,spec}):pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
+  assert.equal(manifest.hostRamGiB,null);assert.equal(manifest.compact16,true);
+  assert.deepEqual([manifest.spec.width,manifest.spec.height,manifest.spec.fps,manifest.spec.outputFrames],[1080,1920,60,900]);
+  const expected=single?singleQuote({graph,spec}):pika?fl2vaQuote({graph,spec},200):trial?motionQuote({graph,spec}):textureQuote({graph,spec},photoMotion==='shape'?'e-shape-motion-1':photoMotion?'e-photo-motion-1':'original');
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
-  assert.deepEqual(manifest.graph,(native?nativeDelivery:single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,!larger));
-  assert.deepEqual(manifest.models,native?nativeModels:pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+  assert.deepEqual(manifest.graph,(single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
+  assert.deepEqual(manifest.models,pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
     photoMotion&&!single?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
@@ -3997,9 +3999,9 @@ test('photo motion isolates every video edge before padding and reuses the exact
 });
 
 test('automatic deployments keep the approved runtime and instance, even before the first worker fetch',async t=>{
-  for(const mode of ['original','motion','e-photo-motion-1','e-shape-motion-1','fl2va','single','alissonerdx']){
+  for(const mode of ['original','motion','e-photo-motion-1','e-shape-motion-1','fl2va','single']){
     const plan=texturePlan({photoWidth:1080,photoHeight:1926,sourceWidth:360,sourceHeight:640,frames:384,hasAudio:true});
-    const {spec,graph}=mode==='alissonerdx'?nativeQuote(plan):mode==='single'?singleQuote(plan):mode==='fl2va'?fl2vaQuote(plan):mode==='motion'?motionQuote(plan):textureQuote(plan,mode);
+    const {spec,graph}=mode==='single'?singleQuote(plan):mode==='fl2va'?fl2vaQuote(plan):mode==='motion'?motionQuote(plan):textureQuote(plan,mode);
     const gpu=offerInfo({...listing,gpu_arch:'nvidia',gpu_name:'RTX 5090',gpu_ram:32560,inet_up:500,
       compute_cap:1200,cuda_max_good:13,verification:'verified',reliability:.99},spec);
     const dataDir=root(t),app=express(),server=app.listen(0,'127.0.0.1');
@@ -4036,10 +4038,10 @@ test('automatic deployments keep the approved runtime and instance, even before 
     const first=await request('manifest');
     assert.equal(first.status,200);
     const manifest=await first.json();
-    assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='alissonerdx'?nativeDelivery:mode==='single'?singleDelivery:mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
+    assert.deepEqual(manifest.graph,JSON.parse(JSON.stringify((mode==='single'?singleDelivery:mode==='fl2va'?fl2vaDelivery:mode==='motion'?motionDelivery:textureDelivery)(graph,spec))));
     assert.equal(manifest.spec.visualProfile,spec.visualProfile);
     assert.equal(manifest.video.sha256,hash('video'));
-    for(const [file,required] of [['native_h3.py',false],['workflow_inputs.py',true],['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
+    for(const [file,required] of [['workflow_inputs.py',true],['workflow_guide.py',mode==='single'||mode==='fl2va'],['single_scene.py',mode==='single'],['fl2va_guide.py',mode==='fl2va'],
                                  ['h3-reference-color.py',mode==='single']]){
       const r=await request(file);
       assert.equal(r.status,required?200:404,file);
@@ -4373,271 +4375,20 @@ test('pre-release leases still serve the exact v1 files, missing v2 readers fail
   assert.throws(()=>runtime.get(j,'worker.py'),/belum dapat membaca/);
 });
 
-test('Alissonerdx Character Swap v1.1 Native first pass keeps photo and guide separate from model load through final MP4',()=>{
-  const dims=[[768,1366,720,1280],[1600,900,1920,1080],[1024,1024,540,960],[740,1998,1280,720]];
-  const counts=[6,24,48,120,123,124,125,135,175,176,243,244,360,361,362,363,480,504,719,720,721,1080,1128,1440,2160,2880,3592];
-  assert.deepEqual(nativeModels.filter(m=>m.path.startsWith('loras/')).map(m=>m.path),[
-    'loras/minimax_h3_dmd_ref2va_8step_turbo_pruned.safetensors',
-    'loras/minimax_h3_character_swap_v1.1_ref2va_fro.safetensors']);
-  assert.equal(nativeModels.length,8);
-  assert.ok(nativeModels.some(m=>m.path==='background_removal/BiRefNet-general.safetensors'));
-  assert.doesNotMatch(JSON.stringify(nativeModels),/motion_transfer|akatz|fl2va/i);
-  for(const edge of [1080,768])
-  for(const [photoWidth,photoHeight,sourceWidth,sourceHeight] of dims)
-  for(const frames of counts)for(const hasAudio of [true,false]){
-    const src=texturePlan({photoWidth,photoHeight,sourceWidth,sourceHeight,frames,hasAudio});
-    const original=structuredClone(src);
-    const {spec:s,graph:g}=nativeQuote(src,edge);
-    assert.deepEqual(src,original);
-    const length=5+Math.ceil((frames-5)/17)*17;
-    assert.deepEqual([s.h3Segments,s.h3ModelFrames,s.h3Padding,s.peakFrames],[1,length,length-frames,length]);
-    assert.equal(Math.min(s.width,s.height),edge);
-    assert.equal(s.native1080,edge===1080);
-    assert.deepEqual([s.driverWidth,s.driverHeight],[s.nativeWidth,s.nativeHeight]);
-    assert.deepEqual([g.crop.inputs.width,g.crop.inputs.height,g.crop.inputs.x,g.crop.inputs.y],
-      [s.width,s.height,Math.floor((s.nativeWidth-s.width)/2),Math.floor((s.nativeHeight-s.height)/2)]);
-    assert.ok(s.driverContentWidth<=s.nativeWidth && s.driverContentHeight<=s.nativeHeight);
-    const types=Object.values(g).map(n=>n.class_type);
-    for(const kind of ['TextGenerate','LoadBackgroundRemovalModel','RemoveBackground','ImageCompositeMasked','VHS_LoadVideo','MiniMaxH3AddGuide','MiniMaxH3ReferenceToVideo','EmptyMiniMaxH3LatentAV',
-      'SamplerCustomAdvanced','VantaStoreSegment','VAEDecode','VantaRifeEncode'])assert.equal(types.filter(t=>t===kind).length,1);
-    assert.ok(!types.some(t=>/VantaNativeH3Memory|ContextWindows|MotionContext|JoinMatch|TARA|Upscaler|FL2VA|VantaE|SAM3/.test(t)));
-    assert.equal(g[320].inputs.frame_load_cap,frames);
-    assert.equal(g[320].inputs.skip_first_frames,0);
-    assert.equal(g[320].inputs.force_rate,24);
-    assert.equal(g[320].inputs.select_every_nth,1);
-    assert.deepEqual(g[866].inputs.input,['868',0]);
-    assert.equal(g[866].inputs['resize_type.megapixels'],0.5);
-    assert.deepEqual(g[868].inputs,{source:['349',0],destination:['grey',0],mask:['mask',0],resize_source:false,x:0,y:0});
-    assert.deepEqual(g.grey.inputs,{width:photoWidth,height:photoHeight,color:0x808080,batch_size:1});
-    assert.deepEqual(g.mask.inputs,{image:['349',0],bg_removal_model:['bgModel',0],resolution:1024});
-    assert.equal(g.bgModel.inputs.bg_removal_name,'BiRefNet-general.safetensors');
-    assert.equal(g[349].inputs.image,'photo.png');
-    const ref=g[400].inputs,guide=g[81].inputs;
-    assert.deepEqual(Object.keys(ref).filter(k=>k.includes('.ref_')),['ref_images.ref_image_0']);
-    assert.deepEqual(ref['ref_images.ref_image_0'],['866',0]);
-    assert.deepEqual([ref.width,ref.height,ref.length],[s.nativeWidth,s.nativeHeight,length]);
-    assert.deepEqual(g[289].inputs,{width:ref.width,height:ref.height,length});
-    assert.deepEqual(ref.prompt,['826',0]);
-    assert.equal(ref.ref_image_size,'match');
-    assert.deepEqual(g[826].inputs.image,['866',0]);
-    assert.deepEqual(g[826].inputs.clip,['85',0]);
-    assert.match(g[826].inputs.prompt,/body_swap: subject_definitions:.*<Picture 1>/);
-    assert.doesNotMatch(JSON.stringify(g),/motion_transfer|native_memory|VHS_SelectEveryNthImage/);
-    assert.equal(g[826].inputs.video,undefined);
-    assert.deepEqual(guide.positive,['400',0]);
-    assert.equal(guide.frame_idx,0);
-    assert.deepEqual(guide.latent,['289',0]);
-    assert.deepEqual(guide.image,[length===frames?'320':'924',0]);
-    if(length>frames){
-      assert.deepEqual(g[924].inputs,{image1:['320',0],image2:['tail',0]});
-      assert.deepEqual(g.last.inputs,{image:['320',0],batch_index:frames-1,length:1});
-      assert.deepEqual(g.tail.inputs,{image:['last',0],amount:length-frames});
-    }else assert.equal(g.tail,undefined);
-    assert.deepEqual(guide.audio,hasAudio?['863',0]:undefined);
-    assert.equal(g[863]?.inputs.duration,hasAudio?frames/24:undefined);
-    assert.equal(g[490].inputs.audio,hasAudio);
-    for(const [id,from] of [[9,2],[58,9],[64,58],[586,64],[11,586],[181,586]])
-      assert.deepEqual(g[id].inputs.model,[String(from),0]);
-    for(const id of [64,586]){
-      assert.equal(g[id].inputs.strength_model,1);
-      assert.equal('loras/'+g[id].inputs.lora_name,nativeModels[id===64?5:6].path);
-    }
-    assert.deepEqual([g[9].inputs.shift_video,g[9].inputs.shift_audio,g[11].inputs.cfg,g[13].inputs.noise_seed,
-      g[181].inputs.steps,g[181].inputs.scheduler,g[15].inputs.sampler_name],[12,3,1,42,8,'simple','euler']);
-    assert.deepEqual(g[11].inputs.positive,['81',0]);
-    assert.deepEqual(g[14].inputs.latent_image,guide.latent);
-    assert.deepEqual(g[22].inputs.av_latent,['14',0]);
-    assert.deepEqual(g[45].inputs.samples,['22',0]);
-    assert.deepEqual(g.crop.inputs.image,['45',0]);
-    assert.deepEqual(g.vast_part_0.inputs,{images:['crop',0],start_frame:0,frame_count:frames,next_start:0});
-    assert.deepEqual(g[490].inputs.segments,['vast_part_0',0]);
-    assert.equal(g[490].inputs.output_frames,Math.floor(5*frames/2));
-    assert.deepEqual(nativeDelivery(g,s),g);
-    const small=nativeDelivery(g,s,true);
-    assert.equal(small[490].inputs.batch_size,1);
-    small[490].inputs.batch_size=g[490].inputs.batch_size;
-    assert.deepEqual(small,g);
-  }
-});
-
-test('Alissonerdx resolution applies to the H3 canvas and the driver, with one full 20s timeline',()=>{
-  for(const [photoWidth,photoHeight,w,h] of [[1080,1920,768,1366],[1920,1080,1366,768],
-    [864,1152,768,1024],[512,512,768,768],[600,1800,768,1366],[1800,600,1366,768]]){
-    const src=texturePlan({photoWidth,photoHeight,sourceWidth:1080,sourceHeight:1920,frames:480,hasAudio:true});
-    const full=nativeQuote(src),low=nativeQuote(src,768),s=low.spec;
-    assert.deepEqual(full,nativeQuote(src,1080));
-    assert.deepEqual([s.width,s.height,s.nativeWidth,s.nativeHeight],[w,h,Math.ceil(w/32)*32,Math.ceil(h/32)*32]);
-    assert.deepEqual([s.h3Segments,s.h3ModelFrames,s.outputFrames,s.fps],[1,481,1200,60]);
-    assert.equal(s.nativeResolution,768);
-    assert.ok(s.driverContentWidth<=w && s.driverContentHeight<=h);
-    assert.ok(nativeRows(s)<nativeRows(full.spec));
-    const failed=spec=>({state:'failed',failure:'vram',spec,offer:{gpuCount:1,vramClass:32}});
-    assert.equal(failedNativeClass(s,[failed(full.spec)]),0);
-    assert.equal(failedNativeClass(s,[failed(s)]),32);
-    assert.throws(()=>nativeDelivery(full.graph,s),/Alissonerdx/);
-    assert.throws(()=>nativeDelivery(low.graph,{...s,nativeResolution:1080}),/Alissonerdx/);
-    assert.throws(()=>nativeDelivery(low.graph,{...s,nativeResolution:undefined}),/Alissonerdx/);
-    if(photoWidth===1080){
-      assert.equal(nativeRows(s),293088);
-      assert.deepEqual([s.driverContentWidth,s.driverContentHeight],[768,1366]);
-      assert.deepEqual(low.graph[289].inputs,{width:768,height:1376,length:481});
-      assert.deepEqual(low.graph[490],full.graph[490]);
-    }
-  }
-});
-
-test('Alissonerdx rejects changes in stored plans before a rental can be created',()=>{
-  const input={photoWidth:1080,photoHeight:1920,sourceWidth:1080,sourceHeight:1920,frames:360,hasAudio:true};
-  const src=texturePlan(input),{spec,graph}=nativeQuote(src);
-  for(const patch of [{sceneGuide:'photo-scene-workflow-v1'},{visualProfile:'e-visual-1'},{h3Segments:3},
-    {anchorFrame:0},{motionGuide:'landmarks-workflow-v1'},{revision:singleRevision},{eProfile:singleProfile}]){
-    assert.throws(()=>nativeDelivery(graph,{...spec,...patch}),/Alissonerdx/);
-  }
-  for(const [key,patch] of [[81,{image:['349',0]}],[400,{'ref_videos.ref_video_1':['320',0]}],
-    [11,{model:['native_memory',0]}],[181,{model:['64',0]}],[826,{image:['320',0]}],[868,{mask:['349',1]}],[586,{strength_model:0}],[320,{frame_load_cap:124}],[490,{frames:124}]]){
-    const edited=structuredClone(graph);
-    Object.assign(edited[key].inputs,patch);
-    assert.throws(()=>nativeDelivery(edited,spec),/Alissonerdx/);
-  }
-  assert.throws(()=>nativeQuote(singleQuote(src)));
-  assert.throws(()=>nativeQuote(texturePlan({...input,frames:3593})));
-});
-
-import {previousNative,motionTransferRevision,nativeRows,failedNativeClass} from '../vast/native-memory.js';
-import {createPerformanceHistory} from '../vast/performance.js';
-
-const nativeTest=(frames=480,photoWidth=768,photoHeight=1366,edge=768)=>nativeQuote(texturePlan({
-  photoWidth,photoHeight,sourceWidth:360,sourceHeight:640,frames,hasAudio:true}),edge);
-const nativeGpu=(spec,gb,id=gb)=>offerInfo({...listing,id,machine_id:id+100,
-  gpu_arch:'nvidia',gpu_name:'Card '+gb,gpu_ram:gb*1024,inet_up:500,
-  compute_cap:900,cuda_max_good:13,verification:'verified',reliability:.99},spec);
-const samplerMemory='ComfyUI: SamplerCustomAdvanced · Allocation on device This error means you ran out of memory on your GPU. TIPS: If the workflow worked before you might have accidentally set the batch_size to a large number.';
-
-test('Alissonerdx only applies VRAM failures from the requested revision',()=>{
-  const {spec}=nativeTest();
-  const failure=(revision,vramClass)=>({state:'failed',failure:'vram',spec:{...spec,revision},
-    offer:{gpuCount:1,vramClass}});
-  const unrelated=[previousNative,motionTransferRevision,undefined,'unknown',singleRevision].map(r=>failure(r,48));
-  assert.equal(failedNativeClass(spec,unrelated),0);
-  const mixed=[failure(spec.revision,24),...unrelated];
-  assert.equal(failedNativeClass(spec,mixed),24);
-  assert.equal(failedNativeClass(spec,[...mixed,failure(spec.revision,32)]),32);
-  assert.equal(failedNativeClass(nativeTest(360).spec,mixed),0);
-});
-
 test('Alissonerdx keeps both revisions on history replay in either order, even with identical host and time',t=>{
-  const {spec}=nativeTest(),offer=nativeGpu(spec,32);
+  const spec={revision:nativeRevision,eProfile:nativeProfile,frames:480,width:768,height:1366,nativeResolution:768};
+  const offer={machineId:21,gpuCount:1,name:'RTX 5090',memoryProfile:'e3-disk-rife-v1'};
+  const samplerMemory='ComfyUI: SamplerCustomAdvanced · Allocation on device. You ran out of memory on your GPU.';
   const current={spec,offer,started:1000,releasedAt:2000,state:'failed',error:samplerMemory};
   const old={...current,spec:{...spec,revision:previousNative}};
   for(const ordered of [[current,old],[old,current]]){
     const dir=root(t);
     const history=createPerformanceHistory(dir,ordered);
     assert.equal(history.list().length,2);
-    assert.equal(failedNativeClass(spec,history.list()),32);
     history.record({...current,charges:.08,chargesAt:3000});
     const restored=createPerformanceHistory(dir,[]).list();
     assert.equal(restored.length,2);
     assert.equal(restored.find(r=>r.spec.revision===previousNative).charges,undefined);
     assert.equal(restored.find(r=>r.spec.revision===spec.revision).charges,.08);
-    assert.equal(failedNativeClass(spec,restored),32);
-    assert.equal(failedNativeClass(spec,createPerformanceHistory(dir,ordered).list()),32);
   }
-});
-
-test('Alissonerdx checks native video rows, history and the actual selection before spending',async t=>{
-  const dir=root(t),{spec,graph}=nativeTest();
-  const old={...spec,revision:previousNative};
-  const small=nativeTest(360).spec;
-  assert.equal(nativeRows(spec),293088);
-  const hd=nativeTest(480,768,1366,1080).spec;
-  assert.equal(nativeRows(hd),579360);
-  // Lower bound for the full projection, not a VRAM fit guarantee.
-  assert.equal(photoRequirements(spec).vramMB,19056);
-  assert.equal(photoRequirements(hd).vramMB,36669);
-  assert.equal(nativeGpu(hd,32),null);
-  assert.ok(nativeGpu(hd,48));
-  assert.equal(nativeRows(old),nativeRows(spec));
-  assert.equal(nativeRows(nativeTest(480,1366,768).spec),nativeRows(spec));
-  assert.ok(photoRequirements(spec).vramMB>photoRequirements(small).vramMB);
-  assert.equal(nativeGpu(spec,16),null);
-  let requests=0,stock=[16,24,32,48],rents=0;
-  const provider={search:async s=>{requests++;return stock.map(gb=>nativeGpu(s,gb)).filter(Boolean);},
-    rent:async()=>{rents++;throw Error('unexpected rental');}};
-  const opts={dir,provider,origin:'https://example.org'};
-  let jobs=createVastJobs(opts);
-  const classes=async s=>(await jobs.marketOptions(randomUUID(),s,60)).choices.map(o=>o.vramClass).sort((a,b)=>a-b);
-  const quoteFor=(s,gb=32)=>{
-    const offer=nativeGpu(s,gb);
-    return jobs.createQuote({spec:s,graph,offer,choices:[offer],photo:{},video:{},maxMinutes:60});
-  };
-  assert.deepEqual(await classes(spec),[24,32,48]);
-  assert.deepEqual(await classes(hd),[48]);
-  const previous=quoteFor(old),current=quoteFor(spec),stale=quoteFor(spec);
-  await assert.rejects(jobs.generate(previous,1,false,32),/Workflow sudah berubah/);
-  // Backfill an existing failed job on startup, including ComfyUI's actual
-  // allocation error. No stored performance sample from the old code.
-  const file=path.join(dir,current.id,'job.json');
-  const finished={...current,state:'failed',started:Date.now()-60000,releasedAt:Date.now()};
-  const oldFile=path.join(dir,previous.id,'job.json');
-  fs.writeFileSync(oldFile,JSON.stringify({...previous,state:'failed',started:finished.started-120000,
-    releasedAt:finished.started-60000,error:samplerMemory}));
-  jobs=createVastJobs(opts);
-  assert.ok(jobs.performanceHistory().some(r=>r.spec.revision===previousNative && r.failure==='vram'));
-  assert.deepEqual(await classes(spec),[24,32,48]);
-  assert.deepEqual(await classes(nativeTest(480,1366,768).spec),[24,32,48]);
-  assert.deepEqual(await classes(nativeTest(720).spec),[32,48]);
-  stock=[32];
-  const eligible=await jobs.marketOptions(randomUUID(),spec,60);
-  assert.equal(eligible.offer.vramClass,32);
-  assert.equal(eligible.offer.comparison.nativeFailedClass,undefined);
-  stock=[16,24,32,48];
-  for(const patch of [{error:'Dihentikan pemilik'},{error:samplerMemory,leaseExpired:true},
-    {error:samplerMemory,definitelyRejected:true},{error:'ComfyUI: SamplerCustomAdvanced · Allocation on device'}]){
-    fs.writeFileSync(file,JSON.stringify({...finished,...patch}));
-    jobs=createVastJobs(opts);
-    assert.deepEqual(await classes(spec),[24,32,48]);
-  }
-  fs.writeFileSync(file,JSON.stringify({...finished,error:samplerMemory}));
-  jobs=createVastJobs(opts);
-  assert.deepEqual(await classes(spec),[48]);
-  assert.deepEqual(await classes(nativeTest(480,1366,768).spec),[48]);
-  assert.deepEqual(await classes(nativeTest(720).spec),[48]);
-  assert.deepEqual(await classes(small),[16,24,32,48]);
-  const src=texturePlan({photoWidth:768,photoHeight:1366,sourceWidth:360,sourceHeight:640,frames:480,hasAudio:true});
-  for(const other of [singleQuote(src),fl2vaQuote(src),textureQuote(src,'original'),
-    textureQuote(src,'e-photo-motion-1'),textureQuote(src,'e-shape-motion-1'),motionQuote(src)])
-    assert.deepEqual(await classes(other.spec),[16,24,32,48]);
-  const renewed=await jobs.generate(jobs.get(stale.id),1,false,32);
-  assert.equal(renewed.state,'quoted');
-  assert.equal(renewed.offer.vramClass,48);
-  assert.equal(renewed.offer.comparison.nativeFailedClass,32);
-  assert.equal(renewed.started,undefined);
-  fs.rmSync(path.dirname(file),{recursive:true});
-  fs.rmSync(path.dirname(oldFile),{recursive:true});
-  jobs=createVastJobs(opts);
-  stock=[24,32];
-  const none=await jobs.marketOptions(randomUUID(),spec,60);
-  assert.equal(none.offer,undefined);
-  assert.equal(none.availability.nativeFailedClass,32);
-  const before=requests;
-  await assert.rejects(classes(nativeTest(3592).spec),/melebihi semua kelas/);
-  assert.equal(requests,before);
-  assert.equal(rents,0);
-});
-
-test('Alissonerdx rechecks memory even when another failure arrives during provider confirmation',async t=>{
-  const {spec,graph}=nativeTest(),offer=nativeGpu(spec,32);
-  const data={spec,graph,offer,choices:[offer],photo:{},video:{},maxMinutes:60};
-  let rents=0,pins=0;
-  const jobs=createVastJobs({dir:root(t),origin:'https://example.org',pinRuntime:()=>{pins++;},
-    provider:{search:async(s,cap,target)=>{
-      if(target)jobs.save(other,{state:'releasing',releaseReason:'worker',error:samplerMemory,started:Date.now()-10000});
-      return [offer,nativeGpu(spec,48)];
-    },rent:async()=>{rents++;throw Error('unexpected rental');}}});
-  const j=jobs.createQuote(data),other=jobs.createQuote({...data,offer:nativeGpu(spec,32,99)});
-  const result=await jobs.generate(j,1,false,32);
-  assert.equal(result.state,'quoted');
-  assert.deepEqual(result.choices.map(o=>o.vramClass),[48]);
-  assert.match(result.notice,/kehabisan memori/);
-  assert.deepEqual([pins,rents],[0,0]);
 });

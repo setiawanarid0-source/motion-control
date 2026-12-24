@@ -1,5 +1,4 @@
 import {failureType} from './performance.js';
-import {tracksMemory} from './native-memory.js';
 import {H3_WINDOW_FRAMES as windowFrames, h3ModelFrames} from '../minimax-h3-motion.js';
 
 export const MEMORY_PROFILE = 'e3-disk-rife-v1';
@@ -162,7 +161,7 @@ export function estimateOffer(offer, spec, history=[]) {
   const readGB=spec.motionBytes ? Math.ceil(weightsGB(spec)*10)/10 : relayWeightsGB;
   const target=work(spec);
   // A single full timeline has no measured continuation or overlap time.
-  if(['e-single-1','alissonerdx-native-v1'].includes(spec.eProfile))history=history.filter(j=>j.spec?.revision===spec.revision);
+  if(spec.eProfile==='e-single-1')history=history.filter(j=>j.spec?.revision===spec.revision);
   const peers=phaseHistory(history,offer,spec);
   // Do not treat measurements from RGB editing as pose-control measurements.
   history=history.filter(j=>j.spec?.motionBytes===spec.motionBytes && !!j.spec?.samBytes===!!spec.samBytes &&
@@ -250,7 +249,7 @@ export function estimateOffer(offer, spec, history=[]) {
     timeSamples:times.length,timeDeltaPct:deviation(times),billSamples:bills.length,costDeltaPct:deviation(bills)};
   // A sample is evidence of a successful class, never a capacity ceiling.
   // Restrict OOM suppression to a matching card, host and render shape.
-  const matches=tracksMemory(spec)?history.filter(j=>j.offer?.name===offer.name &&
+  const matches=spec.native1080?history.filter(j=>j.offer?.name===offer.name &&
     j.offer.memoryProfile===MEMORY_PROFILE && (j.offer.gpuCount??1)===(offer.gpuCount??1) &&
     Math.floor((j.offer.vram??0)+.5)===Math.floor(offer.vram+.5) &&
     j.spec?.nativeWidth===spec.nativeWidth && j.spec.nativeHeight===spec.nativeHeight &&
@@ -258,7 +257,7 @@ export function estimateOffer(offer, spec, history=[]) {
     j.spec.photoWidth===spec.photoWidth && j.spec.photoHeight===spec.photoHeight):[];
   const proven=matches.filter(j=>j.verified && j.state==='done');
   const peaks=proven.flatMap(j=>j.sampledMiB?.h3??[]).filter(positive);
-  const memory=tracksMemory(spec)?{
+  const memory=spec.native1080?{
     successes:proven.length,observedMiB:peaks.length?Math.max(...peaks):null,
     failed:matches.some(j=>sameHost(j)&&failureType(j)==='vram'&&
       j.started>proven.filter(sameHost).reduce((t,p)=>Math.max(t,p.started),0))}:null;
@@ -300,7 +299,7 @@ export function liveForecast(job, phases, now) {
     return null;
   const spent=now-job.started, handoff=o.deliveryMinutes*minute, render=o.renderMinutes*minute;
   const tail=(o.estimate?.tailMinutes ?? (o.estimate?.rife-(o.estimate?.overlap||0)))*minute;
-  const windowLength=['e-fl2va-1','e-single-1','alissonerdx-native-v1'].includes(spec?.eProfile)?spec.peakFrames:windowFrames;
+  const windowLength=['e-fl2va-1','e-single-1'].includes(spec?.eProfile)?spec.peakFrames:windowFrames;
   let left, basis='plan';
   if(state==='setup'){
     left=o.setupMinutes*minute-spent;

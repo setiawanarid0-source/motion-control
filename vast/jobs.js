@@ -1,12 +1,12 @@
+import {retiredAlissonerdx,tracksMemory} from './alissonerdx-history.js';
 import {revision} from './workflow.js';
-import {nativeRevision,nativeProfile,previousNative,motionTransferRevision,failedNativeClass,nativeRows,tracksMemory} from './native-memory.js';
 import {singleRevision,singleProfile} from './single-e.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
 import {machineState,startupText,workerStages,bootFailures} from './startup.js';
 import fs from 'node:fs';
-import { createPerformanceHistory, deliveryElapsed, akatzSpec, failureType } from './performance.js';
+import { createPerformanceHistory, deliveryElapsed, akatzSpec } from './performance.js';
 import { liveForecast } from './estimate.js';
 import { estimateOffer, findGpuOptions, fitsLimits, fitsBudget, hourlyLimit, rentalWindowMs, limitedMargin, hasZeroRates, hasPaidTransfer, DEFAULT_MAX_HOUR, PRICING_POLICY, validLeaseMinutes } from './provider.js';
 import path from 'node:path';
@@ -15,14 +15,16 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 export const RETENTION = 72 * 3600000;
 export const QUOTE_LIFE = 5 * 60000;
 export const bad = (message, status = 400) => Object.assign(Error(message), {status});
+export function requireAvailableGuide(spec) {
+  if(retiredAlissonerdx(spec))throw bad('Alissonerdx sudah dihapus. Pilih panduan gerak lain lalu cari GPU lagi.',410);
+}
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
-export const currentMarket = spec => spec?.classMarket===true && (
-  (spec.revision===revision && spec.eProfile!==singleProfile && spec.eProfile!==nativeProfile) ||
-  (spec.revision===nativeRevision && spec.eProfile===nativeProfile && spec.h3Segments===1) ||
+export const currentMarket = spec => spec?.classMarket===true && !retiredAlissonerdx(spec) && (
+  (spec.revision===revision && spec.eProfile!==singleProfile) ||
   (spec.revision===singleRevision && spec.eProfile===singleProfile && spec.h3Segments===1) ||
   (spec.revision===fl2vaRevision && spec.eProfile===fl2vaProfile));
 // Existing leases retain the policy the owner selected. Old quotes cannot start.
-const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && [legacyRevision,previousNative,motionTransferRevision].includes(j.spec.revision));
+const activeMarket=j=>currentMarket(j.spec)||Boolean(j.started && j.spec?.classMarket===true && (j.spec.revision===legacyRevision || retiredAlissonerdx(j.spec)));
 const terminal = new Set(['done','failed','expired']);
 const phases = new Set(['setup','render','rife','encode','transfer','failed']);
 const timedPhases = new Set(['boot','setup','render','rife','encode','transfer']);
@@ -118,14 +120,6 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
   const reconnecting=j=>resumed.has(j) && clock()<reconnectUntil;
   const performance=createPerformanceHistory(dir,jobs.values());
-  if(watch){
-    // Verify restoration on startup without logging job, source or host IDs.
-    const history=performance.list();
-    const loads=history.filter(r=>r.failure==='vram' && nativeRows(r.spec)).slice(0,8).map(r=>r.spec);
-    const limits=loads.map(s=>({rows:nativeRows(s),observedRevision:s.revision,
-      blockedThrough:failedNativeClass({...s,revision:nativeRevision},history)}));
-    console.info('Alissonerdx memory guard',JSON.stringify({revision:nativeRevision,limits}));
-  }
   // A probe can become unavailable after the first running observation.
   // Keep that safety limit without claiming the host is still running.
   function contactDeadline(j) {
@@ -274,41 +268,11 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     return risks;
   }
 
-  function memoryBlock(spec){
-    if(spec.revision!==nativeRevision)return 0;
-    const history=[...performance.list()];
-    // Another tab can confirm a quote between the worker error and release.
-    for(const j of jobs.values()){
-      if(j.state==='releasing' && j.releaseReason==='worker' && j.started){
-        const pending={...j,state:'failed'};
-        history.push({...pending,failure:failureType(pending)});
-      }
-    }
-    return failedNativeClass(spec,history);
-  }
-  function checkCapacity(spec){
-    if(spec.revision!==nativeRevision)return;
-    const req=photoRequirements(spec);
-    if(req.vramMB>req.maxVramMB)
-      throw bad('Kebutuhan minimum memori Alissonerdx untuk video utuh ini melebihi semua kelas GPU yang tersedia di Vanta. GPU belum disewa.',422);
-  }
-  const memoryNotice='Kelas GPU ini pernah kehabisan memori untuk beban Alissonerdx yang setara atau lebih ringan. GPU belum disewa.';
-
   async function reviewedOptions(spec,cap,minutes,excluded,rows,budget){
     if(!currentMarket(spec))return findGpuOptions(provider,spec,cap,minutes,excluded,[],rows,budget);
-    checkCapacity(spec);
     // Run the existing eligibility and price checks against a single snapshot.
     rows??=await provider.search(spec,hourlyLimit(cap,budget,spec),undefined,minutes,budget);
-    const blocked=memoryBlock(spec);
-    const rank=async skip=>{
-      if(!blocked)return findGpuOptions(provider,spec,cap,minutes,skip,[],rows,budget);
-      const omit=new Set(skip instanceof Set?skip:[skip]);
-      for(const row of rows)if(row.vramClass<=blocked)omit.add(row.id);
-      const ranked=await findGpuOptions(provider,spec,cap,minutes,omit,[],rows,budget);
-      if(!ranked.choices)return {...ranked,availability:{...ranked.availability,nativeFailedClass:blocked}};
-      const choices=ranked.choices.map(o=>({...o,comparison:{...o.comparison,nativeFailedClass:blocked}}));
-      return {...ranked,choices,offer:choices[0]};
-    };
+    const rank=skip=>findGpuOptions(provider,spec,cap,minutes,skip,[],rows,budget);
     const result=await rank(excluded);
     const risks=toolRisks();
     if(!result.choices?.some(o=>risks.has(String(o.machineId))))return result;
@@ -327,7 +291,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
 
   async function marketOptions(sourceId,spec,maxMinutes) {
-    checkCapacity(spec);
+    requireAvailableGuide(spec);
     // Read once. A refusal can arrive from another tab during this search.
     const rows=await provider.search(spec,Infinity,undefined,maxMinutes);
     const skip=rejectedOffers(sourceId);
@@ -417,11 +381,12 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
   async function generateOnce(j, version, refreshOnly, offerId) {
     if (j.started) return j;
+    requireAvailableGuide(j.spec);
     if (!origin) throw bad('Alamat pengiriman Vanta belum tersedia.',503);
     source(j.id);
     const market=currentMarket(j.spec);
     // Never reinterpret an older approval under new rental terms, even after a restart.
-    if(!market && (!akatzSpec(j.spec) || j.spec.classMarket || j.offer?.classMarket || j.spec.revision===revision || j.spec.revision===fl2vaRevision || j.spec.revision===singleRevision || j.spec.revision===nativeRevision))
+    if(!market && (!akatzSpec(j.spec) || j.spec.classMarket || j.offer?.classMarket || j.spec.revision===revision || j.spec.revision===fl2vaRevision || j.spec.revision===singleRevision))
       throw bad('Workflow sudah berubah. Cari GPU lagi dengan referensi tersimpan.',410);
     if(market && (j.maxBudget!=null || j.maxHour!=null))
       throw bad('Penawaran lama sudah tidak berlaku. Cari GPU lagi dengan referensi tersimpan.',409);
@@ -438,7 +403,6 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     }
     const selected=offerId===undefined ? j.offer : (j.choices || [j.offer]).find(o=>o.id===offerId);
     if(!selected)throw bad('Pilih GPU dari penawaran terbaru.',409);
-    if(j.spec.revision===nativeRevision && selected.vramClass<=memoryBlock(j.spec))return await replaceOffer(j,memoryNotice);
     const cap=hourlyLimit(j.maxHour,j.maxBudget,j.spec);
     if (refreshOnly || j.state==='expired' || j.expires<=clock() || !fitsLimits(selected,cap) || !fitsPhotoHardware(selected,j.spec) ||
         !fitsBudget(selected,j.maxMinutes,j.maxBudget,clock()))
@@ -524,8 +488,6 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       return await replaceOffer(j,'Estimasi terbaru melewati batas sewa awal.');
     // A lost response must reconcile this intent. It must never start a second lease.
     const hostDeadline=!!guard && deadline-started<j.maxMinutes*60000 && deadline===offer.availableUntil-guard.releaseSeconds*1000;
-    // A different lease may have failed while inventory was revalidated.
-    if(j.spec.revision===nativeRevision && offer.vramClass<=memoryBlock(j.spec))return await replaceOffer(j,memoryNotice);
     // Freeze the actual (revalidated) selection before a single paid call.
     const runtimeHash=pinRuntime?.({...j,offer});
     save(j,{state:'renting',started,deadline,offer,choices:null,tokenHash:digest(token),runtimeHash,notice:null,
