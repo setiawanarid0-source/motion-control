@@ -837,11 +837,6 @@ if __package__ and Path(__file__).with_name('motion_nodes.py').is_file():
     NODE_CLASS_MAPPINGS.update(VantaMotionMap=VantaMotionMap,VantaMotionPrompt=VantaMotionPrompt)
 
 
-if __package__ and Path(__file__).with_name('native_h3.py').is_file():
-    from .native_h3 import VantaNativeH3Memory
-    NODE_CLASS_MAPPINGS['VantaNativeH3Memory'] = VantaNativeH3Memory
-
-
 if __package__ and os.environ.get('VANTA_NODE_INPUTS'):
     # Bind the readers after VideoHelperSuite has registered, irrespective
     # of custom-node load order. This never runs in the second RIFE process.

@@ -793,8 +793,6 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     if manifest.get('memoryProfile'):
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
-        if manifest.get('graph', {}).get('native_memory', {}).get('class_type') == 'VantaNativeH3Memory':
-            download(REMOTE + '/native_h3.py', node_dir / 'native_h3.py', private=True)
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         mode = guide_mode(manifest)
@@ -1702,8 +1700,7 @@ def run_job():
             except requests.RequestException:
                 pass
         marker.touch()
-        spec = manifest.get('spec', {})
-        if spec.get('native1080') or (spec.get('eProfile') == 'alissonerdx-native-v1' and spec.get('nativeResolution') == 768):
+        if manifest.get('spec',{}).get('native1080'):
             stop_sample = threading.Event()
             threading.Thread(target=sample_memory,args=(stop_sample,),daemon=True).start()
             try:

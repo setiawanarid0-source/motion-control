@@ -1,12 +1,10 @@
+import {nativeProfile,nativeRevision,previousNative,motionTransferRevision} from '../vast/alissonerdx-history.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import express from 'express';
 import multer from 'multer';
 import { chromium } from 'playwright-core';
 import {revision} from '../vast/workflow.js';
-import {nativeQuote,nativeRevision} from '../vast/alissonerdx.js';
-import {failedNativeClass,previousNative,motionTransferRevision} from '../vast/native-memory.js';
-import {texturePlan} from '../vast/original-e.js';
 import {findGpuOptions,offerInfo,PRICING_POLICY} from '../vast/provider.js';
 import {photoRequirements,motionLayout} from '../vast/photo-grid.js';
 
@@ -70,14 +68,10 @@ const small={...fixture,id:61,machine_id:106,gpu_name:'RTX 4080',compute_cap:890
   cpu_cores_effective:undefined,dph_total:.17};
 listings.push(small,{...small,id:62,machine_id:107,gpu_ram:16384,dph_total:.12,inet_up_cost:.001});
 let audit,miss,marketReads=0,generateMode='check',generationRequests=0;
-let nativeFailureRevision;
 function checkTerms(body){
   assert.equal(body.workflow,'akatz');
   assert.equal(body.classMarket,true);
   assert.equal(body.autoExtend,true);
-  assert.equal(body.nativeRevision,body.photoMotion==='alissonerdx'?nativeRevision:undefined);
-  if(body.photoMotion==='alissonerdx')assert.ok([768,1080].includes(body.nativeResolution));
-  else assert.equal(body.nativeResolution,undefined);
   for(const key of ['maxBudget','maxHour','role','resolution','recent'])assert.ok(!Object.hasOwn(body,key),key);
 }
 let releaseCheck;
@@ -94,7 +88,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   assert.equal(req.body.includeAlternatives,true);
   if(miss==='offline')return res.status(502).json({error:'Vast.ai sedang tidak bisa dihubungi.'});
   if(miss==='busy')return res.status(429).json({error:'busy'});
-  assert.ok([false,true,'shape','motion','fl2va','single','alissonerdx'].includes(req.body.photoMotion));
+  assert.ok([false,true,'shape','motion','fl2va','single'].includes(req.body.photoMotion));
   const spec={revision,classMarket:true,directE:true,photoGrid:true,...motionLayout(src.photoWidth,src.photoHeight),
     ...(req.body.photoMotion==='fl2va'?{revision:'akatz-v1.5-pika-fl2va.1+vast-rife60.1',
         eProfile:'e-fl2va-1',motionGuide:'landmarks-workflow-v1',anchorFrame:req.body.anchorFrame}:
@@ -105,27 +99,17 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
   if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.1+vast-rife60.1',
     eProfile:'e-single-1',sceneGuide:'photo-scene-workflow-v1',visualProfile:'e-visual-1',originalE:true,h3Segments:1,
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
-  if(req.body.photoMotion==='alissonerdx'){
-    assert.equal(req.body.anchorFrame,undefined);
-    Object.assign(spec,nativeQuote(texturePlan({...spec,hasAudio:true}),req.body.nativeResolution).spec);
-  }
   spec.requirements=photoRequirements(spec);
-  const blocked=req.body.photoMotion==='alissonerdx'?failedNativeClass(spec,[{
-    state:'failed',failure:'vram',spec:{...spec,revision:nativeFailureRevision??spec.revision},
-    offer:{gpuCount:1,vramClass:32}
-  }]):0;
   const provider={search:async(spec,cap)=>{
     marketReads++;
     assert.equal(cap,Infinity);
-    const rows=miss?[]:listings.map(row=>offerInfo(row,spec)).filter(Boolean)
-      .filter(o=>!blocked || o.vramClass>blocked);
+    const rows=miss?[]:listings.map(row=>offerInfo(row,spec)).filter(Boolean);
     rows.audit=audit || {received:listings.length,compatible:rows.length};
     return rows;
   }};
   const maxMinutes=req.body.maxMinutes;
   const result=await findGpuOptions(provider,spec,null,maxMinutes);
   if(!result.offer)return res.json({...result,state:'no_match',maxMinutes,photoTarget:spec});
-  if(blocked)result.offer.comparison.nativeFailedClass=blocked;
   if(toolHistory && result.offer)Object.assign(result.choices.find(o=>o.vramClass===24).comparison,toolHistory);
   const job={id:'offer-'+(quotes.length+1),pricing:PRICING_POLICY,sourceId:src.id,mediaExpires:src.expires,
     maxHour:null,maxMinutes,autoExtend:true,state:'quoted',expires:Date.now()+300000,quoteVersion:1,spec,...result};
@@ -381,7 +365,7 @@ try{
   assert.match(await page.locator('#vastSavedSource').innerText(),/photo2.png/);
   miss=false;
   audit={received:listings.length,compatible:5,incomplete:true,failed:1};
-  async function scanMarket(duration=60,expected){
+  async function scanMarket(duration=60){
     const previous=marketReads;
     const response=page.waitForResponse(res=>res.url().endsWith('/quotes'));
     await search.click();
@@ -392,7 +376,7 @@ try{
     await page.locator('#vastSearch:enabled').waitFor();
     assert.equal(marketReads,previous+1,'Every click must fetch current offers');
     assert.deepEqual(await offers.evaluateAll(nodes=>nodes.map(n=>[n.dataset.vram,n.value])),
-      expected??[['16','61'],['24','42'],['32','43'],['80','44']]);
+      [['16','61'],['24','42'],['32','43'],['80','44']]);
     assert.equal(await page.locator('#vastList input:checked').count(),0);
     assert.ok(await generate.isHidden());
     assert.equal(await search.innerText(),'Perbarui penawaran');
@@ -748,6 +732,9 @@ try{
   assert.equal(generationRequests,priorGenerateRequests);
   toolHistory=null;
   const guide=page.locator('#vastGuide');
+  assert.deepEqual(await guide.locator('option').evaluateAll(items=>items.map(i=>i.value)),
+    ['original','single','photo','shape','motion','fl2va']);
+  assert.equal(await page.locator('#vastResolution').count(),0);
   assert.equal(await guide.inputValue(),'original');
   await guide.selectOption('photo');
   assert.ok(await page.locator('#vastGuideHint').isVisible());
@@ -799,75 +786,8 @@ try{
   assert.equal(uploads.length,2);
   assert.equal(generationRequests,priorGenerateRequests);
   const time=page.locator('#vastPoseTime');
-  const resolution=page.locator('#vastResolution');
-  assert.ok(await resolution.isHidden());
   assert.ok(await time.isHidden());
-  await guide.selectOption('alissonerdx');
-  assert.ok(await resolution.isVisible());
-  assert.equal(await resolution.inputValue(),'1080');
-  assert.deepEqual(await resolution.locator('option').allTextContents(),['1080p','768p']);
-  assert.ok(await generate.isHidden());
-  assert.ok(await time.isHidden());
-  assert.match(await page.locator('#vastGuideHint').innerText(),/Pose awal.*video/);
-  await scanMarket(60,[['80','44']]);
-  assert.match(await page.locator('#vastFeedback').textContent(),/32 GB ke bawah diblokir/);
-  assert.equal(quotes.at(-1).spec.eProfile,'alissonerdx-native-v1');
-  await choose(80);
-  assert.match(await page.locator('#vastHardware').textContent(),/Alissonerdx.*Character Swap v1.1 Native.*1 segmen · 8 langkah.*Frame pertama video/s);
-  assert.match(await page.locator('#vastLeaseNote').textContent(),/Alissonerdx.*32 GB ke bawah diblokir.*memori/);
-  nativeFailureRevision=motionTransferRevision;
-  await scanMarket(60,[['80','44']]);
-  assert.doesNotMatch(await page.locator('#vastFeedback').textContent(),/diblokir/);
-  await choose(80);
-  assert.doesNotMatch(await page.locator('#vastLeaseNote').textContent(),/diblokir/);
-  const scansBeforeChange=marketReads;
-  await resolution.selectOption('768');
-  assert.equal(await offers.count(),0);
-  assert.ok(await generate.isHidden());
-  assert.match(await page.locator('#vastPhotoTarget').innerText(),/768 × 1366 .*RIFE 60 FPS/);
-  assert.match(await vast.textContent(),/Alissonerdx · 768p native/);
-  assert.equal(marketReads,scansBeforeChange);
-  await scanMarket(60,[['24','42'],['32','43'],['80','44']]);
-  assert.equal(quotes.at(-1).spec.nativeResolution,768);
-  assert.equal(await page.locator('#vastList label').filter({hasText:'16 GB VRAM'}).count(),0);
-  await choose(24);
-  assert.match(await page.locator('#vastHardware').textContent(),/768p.*768 × 1376.*1 segmen/s);
-  await resolution.selectOption('1080');
-  assert.ok(await generate.isHidden());
-  assert.equal(await offers.count(),0);
-  assert.match(await page.locator('#vastPhotoTarget').innerText(),/1080 × 1920/);
-  await resolution.selectOption('768');
-  await scanMarket(60,[['24','42'],['32','43'],['80','44']]);
-  await page.reload();
-  await offers.first().waitFor();
-  assert.equal(await guide.inputValue(),'alissonerdx');
-  assert.equal(await resolution.inputValue(),'768');
-  assert.match(await page.locator('#vastPhotoTarget').innerText(),/768 × 1366/);
-  assert.equal(await page.locator('#vastList input:checked').count(),0);
-  await choose(32);
-  assert.equal(uploads.length,2);
-  assert.equal(generationRequests,priorGenerateRequests);
-  // Inspect the browser payload at the localhost boundary. No provider request.
-  const nativeOffer=quotes.at(-1);
-  const submitPath='**/api/vast/jobs/'+nativeOffer.id+'/generate';
-  let payload;
-  await page.route(submitPath,route=>{
-    payload=route.request().postDataJSON();
-    return route.fulfill({status:409,json:{error:'Akhir simulasi lokal.'}});
-  },{times:1});
-  await generate.click();
-  await page.getByText(/Akhir simulasi lokal/).first().waitFor();
-  assert.equal(payload.photoMotion,'alissonerdx');
-  assert.equal(payload.nativeResolution,768);
-  assert.equal(payload.nativeRevision,nativeRevision);
-  assert.equal(payload.anchorFrame,undefined);
-  assert.equal(payload.quoteVersion,nativeOffer.quoteVersion);
-  assert.equal(generationRequests,priorGenerateRequests);
   await guide.selectOption('fl2va');
-  assert.ok(await resolution.isHidden());
-  assert.match(await page.locator('#vastPhotoTarget').innerText(),/1080 × 1920/);
-  assert.match(await vast.textContent(),/Turbo8 Tekstur E · 1080p native/);
-  assert.ok(await generate.isHidden());
   assert.ok(await time.isVisible());
   assert.equal(await time.inputValue(),'0');
   await time.fill('3.25');
@@ -1052,13 +972,34 @@ try{
   assert.ok(await retry.locator('#vastGenerate').isHidden());
   assert.equal(generationRequests,previousRequests);assert.equal(uploads.length,2);
   assert.deepEqual(rentals,['offer-2']);assert.deepEqual(errors,[]);
+  // Existing uploads may be reused, but a retired selection cannot select an E job for the owner.
+  const reads=marketReads;
+  await retry.evaluate(()=>{
+    const key='vanta.vast.savedSource';
+    sessionStorage.setItem(key,JSON.stringify({...JSON.parse(sessionStorage.getItem(key)),photoMotion:'alissonerdx',
+      nativeResolution:768,native1080:false,width:768,height:1366}));
+    sessionStorage.setItem('vanta.vast.selectedQuote','retired-offer');
+  });
+  await retry.reload();
+  await retry.locator('#vastGuide:enabled').waitFor();
+  assert.equal(await retry.locator('#vastGuide').inputValue(),'');
+  assert.match(await retry.locator('#vastGuideHint').innerText(),/Alissonerdx sudah dihapus/);
+  assert.ok(await retry.locator('#vastSearch').isDisabled());
+  assert.ok(await retry.locator('#vastGenerate').isHidden());
+  assert.ok(await retry.locator('#vastPhotoTarget').isHidden());
+  assert.match(await retry.locator('#vastSavedSource').innerText(),/photo2.png/);
+  await retry.locator('#vastGuide').selectOption('single');
+  await retry.locator('#vastSearch:enabled').waitFor();
+  assert.equal(marketReads,reads);
+  assert.equal(generationRequests,previousRequests);
   await retry.close();
   // A finished native job must stay distinct from older jobs on a fresh phone view.
   const history=await browser.newPage({viewport:{width:360,height:780}});
   history.setDefaultTimeout(8000);
   history.on('pageerror',e=>errors.push(e.message));
   await history.route('https://**',r=>r.abort());
-  const finished={...jobs[0],id:'native-complete',spec:nativeOffer.spec};
+  const finished={...jobs[0],id:'native-complete',spec:{...jobs[0].spec,
+    revision:nativeRevision,eProfile:nativeProfile,h3Segments:1,width:768,height:1366,nativeResolution:768}};
   const oldNative=[previousNative,motionTransferRevision].map((revision,i)=>({...finished,
     id:'transfer-'+i,spec:{...finished.spec,revision}}));
   await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,...oldNative,jobs[0]]}}));

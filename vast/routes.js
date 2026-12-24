@@ -1,3 +1,4 @@
+import {nativeProfile,nativeRevisions} from './alissonerdx-history.js';
 import express from 'express';
 import multer from 'multer';
 import fs from 'node:fs';
@@ -9,7 +10,7 @@ import { confirmed, createDelivery, canReceiveOutput } from './delivery.js';
 import { fileURLToPath } from 'node:url';
 import { privateMediaKey } from '../private-media-bucket.js';
 import { createVastProvider, MEMORY_PROFILE, DEFAULT_MINUTES, validLeaseMinutes } from './provider.js';
-import { bad, createVastJobs, currentMarket, RETENTION } from './jobs.js';
+import { bad, createVastJobs, currentMarket, requireAvailableGuide, RETENTION } from './jobs.js';
 import { leaseRuntime, scripts as runtimeScripts } from './lease-runtime.js';
 import { createRentalNotifications } from './notifications.js';
 import { akatzSpec } from './performance.js';
@@ -17,8 +18,6 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {renderVideo} from './fl2va-guide.js';
-import {nativeRevisions} from './native-memory.js';
-import {nativeProfile,nativeRevision,nativeQuote,nativeDelivery,nativeModels} from './alissonerdx.js';
 import {singleProfile,singleRevision,singleQuote,singleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
@@ -37,9 +36,8 @@ const errorHandler = (err,req,res,next) => {
 };
 // Keep false / true on the wire for the two existing choices. An older
 // server will reject the new literal instead of renting with the wrong graph.
-const guideFor=profile=>profile===nativeProfile?'alissonerdx':profile===singleProfile?'single':profile===fl2vaProfile?'fl2va':profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
+const guideFor=profile=>profile===singleProfile?'single':profile===fl2vaProfile?'fl2va':profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
 function deliverE(graph,spec,smallGpu){
-  if(spec.revision===nativeRevision)return nativeDelivery(graph,spec,smallGpu);
   if(spec.revision===singleRevision)return singleDelivery(graph,spec,smallGpu);
   if(spec.revision===fl2vaRevision)return fl2vaDelivery(graph,spec,smallGpu);
   return (spec.eProfile===motionTrialProfile?motionDelivery:textureDelivery)(graph,spec,smallGpu);
@@ -125,15 +123,15 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     }
   }
   function buildManifest(j) {
+    requireAvailableGuide(j.spec);
     const compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
     const legacy=j.spec.revision===legacyRevision,texture=[revision,singleRevision].includes(j.spec.revision);
-    const native=j.spec.revision===nativeRevision;
-    const direct=native||texture||j.spec.revision===fl2vaRevision||legacy;
+    const direct=texture||j.spec.revision===fl2vaRevision||legacy;
     const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     return {revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
-      graph:toRun,models:native?nativeModels:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
+      graph:toRun,models:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
         [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256,...(j.photo.convertToSrgb?{convertToSrgb:true}:{})},video:{sha256:renderVideo(j).sha256}};
   }
@@ -283,7 +281,16 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.post('/sources',requireReady,upload,async(req,res)=>{
     res.status(201).json(receipt(await stageSource(req)));
   });
+  // Never silently turn a retired selection from an old tab into a paid E job.
+  function checkGuideRequest(body) {
+    if(!body)return;
+    if(body.photoMotion==='alissonerdx' || body.nativeRevision!==undefined || body.nativeResolution!==undefined)
+      requireAvailableGuide({eProfile:nativeProfile});
+    requireAvailableGuide(body);
+  }
   owner.post('/quotes',requireReady,async(req,res)=>{
+    checkGuideRequest(req.body);
+    requireAvailableGuide({eProfile:env.VANTA_E_PROFILE});
     requireMarket(req);
     const src=akatzSource(req.body.sourceId);
     const maxMinutes=req.body.maxMinutes===undefined?DEFAULT_MINUTES:req.body.maxMinutes;
@@ -291,27 +298,20 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
     const {photoMotion}=req.body;
-    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && !['shape','motion','fl2va','single','alissonerdx'].includes(photoMotion))
+    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && !['shape','motion','fl2va','single'].includes(photoMotion))
       throw bad('Pilih panduan gerak yang tersedia.',400);
     // Only the owner can opt in at quote time. Clients cannot supply a
     // profile name or change a committed graph during a rental.
-    const profile=env.VANTA_E_PROFILE ?? (photoMotion==='alissonerdx'?nativeProfile:photoMotion==='single'?singleProfile:photoMotion==='fl2va'?fl2vaProfile:photoMotion==='motion'?motionTrialProfile:
+    const profile=env.VANTA_E_PROFILE ?? (photoMotion==='single'?singleProfile:photoMotion==='fl2va'?fl2vaProfile:photoMotion==='motion'?motionTrialProfile:
       photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
-    if((photoMotion!==undefined || profile===nativeProfile || profile===singleProfile || profile===motionTrialProfile || profile===fl2vaProfile) && photoMotion!==guideFor(profile))
+    if((photoMotion!==undefined || profile===singleProfile || profile===motionTrialProfile || profile===fl2vaProfile) && photoMotion!==guideFor(profile))
       throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
-    const {nativeResolution}=req.body;
-    if(nativeResolution!==undefined && (profile!==nativeProfile || ![768,1080].includes(nativeResolution)))
-      throw bad('Pilihan 768p dan 1080p hanya tersedia untuk Alissonerdx.',400);
-    // An open Motion Transfer tab must not silently book a Character Swap.
-    if(profile===nativeProfile && req.body.nativeRevision!==nativeRevision)
-      throw bad('Alissonerdx sudah berganti ke Character Swap. Muat ulang halaman dan cari GPU lagi.',409);
     const staged=await planFor(src);
     const {anchorFrame}=req.body;
     if(anchorFrame!==undefined && (profile!==fl2vaProfile || !Number.isSafeInteger(anchorFrame) ||
         anchorFrame<0 || anchorFrame>=staged.spec.frames))
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
-    const {spec,graph}=profile===nativeProfile?nativeQuote(staged,nativeResolution):
-      profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
+    const {spec,graph}=profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
     // Quotes use the staged metadata only. The input node creates
     // the guide when ComfyUI executes the existing graph.
@@ -338,6 +338,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     ready();
     const selected=owned(req);
     if(!selected.started){
+      checkGuideRequest(req.body);
+      requireAvailableGuide(selected.spec);
       // Do not start a pre-restore quote under the same E label. A new
       // search can reuse the upload. Running leases retain their manifest.
       if(!currentMarket(selected.spec) || selected.autoExtend!==true ||
@@ -345,13 +347,6 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
-      if(guide==='alissonerdx' && req.body.nativeRevision!==selected.spec.revision)
-        throw bad('Versi Alissonerdx berubah. Muat ulang halaman dan cari GPU lagi.',409);
-      const {nativeResolution=1080}=req.body;
-      if(guide==='alissonerdx'?nativeResolution!==(selected.spec.nativeResolution??1080):req.body.nativeResolution!==undefined)
-        throw bad('Resolusi berubah. Cari GPU lagi dengan referensi tersimpan.',409);
-      if(guide==='alissonerdx' && (req.body.anchorFrame!==undefined || selected.motionClip))
-        throw bad('Panduan Alissonerdx harus memakai video asli dari awal. Cari GPU lagi.',409);
       if(guide==='single' && selected.spec.sceneGuide!==sceneVersion)
         throw bad('Panduan latar foto sudah berubah. Cari GPU lagi untuk E Satu Segmen.',410);
       if(guide==='single' && req.body.anchorFrame!==undefined)throw bad('E Satu Segmen memakai pose awal. Cari GPU lagi.',409);
@@ -442,11 +437,6 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, manifest=runtime.get(j), toRun=manifest.graph;
     // Record what was actually served to the worker, without media or prompts.
-    if(watch && j.spec.revision===nativeRevision)console.info('Vanta Alissonerdx manifest',JSON.stringify({
-      output:[toRun.crop.inputs.width,toRun.crop.inputs.height],canvas:[toRun[289].inputs.width,toRun[289].inputs.height],
-      job:j.id.slice(0,8),revision:j.spec.revision,frames:j.spec.frames,modelFrames:toRun[289].inputs.length,
-      guide:toRun[81].inputs.image[0],audio:!!toRun[81].inputs.audio,outputFrames:toRun[490].inputs.output_frames,
-      steps:toRun[181].inputs.steps,seed:toRun[13].inputs.noise_seed,models:manifest.models.length}));
     if(watch && j.spec.revision===fl2vaRevision)console.info('Vanta FL2VA manifest',JSON.stringify({
       job:j.id.slice(0,8),revision:j.spec.revision,guide:j.spec.motionGuide,anchor:j.spec.anchorFrame,segments:j.spec.h3Segments,
       frames:j.spec.frames,padding:j.spec.h3Padding,models:manifest.models.length,sampler:toRun[9].inputs.sampler_name}));
