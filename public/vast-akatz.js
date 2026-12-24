@@ -6,18 +6,21 @@
   const when = time => new Date(time).toLocaleString('id-ID', {day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   // Keep the original labels on historical jobs and reject stale quotes.
   const relayJob=job=>job.spec?.revision?.startsWith('akatz-v1.5-relay2-');
+  const nativeTitle='Alissonerdx · Motion Transfer v1.0 · Native Guide Latents (uji coba)';
+  const usesNative=job=>job?.spec?.revision==='akatz-alissonerdx-native.1+vast-rife60.1' &&
+    job.spec.eProfile==='alissonerdx-native-v1' && job.spec.h3Segments===1;
   const usesSingle=job=>job?.spec?.revision==='akatz-v1.5-texture-e-single.1+vast-rife60.1' &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
-  const currentMotion=job=>usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const currentMotion=job=>usesNative(job)||usesSingle(job)||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
   const photoMotion=()=>{
     const mode=el('Guide').value;
-    return mode==='single'||mode==='fl2va'||mode==='motion'||mode==='shape'?mode:mode==='photo';
+    return mode==='alissonerdx'||mode==='single'||mode==='fl2va'||mode==='motion'||mode==='shape'?mode:mode==='photo';
   };
   const usesMotionTrial=job=>job?.spec?.eProfile==='e-motion-trial-1';
   const usesPhotoMotion=job=>job?.spec?.eProfile==='e-photo-motion-1';
@@ -27,7 +30,7 @@
     return seconds>=0?Math.floor(seconds*24):null;
   }
   const poseTerms=()=>photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
-  const guideMatches=job=>usesSingle(job)?photoMotion()==='single':usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
+  const guideMatches=job=>usesNative(job)?photoMotion()==='alissonerdx':usesSingle(job)?photoMotion()==='single':usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
     usesMotionTrial(job)
     ?photoMotion()==='motion' && job.spec.visualProfile==='e-visual-1'
     :(usesShape(job)?'shape':usesPhotoMotion(job))===photoMotion() && job?.spec?.eProfile!=='e-no-caption-1';
@@ -35,7 +38,9 @@
   function renderGuideHint(){
     el('GuideHint').hidden=!photoMotion();
     el('PoseTiming').hidden=photoMotion()!=='fl2va';
-    el('GuideHint').textContent=photoMotion()==='single'
+    el('GuideHint').textContent=photoMotion()==='alissonerdx'
+      ?'Satu proses H3 dari awal sampai akhir. Foto menjadi acuan wajah, tubuh, seluruh pakaian, latar dan cahaya. Pose awal, gerak, mimik dan kamera mengikuti video. Tekstur kain dan latar masih bisa berubah. Kebutuhan VRAM dan waktu proses belum terukur.'
+      :photoMotion()==='single'
       ?'Saat Generate, workflow memakai latar foto di seluruh panduan gerak. Waktu persiapan termasuk waktu sewa, meski panduan gagal. H3 memproses seluruh video sekali, dengan foto sebagai patokan pose awal. Area yang tertutup di foto diperkirakan. Kebutuhan VRAM belum terukur. Di atas 15 detik, gerakan dan tampilan bisa berubah.'
       :photoMotion()==='fl2va'
       ?'Foto menjadi acuan orang dan latar. Saat Generate, workflow melacak gerakan, mimik dan kamera untuk membuat panduan tanpa gambar asli video. Waktu persiapan termasuk waktu sewa, meski panduan gagal. Gerak yang tertutup atau terlalu cepat bisa meleset.'
@@ -53,7 +58,8 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesSingle(job)?'E Satu Segmen · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
+  const workflow=job=>usesNative(job)?nativeTitle+' · 1080p · 60 FPS':
+    usesSingle(job)?'E Satu Segmen · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
     usesFl2va(job)?'E FL2VA · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
     usesMotionTrial(job)?'Akatz V1.5 · E Gerak (uji coba) · 1080p · 60 FPS':
     usesShape(job)?'Akatz V1.5 · Gerak dan bentuk · 1080p · 60 FPS':usesPhotoMotion(job)?'Akatz V1.5 · Prioritaskan foto · 1080p · 60 FPS':currentMotion(job)?'Akatz V1.5 · Motion Control · E asli · 1080p · 60 FPS':
@@ -65,6 +71,7 @@
     boot:'Menyiapkan mesin dan koneksi',setup:'Menyiapkan model dan referensi',render:'Merender Akatz',rife:'Interpolasi RIFE',
     encode:'Menyimpan MP4 60 FPS',transfer:'Mengirim MP4 ke Vanta',returning:'Memeriksa salinan MP4',
     releasing:'Melepas GPU',done:'MP4 diterima · GPU dilepas',failed:'Gagal'};
+  const phaseName=(job,name)=>usesNative(job) && name==='render'?'Merender Alissonerdx':phase[name] || name;
   function modelTraffic(bytes){
     if(!bytes)return 'Menunggu data unduhan';
     const size=bytes>=1e9?number(bytes/1e9)+' GB':bytes>=1e6?number(bytes/1e6)+' MB':
@@ -73,7 +80,7 @@
   }
   function stageLabel(job){
     const s=job.startup;
-    if(!s || !['boot','setup'].includes(job.state))return phase[job.state] || job.state;
+    if(!s || !['boot','setup'].includes(job.state))return phaseName(job,job.state);
     const p=s.preparation;
     if(job.state==='setup' && p && p.done<p.total)
       return s.label+' · '+p.done+'/'+p.total+' berkas · '+modelTraffic(p.bytes);
@@ -99,7 +106,7 @@
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
   if(savedSource?.photoMotion==='fl2va' && Number.isFinite(savedSource.poseSeconds) && savedSource.poseSeconds>=0)
     el('PoseTime').value=String(savedSource.poseSeconds);
-  el('Guide').value=['motion','shape','fl2va','single'].includes(savedSource?.photoMotion)?savedSource.photoMotion:savedSource?.photoMotion===true?'photo':'original';
+  el('Guide').value=['motion','shape','fl2va','single','alissonerdx'].includes(savedSource?.photoMotion)?savedSource.photoMotion:savedSource?.photoMotion===true?'photo':'original';
   renderGuideHint();
   let videoDuration=savedSource?.duration || 0;
   function rememberSource(record) {
@@ -345,7 +352,8 @@
       el('GpuName').textContent=gpuName(o);
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
-      el('LeaseNote').textContent=(usesSingle(job)?
+      el('LeaseNote').textContent=(usesNative(job)?
+        'Alissonerdx masih dalam uji coba. Video diproses utuh tanpa dibagi atau diulang otomatis. Waktu sewa tetap ditagih jika memori habis. ':usesSingle(job)?
         'E Satu Segmen masih dalam uji coba. Jika VRAM kurang, proses bisa gagal dan waktu sewa tetap ditagih. Vanta tidak akan membagi video atau mencoba ulang otomatis. ':'')+
         (o.comparison?.toolRiskAt?
         'Mesin ini sudah dua kali gagal memasang alat sistem. Biaya sewa tetap berjalan selama persiapan. ':'')+
@@ -354,7 +362,11 @@
       pairs(el('Hardware'),[['Workflow',workflow(job)],
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
-        ...(usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
+        ...(usesNative(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
+          ['Patokan pose','Frame pertama video'],
+          ['Acuan foto','Wajah, tubuh, pakaian, latar dan pencahayaan'],
+          ['Durasi H3',job.spec.h3ModelFrames+' frame'+(job.spec.h3Padding?' · '+job.spec.h3Padding+' frame pengisi dibuang sebelum RIFE':'')]]:
+          usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
           ...(['photo-scene-v2','photo-scene-workflow-v1'].includes(job.spec.sceneGuide)?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
           ...(Number.isSafeInteger(job.outfitFrames)?[['Pakaian di video gerak',job.outfitFrames
@@ -970,7 +982,7 @@
       ...(job.deadline && !job.releasedAt?[[autoLease(job)?'Akhir periode sewa':'Batas pelepasan GPU',when(job.deadline)],
         [autoLease(job)?'Sisa waktu periode ini':'Sisa waktu hingga batas',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']]:[]),
       ['Waktu sewa',number(job.billedMs/60000)+' menit'+(job.releasedAt?'':' sejauh ini')],
-      ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[(phase[stage]||stage)+' · aktual',
+      ...Object.entries(job.phaseMs || {}).map(([stage,ms])=>[phaseName(job,stage)+' · aktual',
         ms<1000?'< 1 detik':durationLabel(Math.round(ms/1000))]),
       ...(estimated?[[cost[0],cost[1]+(hasFreeTransfer(job)?'':' · belum termasuk biaya transfer')]]:[]),
       ...(job.startup?.log?.length?[['Riwayat persiapan',job.startup.log.map(e=>stamp(e.at)+' · '+e.label).join('\n')]]:[]),
@@ -1012,7 +1024,7 @@
           throw Error('Referensi tidak tersedia. Pilih foto dan video kembali.');
         rememberSource(record);
         useMeasuredDuration(record.duration);
-        el('Guide').value=usesSingle(job)?'single':usesFl2va(job)?'fl2va':usesMotionTrial(job)?'motion':
+        el('Guide').value=usesNative(job)?'alissonerdx':usesSingle(job)?'single':usesFl2va(job)?'fl2va':usesMotionTrial(job)?'motion':
           usesShape(job)?'shape':usesPhotoMotion(job)?'photo':'original';
         // Round up to a millisecond inside the original 24 fps frame.
         if(usesFl2va(job))el('PoseTime').value=String(Math.ceil(anchor*1000/24)/1000);
@@ -1179,7 +1191,7 @@
     if(!releasedAt && job.deadline)lease.push([autoLease(job)?'Akhir periode sewa':'Batas pelepasan GPU',when(job.deadline)],
       ['Sisa waktu',number(Math.max(0,job.deadline-Date.now())/60000)+' menit']);
     if(job.alert?.kind==='release' && job.releaseAttempts)lease.push(['Upaya pelepasan gagal',String(job.releaseAttempts)]);
-    const phases=Object.entries(job.phaseMs || {}).map(([name,ms])=>[phase[name] || name,elapsed(ms)]);
+    const phases=Object.entries(job.phaseMs || {}).map(([name,ms])=>[phaseName(job,name),elapsed(ms)]);
     const files=[['Foto sumber',s.photoName],['Video referensi',s.videoName]];
     if(o?.bytes>0)files.push(['Ukuran MP4',number(o.bytes/1e6)+' MB']);
     if(o?.frames>0)files.push(['Jumlah frame',o.frames]);
@@ -1214,7 +1226,7 @@
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
-      historyTitle:usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
+      historyTitle:usesNative(j)?nativeTitle:usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
         usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),
       finishedAt:j.releasedAt?new Date(j.releasedAt).toISOString():null,runtimeMs:j.billedMs,
       status:j.state==='done'?'success':j.state==='failed'?'failed':'processing',statusDetail:j.alert?.title || stageLabel(j),
