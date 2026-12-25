@@ -10,6 +10,12 @@ const contracts=JSON.parse(fs.readFileSync(new URL('./fixtures/kie-seedream55-gp
 const ids=['seedream55','flare26','sunburst26','economy26'];
 const models=ids.map(id=>KIE_MODELS.find(m=>m.id===id));
 assert.ok(models.every(Boolean));
+for(const m of KIE_MODELS)for(const mode of ['create','edit']){
+  const input=buildKieInput(m,mode,{prompt:'A natural product photograph',aspect:'1:1',
+    resolution:m.resolutions[0]||'1K',urls:mode==='edit'?['https://example.com/a.png']:[]});
+  if(['seedream','seedream55'].includes(m.id))assert.equal(input.nsfw_checker,false);
+  else assert.ok(!Object.hasOwn(input,'nsfw_checker'),m.id+' should keep its original payload');
+}
 for(const model of models)for(const mode of ['create','edit']){
   const schema=contracts.find(c=>c.schema.model.includes(model[mode]))?.schema;
   assert.ok(schema,'Model ID must exist in the captured official KIE contract: '+model[mode]);
@@ -47,7 +53,7 @@ fs.writeFileSync(path.join(root,'accounts.enc'),encrypt({accounts:[{
   id:'fixture-account',name:'Account 01',key:secret,state:'ready',credits:50,fingerprint:'fixture',
   lastAttemptAt:new Date().toISOString()}]}));
 const calls=[],submissions=[],originalAdapter=axios.defaults.adapter;
-let uncertain=false,uploaded=0;
+let uncertain=false,uploaded=0,recordFailure=null;
 axios.defaults.adapter=async config=>{
   calls.push(config.url);assert.equal(config.headers.get('Authorization'),'Bearer '+secret);
   let data;
@@ -60,7 +66,7 @@ axios.defaults.adapter=async config=>{
     if(uncertain)throw Error('Fixture transport timeout after create');
     data={taskId:'fixture-model-task-'+submissions.length};
   }else if(config.url.startsWith('https://api.kie.ai/api/v1/jobs/recordInfo?')){
-    data={state:'success',resultJson:JSON.stringify({resultUrls:['https://example.com/result.png']}),creditsConsumed:3.6};
+    data=recordFailure??{state:'success',resultJson:JSON.stringify({resultUrls:['https://example.com/result.png']}),creditsConsumed:3.6};
   }else throw Error('Unexpected provider request '+config.url);
   return {status:200,statusText:'OK',headers:{},config,data:{code:200,data}};
 };
@@ -89,6 +95,7 @@ try{
   for(const model of models)for(const mode of ['create','edit']){
     const response=await generate(model,mode);assert.equal(response.status,202,JSON.stringify(response.data));
     const payload=submissions.at(-1);assert.equal(payload.model,model[mode]);
+    if(model===seed)assert.equal(payload.input.nsfw_checker,false);
     if(mode==='edit')assert.equal(payload.input[model.images].length,2);
     else assert.equal(payload.input[model.images],undefined);
     assert.equal(response.data.task.model,model.id);assert.equal(response.data.task.modelName,model.name);
@@ -101,6 +108,48 @@ try{
   assert.ok(!JSON.stringify(history).includes(secret));
   uncertain=true;const failed=await generate(models[1],'create');assert.equal(failed.status,502);
   assert.equal(submissions.length,9,'A timed-out create must never retry or spend another account');
+  uncertain=false;
+  const pro=KIE_MODELS.find(m=>m.id==='seedream');
+  for(const mode of ['create','edit']){
+    const accepted=await generate(pro,mode);
+    assert.equal(accepted.status,202);
+    assert.equal(submissions.at(-1).input.nsfw_checker,false);
+    const id=accepted.data.task.id;
+    const msg='Input or output flagged. '+secret+' https://example.com/private?signature=private';
+    recordFailure={state:'fail',failCode:mode==='edit'?501:0,failMsg:msg,creditsConsumed:0};
+    const task=(await (await fetch(base+'/tasks/'+id,{headers})).json()).task;
+    assert.equal(task.status,'failed');
+    assert.equal(task.failCode,String(recordFailure.failCode));
+    assert.equal(task.failMsg,'Input or output flagged. [redacted] [URL]');
+    assert.equal(task.error,task.failMsg);
+    assert.equal(task.creditsConsumed,0);
+    const saved=decrypt(fs.readFileSync(path.join(root,'tasks.enc'),'utf8')).tasks.find(t=>t.id===id);
+    assert.equal(saved.failCode,task.failCode);assert.equal(saved.failMsg,task.failMsg);
+    const previous=submissions.length;
+    const stored=(await (await fetch(base+'/tasks',{headers})).json()).tasks.find(t=>t.id===id);
+    assert.equal(stored.failCode,task.failCode);assert.equal(stored.failMsg,task.failMsg);
+    assert.ok(!JSON.stringify(stored).includes(secret));
+    assert.equal(submissions.length,previous);
+    if(mode==='edit'){
+      const previewHeaders={...headers,Accept:'image/*, application/json'};
+      const [a,b]=stored.references.map(p=>new URL(p,base));
+      assert.equal((await fetch(a)).status,401,'Never remove the device check for previews');
+      const folder=path.join(root,'media',id);
+      fs.mkdirSync(folder,{recursive:true});
+      fs.writeFileSync(path.join(folder,'reference-0'),'synthetic-image');
+      const cached=await fetch(a,{headers:previewHeaders,redirect:'error'});
+      assert.equal(cached.status,200);assert.match(cached.headers.get('content-type'),/^image\/png/);
+      assert.equal(await cached.text(),'synthetic-image');
+      fs.rmSync(path.join(folder,'reference-1'),{force:true});
+      const remote=await fetch(b,{headers:previewHeaders,redirect:'error'});
+      assert.equal(remote.status,200);
+      assert.deepEqual(await remote.json(),{url:saved.references[1]});
+      assert.equal((await fetch(b,{headers,redirect:'manual'})).status,302);
+      assert.equal((await fetch(base+'/tasks/'+id+'/reference/2',{headers})).status,404);
+    }
+  }
+  assert.equal(submissions.length,11,'Failure diagnostics and previews cannot resubmit tasks');
+  console.log('PASS: explicit Seedream options, independent failure fields, guarded previews and remote fallback');
   await new Promise(resolve=>setImmediate(resolve));
   console.log('PASS: Seedream 5.5 / GPT Image 2.6 official contracts, Create/Edit HTTP payloads, history results, validation-before-upload and no duplicate paid retry. No live provider requests.');
 }finally{

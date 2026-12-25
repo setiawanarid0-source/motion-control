@@ -10,6 +10,19 @@ app.get('/api/auth/session',(_req,res)=>res.json({authenticated:true,requiresPas
 app.get('/api/session',(_req,res)=>res.json({accounts:[]}));
 app.get('/api/kie/models',(_req,res)=>res.json({models:KIE_MODELS.map(({images,...m})=>m)}));
 app.get('/api/kie/accounts',(_req,res)=>res.json({accounts:[{id:'fixture-account',name:'Account 01',credits:50,state:'ready'}]}));
+const ref='/api/kie/tasks/image-preview-1/reference/0';
+const reads=[];
+let showHistory=false;
+app.get('/api/kie/tasks',(_req,res)=>res.json({tasks:showHistory?[{
+  id:'image-preview-1',mode:'edit',modelName:'Seedream 5.5',createdAt:'2026-12-25T02:00:00Z',
+  status:'failed',failCode:'501',failMsg:'Example failure',error:'Example failure',references:[ref]
+}]:[]}));
+app.get(ref,(req,res)=>{
+  const device=req.get('X-Vanta-Device')||'';
+  reads.push(/^[a-zA-Z0-9_-]{20,128}$/.test(device));
+  if(!reads.at(-1))return res.sendStatus(401);
+  res.type('image/png').send(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=','base64'));
+});
 app.post('/api/kie/generate',(_req,res)=>{generated++;res.status(500).json({error:'No generation is allowed by this UI test'});});
 app.use('/api',(_req,res)=>res.json({accounts:[],tasks:[],jobs:[],restoredIds:[]}));
 app.use(express.static(new URL('../public/',import.meta.url).pathname));
@@ -55,6 +68,20 @@ try{
     assert.deepEqual(errors,[]);
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'No horizontal overflow at '+width);
     await page.screenshot({path:'/tmp/vanta-kie-models-'+width+'.png',fullPage:true});
+    showHistory=true;reads.length=0;
+    if(await page.locator('#menuBtn').isVisible())await page.locator('#menuBtn').click();
+    const history=page.locator('[data-nav-group="history"]');
+    if(await history.getAttribute('aria-expanded')!=='true')await history.click();
+    await page.locator('[data-view="image-history"]').click();
+    await page.waitForFunction(()=>document.querySelector('#kieHistoryGrid img')?.naturalWidth===1);
+    await page.locator('#kieHistoryGrid [data-gallery-open]').click();
+    await page.waitForFunction(()=>document.querySelector('#noraViewerMedia img')?.naturalWidth===1);
+    assert.deepEqual(reads,[true],'One authenticated preview must serve the card and viewer');
+    assert.match(await page.locator('#noraViewerMeta').innerText(),/501/);
+    assert.equal(await page.locator('#noraViewerError').innerText(),'Example failure');
+    assert.equal(generated,0);assert.deepEqual(errors,[]);
+    showHistory=false;
+    console.log('PASS: authenticated History thumbnail, viewer and failure code at '+width+'px');
     await page.close();
   }
   console.log('PASS: Seedream 5.5 and GPT Image 2.6 controls at mobile/desktop widths, preserved Grok ratios, mode-specific Auto and prompt validation. No generation.');

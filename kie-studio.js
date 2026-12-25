@@ -35,6 +35,18 @@ const cleanError=e=>{
   const response=e?.response?.data, msg=response?.msg||response?.message||e?.message||'Layanan kie.ai belum merespons';
   return String(msg).replace(/Bearer\s+[^\s]+/gi,'Bearer [redacted]').slice(0,240);
 };
+// Only retain bounded diagnostics in the encrypted task, never a whole provider response.
+function taskFailure(data,key){
+  const clean=(value,limit)=>{
+    if(typeof value!=='string'&&typeof value!=='number')return null;
+    let text=String(value).trim();
+    if(key)text=text.replaceAll(key,'[redacted]');
+    return text.replace(/Bearer\s+\S+/gi,'Bearer [redacted]')
+      .replace(/https?:\/\/\S+/gi,'[URL]').slice(0,limit)||null;
+  };
+  const failCode=clean(data.failCode,100),failMsg=clean(data.failMsg,1000);
+  return {failCode,failMsg,error:failMsg||failCode||'kie.ai melaporkan task gagal'};
+}
 export function buildKieInput(model,mode,{prompt,aspect,resolution,urls=[]}){
   if(!model||!['create','edit'].includes(mode))throw Error('Model atau mode tidak dikenal.');
   const minimum=model.promptMinLength||1,maximum=model.promptMaxLength||12000;
@@ -51,6 +63,7 @@ export function buildKieInput(model,mode,{prompt,aspect,resolution,urls=[]}){
   if(model.id==='qwen')input.output_format='png';
   if(model.id==='nano2'||model.id==='nanopro')input.output_format='png';
   if(model.id==='seedream')input.output_format='png';
+  if(model.id==='seedream'||model.id==='seedream55')input.nsfw_checker=false;
   if(model.outputFormat)input.output_format=model.outputFormat;
   if(model.id==='wan'){input.n=1;input.watermark=false;}
   return input;
@@ -116,6 +129,7 @@ export function createKieStudio({encrypt,decrypt,dir}){
   const publicTask=t=>({id:t.id,accountId:t.accountId,accountName:t.accountName,
     model:t.model,modelName:t.modelName,mode:t.mode,prompt:t.prompt,aspect:t.aspect,
     resolution:t.resolution,status:t.status,error:t.error||null,createdAt:t.createdAt,
+    failCode:t.failCode??null,failMsg:t.failMsg??null,
     completedAt:t.completedAt||null,creditsConsumed:t.creditsConsumed??null,
     resultUrls:t.resultUrls||[],referenceCount:t.referenceCount||0,
     references:(t.references||[]).map((url,index)=>url?'/api/kie/tasks/'+encodeURIComponent(t.id)+'/reference/'+index:null)});
@@ -162,7 +176,11 @@ export function createKieStudio({encrypt,decrypt,dir}){
         let status=task.status,extra={lastCheckedAt:Date.now()};
         if(['waiting','queuing'].includes(st))status='queued';
         else if(st==='generating')status='generating';
-        else if(st==='fail'){status='failed';extra.error=String(data.failMsg||data.failCode||'kie.ai melaporkan task gagal').slice(0,200);extra.completedAt=new Date().toISOString();}
+        else if(st==='fail'){
+          status='failed';
+          Object.assign(extra,taskFailure(data,task.key));
+          extra.completedAt=new Date().toISOString();
+        }
         else if(st==='success'){
           status='success';extra.resultUrls=resultUrls(data);extra.completedAt=new Date().toISOString();
           if(!extra.resultUrls.length){status='check_error';extra.error='Hasil kie.ai belum mengandung URL gambar. Pemeriksaan akan diulang.';}
@@ -250,8 +268,12 @@ export function createKieStudio({encrypt,decrypt,dir}){
     if(!t||!Number.isInteger(n)||n<0||n>1||n>=t.referenceCount)return res.sendStatus(404);
     const file=path.join(mediaRoot,t.id,'reference-'+n);
     if(fs.existsSync(file)){res.setHeader('Cache-Control','private,no-store');res.type(t.referenceTypes?.[n]||'image/jpeg');return res.sendFile(file);}
-    const remote=safeUrl(t.references?.[n]);if(remote)return res.redirect(remote);
-    res.sendStatus(404);
+    const remote=safeUrl(t.references?.[n]);if(!remote)return res.sendStatus(404);
+    // Serve a remote fallback to the gallery without forwarding its device header.
+    res.setHeader('Cache-Control','private,no-store');
+    res.vary('Accept');
+    if(req.get('Accept')?.includes('application/json'))return res.json({url:remote});
+    return res.redirect(remote);
   });
   const files=upload.array('references',2);
   router.post('/generate',(req,res)=>{
