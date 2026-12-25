@@ -63,6 +63,58 @@
     if(p==='image')return safeAsset(t.resultUrls?.[0]||t.references?.[0]);
     return safeAsset(window.vantaMotionGallery?.referenceUrl?.(t));
   };
+  // Only cached Kie references require a device header. Keep result URLs and
+  // motion posters on the browser's normal image path.
+  const referencePath=/^\/api\/kie\/tasks\/[a-zA-Z0-9_-]{8,130}\/reference\/[01]$/;
+  const imageSource=url=>{
+    const {origin,pathname}=new URL(url);
+    if(origin===location.origin&&referencePath.test(pathname))return 'data-kie-reference="'+safeText(pathname)+'"';
+    return 'src="'+safeText(url)+'"';
+  };
+  const previews=new Map();
+  async function readReference(path){
+    const response=await fetch(path,{mode:'same-origin',credentials:'same-origin',redirect:'error',
+      headers:{'X-Vanta-Device':getDeviceId(),Accept:'image/*, application/json'}});
+    if(!response.ok)throw Error('Reference unavailable');
+    const type=response.headers.get('content-type')||'';
+    if(type.startsWith('application/json')){
+      const url=safeAsset((await response.json()).url);
+      if(!url?.startsWith('https://'))throw Error('Invalid reference URL');
+      return url;
+    }
+    if(!type.startsWith('image/'))throw Error('Invalid reference type');
+    return URL.createObjectURL(await response.blob());
+  }
+  async function showReference(img){
+    const path=img.dataset.kieReference;
+    if(!img.isConnected||!referencePath.test(path))return;
+    // One download for the thumbnail and the open viewer, even while pending.
+    if(!previews.has(path))previews.set(path,readReference(path));
+    const pending=previews.get(path);
+    try{
+      const url=await pending;
+      if(img.isConnected&&previews.get(path)===pending)img.src=url;
+    }catch{
+      if(previews.get(path)===pending)previews.delete(path);
+      img.hidden=true;
+    }
+  }
+  const lazyReferences=typeof IntersectionObserver==='function'?new IntersectionObserver(entries=>{
+    for(const entry of entries)if(entry.isIntersecting){
+      lazyReferences.unobserve(entry.target);
+      void showReference(entry.target);
+    }
+  }):null;
+  function refreshReferences(root){
+    lazyReferences?.disconnect();
+    const images=[...root.querySelectorAll('img[data-kie-reference]')];
+    const visible=new Set(images.map(img=>img.dataset.kieReference));
+    for(const [path,pending] of previews)if(!visible.has(path)){
+      previews.delete(path);
+      pending.then(url=>{if(url.startsWith('blob:'))URL.revokeObjectURL(url);},()=>{});
+    }
+    for(const img of images)if(lazyReferences)lazyReferences.observe(img);else void showReference(img);
+  }
   const detailLine=(k,v)=>'<div><dt>'+safeText(k)+'</dt><dd>'+safeText(v??'—')+'</dd></div>';
   function timeText(t){
     if(typeof window.vantaMotionGallery?.elapsed==='function'){
@@ -99,7 +151,7 @@
     // Cards NEVER load MP4 streams. Motion previews fetch media only after the
     // user opens the viewer; at most PAGE_SIZE photo posters can load at once.
     const image=p==='image'
-      ? (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+safeText(poster)+'">':'<span class="nora-gallery-placeholder">◇</span>')
+      ? (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" '+imageSource(poster)+'>':'<span class="nora-gallery-placeholder">◇</span>')
       : (poster?'<img loading="lazy" decoding="async" fetchpriority="low" alt="" src="'+safeText(poster)+'">':
           '<span class="nora-gallery-placeholder nora-gallery-video-placeholder">▹</span>');
     const type=t.provider==='vast'?'Vast.ai':p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard');
@@ -145,6 +197,7 @@
         '<div class="nora-gallery-empty"><span aria-hidden="true">▧</span><strong>Belum ada hasil</strong>'+
         '<p>Hasil generasi akan muncul di galeri ini.</p></div>';
       root.querySelectorAll('img').forEach(img=>{img.addEventListener('error',()=>{img.hidden=true;});});
+      if(p==='image')refreshReferences(root);
     }
     if(p==='motion')updateLiveTiles(root,visible);
     if(state.modalProvider===p&&state.modalId){
@@ -256,6 +309,7 @@
       detailLine(p==='image'?'Jenis':'Mode',p==='image'?(t.mode==='edit'?'Edit Image':'Create Image'):(t.mode==='plus'?'Plus':'Standard'))
     ];
     if(p==='image'&&t.creditsConsumed!=null)details.push(detailLine('Terpakai',String(t.creditsConsumed)+' kredit'));
+    if(p==='image'&&t.status==='failed'&&t.failCode!=null)details.push(detailLine('Kode error',t.failCode));
     if(p==='motion'){
       const renderTime=t.status==='waiting_output'&&Number.isFinite(t.providerRuntimeSeconds)&&t.providerRuntimeSeconds>=0;
       details.push(detailLine(renderTime?'Durasi render':'Durasi',timeText(t)||'—'));
@@ -306,13 +360,15 @@
       setImageExpanded(false);
       state.mediaSignature=mediaSignature;
       if(file&&p==='image'){
-        const picture='<img class="nora-viewer-image" alt="Hasil gambar" src="'+safeText(file)+'">';
+        const picture='<img class="nora-viewer-image" alt="'+(media?'Hasil gambar':'Gambar referensi')+'" '+imageSource(file)+'>';
         host.innerHTML=t.status==='success'&&media
           ?'<div class="nora-viewer-photo">'+picture+
             '<button type="button" class="nora-image-fullscreen-trigger" data-nora-fullscreen aria-label="Lihat gambar layar penuh" aria-pressed="false" title="Layar penuh">'+
             '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+
             '<path d="M8 3H3v5M16 3h5v5M21 16v5h-5M3 16v5h5"/></svg></button></div>'
           :picture;
+        const ref=host.querySelector('img[data-kie-reference]');
+        if(ref)void showReference(ref);
       }
       else if(file&&p==='motion'&&media)host.innerHTML='<video class="nora-viewer-video" src="'+safeText(file)+'" controls playsinline preload="metadata"></video>';
       else if(file)host.innerHTML='<img class="nora-viewer-image" alt="Gambar referensi" src="'+safeText(file)+'">';

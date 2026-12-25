@@ -131,6 +131,17 @@ assert.ok(fakeEl('noraViewerActions').innerHTML.includes('data-nora-action="refr
 assert.ok(!fakeEl('noraViewerMedia').innerHTML.includes('data-nora-fullscreen'),
   'Pending image must not offer fullscreen of its reference photo');
 win.vantaGallery.close();
+const reference='/api/kie/tasks/fixture-image-123/reference/0';
+win.vantaGallery.renderImage([{...entries[2],id:'fixture-image-123',mode:'edit',status:'failed',
+  references:[reference],failCode:'501 <test>',failMsg:'Provider message',error:'Provider message'}]);
+win.vantaGallery.open('image','fixture-image-123');
+for(const node of ['kieHistoryGrid','noraViewerMedia']){
+  assert.ok(fakeEl(node).innerHTML.includes('data-kie-reference="'+reference+'"'));
+  assert.ok(!fakeEl(node).innerHTML.includes('src="'+reference+'"'),'No headerless preview requests');
+}
+assert.ok(fakeEl('noraViewerMeta').innerHTML.includes('501 &lt;test&gt;'));
+assert.equal(fakeEl('noraViewerError').textContent,'Provider message');
+win.vantaGallery.close();
 win.vantaGallery.renderMotion([
   {taskId:'2109126366731984898',status:'processing',workflow:'Current Workflow',
     startedAt:'2026-10-18T12:10:00Z',account:'Account 05'},
