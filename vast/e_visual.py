@@ -1,4 +1,4 @@
-"""Condition the CPU input copies for E. No face model or output postprocessing."""
+"""Photo, guide and model conditioning for E. No output postprocessing."""
 
 
 def photo_detail(rgb):
@@ -243,3 +243,157 @@ class VantaEGuide:
         if single_segment and (args['skip_first_frames'] != 0 or len(images) != args['frame_load_cap']):
             raise ValueError('Jumlah frame panduan E Satu Segmen tidak sesuai video.')
         return (protect_guide(images, args['skip_first_frames'], single_segment),)
+
+
+# Only installed on the E Single model clone, downstream of ModelAttentionBackend.
+# The driver VAE and Qwen still receive the complete timeline.
+def _context_runs(layout, frames):
+    from bisect import bisect_left, bisect_right
+    from itertools import accumulate
+    from comfy.ldm.minimax.model import FRAME_PER_TOKEN
+
+    if tuple(FRAME_PER_TOKEN) != (1, 4, 4, 4, 4):
+        raise ValueError('Peta waktu MiniMax H3 tidak sesuai.')
+    t = layout.signature[1]
+    edges = [0, *accumulate(FRAME_PER_TOKEN[i % 5] for i in range(t))]
+    # H3 packs the still, then the video, both labelled ref_img. Do not mask
+    # the still or the optional ref_audio rows interleaved between them.
+    photo, driver = [(a, b) for a, b, kind in layout.segments if kind == 'ref_img']
+    (target,) = [(a, b) for a, b, kind in layout.segments if kind == 'video']
+    rs, re = driver
+    ts, te = target
+    if not (photo[0] < photo[1] <= rs < re <= ts < te == layout.seq_len and
+            edges[-1] == 5 + 17 * ((frames - 5 + 16) // 17) and
+            (te - ts) % t == (re - rs) % t == 0):
+        raise ValueError('Acuan foto, video atau durasi E Satu Segmen tidak sesuai.')
+    rows, keys = (te - ts) // t, (re - rs) // t
+    # Query rows outside the output video retain unrestricted attention.
+    runs = [(0, ts, None)]
+    for i in range(t):
+        # Clamp before rounding inward. Only whole latent time cells fit.
+        start = max(0, min(edges[-1] - 124, (edges[i] + edges[i+1] - 124) // 2))
+        left = bisect_left(edges, start)
+        right = bisect_right(edges, start + 124) - 1
+        if not (left <= i < right and edges[right] - edges[left] <= 124):
+            raise ValueError('Konteks video tidak mencakup gerakan saat ini.')
+        scope = (rs, rs + left * keys, rs + right * keys, re)
+        first = ts + i * rows
+        if runs[-1][2] == scope:
+            first = runs.pop()[0]
+        runs.append((first, ts + (i + 1) * rows, scope))
+    return runs
+
+
+def _key_bias(scope, size, device):
+    import torch
+    if scope is None:
+        return None
+    start, left, right, stop = scope
+    # One broadcast row at a time. Never construct an S x S attention mask.
+    bias = torch.zeros((1, 1, 1, size), device=device, dtype=torch.float32)
+    bias[..., start:left] = -torch.inf
+    bias[..., right:stop] = -torch.inf
+    return bias
+
+
+def _packed_context(packed, runs, sage):
+    """Comfy Kitchen 0.2.43 CUDA. Share K/V and their scales over all reads."""
+    import torch
+    from dataclasses import replace
+    batch, heads, size, dim = packed.q.shape
+    if (dim != 128 or packed.cta_k != 128 or packed.original_head_dim != dim or
+            packed.q_scale.shape != (batch, heads, ((size + 127) // 128) * 32)):
+        raise ValueError('Format INT8 MiniMax H3 berbeda dari versi terkunci.')
+    out = torch.empty((batch, size, heads, dim), device=packed.q.device, dtype=packed.input_dtype)
+    for first, stop, scope in runs:
+        bias = _key_bias(scope, size, out.device)
+        if bias is not None:
+            # The pinned CUDA API packs a zero-stride query dimension into a
+            # 3D key bias. The expand is a view, not a materialized matrix.
+            bias = sage._prepare_attn_mask(bias.expand(batch, heads, 2, size), packed.attention_scale)
+            if bias.ndim != 3:
+                raise ValueError('Mask konteks H3 tidak terkemas.')
+        for a in range(first, stop, 8192):
+            b = min(a + 8192, stop)
+            # Q is quantized in 128-row blocks with 32 scales per block.
+            # Include any partial leading block, then discard its prefix.
+            lo = a // 128
+            hi = (b + 127) // 128
+            tile = replace(packed, q=packed.q[:, :, lo*128:b].contiguous(),
+                           q_scale=packed.q_scale[:, :, lo*32:hi*32].contiguous(),
+                           attn_mask=bias)
+            value = sage.int8_attention_from_prequantized(tile)
+            out[:, a:b].copy_(value[:, :, a-lo*128:].transpose(1, 2))
+            del value, tile
+    return out.flatten(2)
+
+
+class _EContextAttention:
+    def __init__(self, base, frames):
+        self.base = base
+        self.frames = frames
+        self.signature = self.runs = None
+
+    def _ranges(self, q, options):
+        layout = options.get('minimax_h3_layout')
+        if layout is None or q.shape[2] == layout.signature[0]:
+            return None  # unrelated calls and the text token refiner
+        if q.ndim != 4 or q.shape[2] != layout.seq_len:
+            raise ValueError('Jumlah baris H3 tidak sesuai dengan susunan E.')
+        signature = (layout.signature, tuple(layout.segments))
+        if self.signature != signature:
+            self.runs = _context_runs(layout, self.frames)
+            self.signature = signature
+        return self.runs
+
+    def container_function(self, q, k, v, heads, mask=None, **kwargs):
+        from comfy.ldm.modules.attention import attention_comfy_kitchen_int8
+        base_container = getattr(self.base, 'container_function', None)
+        if base_container is None:
+            return self(q.take(), k.take(), v.take(), heads, mask=mask, **kwargs)
+        runs = self._ranges(q.peek(), kwargs['transformer_options'])
+        if runs is None:
+            return base_container(q, k, v, heads, mask=mask, **kwargs)
+        if (base_container is not attention_comfy_kitchen_int8.container_function or
+                mask is not None or not kwargs.get('skip_reshape')):
+            raise ValueError('Backend attention E Satu Segmen tidak sesuai.')
+        import comfy_kitchen.sage_attention as sage
+        # As in the native container path, release all three float views
+        # before allocating the output. Quantize the full sequence just once.
+        packed = sage.prequantize_int8_attention(q.take(), k.take(), v.take(), scale=kwargs.get('scale'))
+        return _packed_context(packed, runs, sage)
+
+    def __call__(self, q, k, v, heads, mask=None, **kwargs):
+        # Retain node 9's selected backend, including its native PyTorch
+        # fallback. The non-container path is also exercised on CPU.
+        runs = self._ranges(q, kwargs['transformer_options'])
+        if runs is None:
+            return self.base(None, q, k, v, heads, mask=mask, **kwargs)
+        if mask is not None or not kwargs.get('skip_reshape'):
+            raise ValueError('Format attention E Satu Segmen tidak sesuai.')
+        batch, _, size, dim = q.shape
+        out = q.new_empty((batch, size, heads * dim))
+        for first, stop, scope in runs:
+            bias = _key_bias(scope, size, q.device)
+            for a in range(first, stop, 8192):
+                b = min(a + 8192, stop)
+                part = self.base(None, q[:, :, a:b], k, v, heads, mask=bias, **kwargs)
+                out[:, a:b].copy_(part)
+                del part
+        return out
+
+
+class VantaEContext124:
+    RETURN_TYPES = ('MODEL',)
+    FUNCTION = 'apply'
+    CATEGORY = 'Vanta'
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {'required': {'model': ('MODEL',), 'frames': ('INT', {'min': 125, 'max': 3592})}}
+
+    def apply(self, model, frames):
+        clone = model.clone()
+        base = clone.model_options['transformer_options']['optimized_attention_override']
+        clone.set_model_optimized_attention(_EContextAttention(base, frames))
+        return (clone,)

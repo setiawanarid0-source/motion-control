@@ -1153,7 +1153,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(quote.status,201,JSON.stringify(first));assert.equal(first.maxMinutes,60);
   assert.equal(first.autoExtend,true);assert.equal(first.spec.classMarket,true);
   const trial=photoMotion==='motion',single=photoMotion==='single';
-  assert.equal(first.spec.visualProfile,!photoMotion||trial?'e-visual-1':undefined);
+  assert.equal(first.spec.visualProfile,!photoMotion||trial||single?'e-visual-1':undefined);
   assert.equal(first.spec.eProfile==='e-motion-trial-1',trial);
   assert.equal(source.spec.classMarket,undefined);
   assert.deepEqual(first.choices.map(o=>[o.vramClass,o.hour]),[[16,.53]]);
@@ -1181,8 +1181,10 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     if(single){
       const current=old.spec;
       assert.equal(current.revision,singleRevision);
-      studio.jobs.save(old,{spec:{...current,revision:priorSingleRevision}});
-      for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
+      for(const revision of [priorSingleRevision,relaySingleRevision]){
+        studio.jobs.save(old,{spec:{...current,revision}});
+        for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
+      }
       studio.jobs.save(old,{spec:current});
       for(const patch of [{photoMotion:'alissonerdx'},{nativeRevision},{nativeResolution:768},{nativeResolution:1080}])
         assert.equal((await order(patch)).status,410);
@@ -1248,7 +1250,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
   assert.equal(manifest.spec.eProfile,expected.spec.eProfile);
   assert.equal(manifest.spec.visualProfile,first.spec.visualProfile);
   assert.deepEqual(manifest.graph,(single?singleDelivery:pika?fl2vaDelivery:trial?motionDelivery:textureDelivery)(expected.graph,expected.spec,true));
-  assert.deepEqual(manifest.models,single?relayModels:pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
+  assert.deepEqual(manifest.models,pika?fl2vaModels:trial?[...models.filter(m=>!m.path.includes('qwen3.5')),samModel]:
     photoMotion&&!single?[...models,samModel]:models);
   assert.deepEqual(studio.jobs.graph(source),graph);
 });
@@ -3464,7 +3466,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {singleProfile,singleRevision,singleQuote,singleDelivery,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,relaySingleQuote,relaySingleDelivery,relaySingleRevision,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
 import {motionQuote,motionDelivery} from '../vast/e-motion.js';
 import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaWindows} from '../vast/fl2va.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
@@ -4397,13 +4399,13 @@ test('Alissonerdx keeps both revisions on history replay in either order, even w
   }
 });
 
-test('Akatz single uses one full timeline, the recovered subject and E background on both video paths',()=>{
+test('Archived #254 Akatz single uses one full timeline, the recovered subject and E background on both video paths',()=>{
   const official=JSON.parse(fs.readFileSync('vast/relay/H3-Character-Swap-Relay-V2.api.json','utf8'));
   for(const frames of [6,22,124,125,135,175,360,362,363,480,504,720,1440,3592]){
     for(const hasAudio of [true,false]){
       const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:96,sourceHeight:128,frames,hasAudio});
       const control=structuredClone(staged);
-      const {graph:g,spec:s}=singleQuote(staged);
+      const {graph:g,spec:s}=relaySingleQuote(staged);
       const length=5+17*Math.ceil((frames-5)/17);
       assert.deepEqual([s.h3Segments,s.h3ModelFrames,s.peakFrames,s.h3Padding],[1,length,length,length-frames]);
       assert.equal(g.prepare.inputs.frames,frames);
@@ -4425,7 +4427,7 @@ test('Akatz single uses one full timeline, the recovered subject and E backgroun
       assert.deepEqual(g[1015].inputs.image,['finish',0]);
       assert.equal(g.vast_part_0.inputs.frame_count,frames);
       assert.deepEqual(g[490],staged.graph[490]);
-      assert.deepEqual(singleDelivery(g,s),g);
+      assert.deepEqual(relaySingleDelivery(g,s),g);
       assert.deepEqual(staged,control);
       if(frames===720 && hasAudio)
         assert.deepEqual(JSON.parse(fs.readFileSync('vast/runtime/akatz-single-check.json','utf8')),{
@@ -4435,8 +4437,34 @@ test('Akatz single uses one full timeline, the recovered subject and E backgroun
         a=>{a.edit_mask.inputs.mask=['recover',0];},a=>{delete a.guide.inputs.image;},
         a=>{a.plan=official.plan;},a=>{a.guider.inputs.cfg=2;},a=>{a.extra=g.sample;}]){
         const copy=structuredClone(g);edit(copy);
-        assert.throws(()=>singleDelivery(copy,s));
+        assert.throws(()=>relaySingleDelivery(copy,s));
       }
+    }
+  }
+});
+
+test('E Single v3 keeps #246, scoping only the reference-video keys for long timelines',()=>{
+  for(const frames of [6,123,124,125,135,175,192,201,264,312,362,363,480,504,552,648,720,1440,3592]){
+    for(const hasAudio of [true,false]){
+      const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,frames,hasAudio});
+      const old=priorSingleQuote(staged);
+      const {graph,spec}=singleQuote(staged);
+      assert.deepEqual(spec,{...old.spec,revision:singleRevision});
+      assert.deepEqual(singleDelivery(graph,spec),graph);
+      assert.deepEqual(textureModels(graph),textureModels(old.graph));
+      assert.throws(()=>singleDelivery(graph,{...spec,revision:relaySingleRevision}));
+      assert.ok(!Object.values(graph).some(n=>n.class_type.includes('Relay')));
+      if(frames>124){
+        assert.deepEqual(graph.e_context,{class_type:'VantaEContext124',inputs:{model:['8',0],frames}});
+        assert.deepEqual(graph[1010].inputs.model,['e_context',0]);
+        assert.throws(()=>singleDelivery(old.graph,spec));
+        const altered=structuredClone(graph);
+        altered.e_context.inputs.frames--;
+        assert.throws(()=>singleDelivery(altered,spec));
+        graph[1010].inputs.model=graph.e_context.inputs.model;
+        delete graph.e_context;
+      }
+      assert.deepEqual(graph,old.graph);
     }
   }
 });

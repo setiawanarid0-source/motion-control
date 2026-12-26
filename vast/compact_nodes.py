@@ -842,7 +842,11 @@ if __package__ and os.environ.get('VANTA_NODE_INPUTS'):
     # Bind the readers after VideoHelperSuite has registered, irrespective
     # of custom-node load order. This never runs in the second RIFE process.
     from .workflow_inputs import register
-    if json.loads(os.environ['VANTA_NODE_INPUTS']).get('mode') == 'akatz-single':
+    mode = json.loads(os.environ['VANTA_NODE_INPUTS']).get('mode')
+    if mode == 'single' and os.environ.get('VANTA_E_VISUAL') == '1':
+        from .e_visual import VantaEContext124
+        NODE_CLASS_MAPPINGS['VantaEContext124'] = VantaEContext124
+    if mode == 'akatz-single':
         from .workflow_guide import VantaAkatzSinglePlan, VantaAkatzScene
         NODE_CLASS_MAPPINGS.update(VantaAkatzSinglePlan=VantaAkatzSinglePlan, VantaAkatzScene=VantaAkatzScene)
     register()
