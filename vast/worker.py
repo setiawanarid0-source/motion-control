@@ -808,7 +808,7 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
             if manifest.get('photo', {}).get('convertToSrgb'):
                 download(REMOTE + '/h3-reference-color.py', node_dir / 'reference_color.py', private=True)
         if mode:
-            install_guide_nodes(node_dir, mode)
+            install_guide_nodes(node_dir, mode, manifest['spec'])
         if manifest.get('spec', {}).get('motionBytes') and not manifest['spec'].get('directE'):
             download(REMOTE + '/motion_nodes.py', node_dir / 'motion_nodes.py', private=True)
 
@@ -919,7 +919,7 @@ GUIDE_MODELS = {
 # The graph uses ComfyUI's own OpenCV, numpy and Pillow. Add only missing
 # tracking libraries to a directory private to these two input nodes.
 GUIDE_PACKAGES = (
-    'mediapipe==0.10.32', 'absl-py==2.3.1', 'flatbuffers==25.12.19',
+    'absl-py==2.3.1', 'flatbuffers==25.12.19',
     'matplotlib==3.10.8', 'contourpy==1.3.3', 'cycler==0.12.1', 'fonttools==4.61.1',
     'kiwisolver==1.4.9', 'packaging==25.0', 'pyparsing==3.2.5',
     'python-dateutil==2.9.0.post0', 'six==1.17.0',
@@ -941,7 +941,20 @@ def guide_mode(manifest):
         raise GuideError('Versi panduan tidak sesuai dengan workflow.')
 
 
-def install_guide_nodes(root, mode):
+def guide_mediapipe(mode, spec):
+    # Mirror single_scene.reduced on the unpadded video, not the photo or canvas.
+    # Pose masks have 16-byte row alignment. With float32 pixels, 0.10.32
+    # aborts in numpy_view() when the width is not a multiple of four (#6331).
+    if mode == 'single' and spec:
+        w, h = spec.get('driverContentWidth'), spec.get('driverContentHeight')
+        if type(w) is int and type(h) is int and w > 0 and h > 0:
+            scale = min(1., 640 / max(w, h))
+            if max(1, round(w * scale)) % 4:
+                return 'mediapipe==1.5.0'
+    return 'mediapipe==0.10.32'
+
+
+def install_guide_nodes(root, mode, spec=None):
     # Only fetch node code and dependencies. No media paths or pixel work.
     single = mode in ('single', 'akatz-single')
     for name in ('workflow_guide.py', 'single_scene.py' if single else 'fl2va_guide.py'):
@@ -952,7 +965,8 @@ def install_guide_nodes(root, mode):
         download('https://storage.googleapis.com/mediapipe-models/' + url, root / Path(url).name, sha)
     install_command('Pemasangan pustaka node panduan gerak', [
         sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-compile',
-        '--no-deps', '--only-binary=:all:', '--target', root / 'guide_packages', *GUIDE_PACKAGES], 240)
+        '--no-deps', '--only-binary=:all:', '--target', root / 'guide_packages',
+        guide_mediapipe(mode, spec), *GUIDE_PACKAGES], 240)
 
 
 def prepare_inputs(manifest):

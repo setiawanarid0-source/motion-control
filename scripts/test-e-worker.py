@@ -365,6 +365,36 @@ class WorkflowGuideTest(unittest.TestCase):
             self.assertEqual(len([x for x in self.calls if not x[2] and len(x[1])==64]),2 if mode=='single' else 3)
             self.assertFalse(self.target.exists())
 
+    def test_only_single_with_padded_float_mask_rows_installs_new_mediapipe(self):
+        # At the same 480x864 canvas size, the tracker sees widths 358 and 360.
+        # A raw width divisible by four can still produce a padded row and vice versa.
+        cases = [
+            ('single', 478, 854, '1.5.0'),
+            ('single', 480, 854, '0.10.32'),
+            ('single', 480, 856, '1.5.0'),
+            ('single', 482, 858, '0.10.32'),
+            ('single', 478, 640, '1.5.0'),
+            ('single', 360, 640, '0.10.32'),
+            ('single', 854, 478, '0.10.32'),
+            ('fl2va', 478, 854, '0.10.32'),
+            ('akatz-single', 478, 854, '0.10.32'),
+        ]
+        with patch.object(worker, 'clone'), patch.object(worker.shutil, 'which', return_value='present'):
+            for mode, width, height, version in cases:
+                with self.subTest(mode=mode, width=width, height=height):
+                    job = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())
+                    job['memoryProfile'] = True
+                    job['spec'].update(driverContentWidth=width, driverContentHeight=height,
+                                       driverWidth=(width+31)//32*32, driverHeight=(height+31)//32*32)
+                    self.assertEqual(worker.guide_mode(job), mode)
+                    worker.install_command.reset_mock()
+                    worker.prepare_tools(job)
+                    worker.install_command.assert_called_once()
+                    command = worker.install_command.call_args.args[1]
+                    self.assertEqual([p for p in command if str(p).startswith('mediapipe')],
+                                     ['mediapipe==' + version])
+                    self.assertFalse(self.target.exists())
+
     def test_only_bounded_node_counts_reach_history(self):
         self.assertIsNone(worker.outfit_count(24))
         for n,expected in [(0,0),(12,12),(24,24),(25,None)]:
