@@ -1155,6 +1155,9 @@ def process_error(code, before, node=None):
         reason = 'Proses dihentikan paksa. Penyebabnya belum diketahui.'
     elif code in (-11, 139):
         reason = 'Terjadi kesalahan akses memori (SIGSEGV).'
+    elif code in (-signal.SIGABRT, 128 + signal.SIGABRT):
+        reason = ('Pustaka gagal membuat thread (SIGABRT).' if b'pthread_create failed' in tail
+                  else 'Proses menerima SIGABRT. Penyebab spesifik tidak tercatat.')
     else:
         reason = 'Penyebabnya belum diketahui.'
     return RuntimeError('Proses ComfyUI berhenti (' + info + '). ' + reason)

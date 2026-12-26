@@ -1,12 +1,14 @@
 """Shared implementation of the existing E Single and FL2VA input nodes.
 
-This module is imported by ComfyUI only when the graph executes the node.
-There is no separate tracking process, prompt, callback or rental.
+The first reader runs synchronously in the existing prompt. E Single keeps
+native tracking out of the interpreter that owns the H3 model.
 """
 import filecmp
 import json
 import os
 from pathlib import Path
+import signal
+import subprocess
 import sys
 import tempfile
 from threading import Lock
@@ -17,17 +19,56 @@ _LOCK = Lock()
 _ready = None
 
 
+def _single(photo, video, output, w, h, frames, audio):
+    # Either 1004 (audio first) or 1000 can be the first reader. A native
+    # abort cannot be caught by Python. Use a fresh interpreter, never fork
+    # a live CUDA runtime into a Python worker. No frames cross this pipe.
+    env = dict(os.environ, CUDA_VISIBLE_DEVICES='', OPENBLAS_NUM_THREADS='1',
+               MKL_NUM_THREADS='1', OMP_NUM_THREADS='1', MALLOC_ARENA_MAX='2')
+    args = [str(photo), str(video), str(output), w, h, frames, audio]
+    with tempfile.TemporaryFile(dir=output.parent) as log:
+        result = subprocess.run([sys.executable, '-I', '-B', str(_ROOT / 'workflow_guide.py')],
+                                input=json.dumps(args).encode(), env=env,
+                                stdout=subprocess.PIPE, stderr=log)
+        if result.returncode:
+            # Native errors can include private paths. Report fixed categories only.
+            log.seek(max(0, log.tell() - 32768))
+            tail = log.read().lower()
+            reason = 'pembuatan panduan terhenti'
+            for marker, message in (
+                    (b'pthread_create failed', 'thread pelacak tidak dapat dibuat'),
+                    (b"can't start new thread", 'thread pelacak tidak dapat dibuat'),
+                    (b'cannot allocate memory', 'alokasi RAM gagal'),
+                    (b'photo_person', 'subjek foto tidak terbaca'),
+                    (b'photo_scene', 'latar foto tidak terbaca'),
+                    (b'video_person', 'subjek video tidak terbaca'),
+                    (b'short_decode', 'frame video sumber kurang'),
+                    (b'guide_codec', 'kodek video gagal'),
+                    (b'invalid_scene_audio', 'audio panduan tidak sesuai'),
+                    (b'invalid_scene_video', 'video panduan tidak sesuai')):
+                if marker in tail:
+                    reason = message
+                    break
+            code = 'SIGABRT' if result.returncode == -signal.SIGABRT else str(result.returncode)
+            raise RuntimeError(f'Panduan latar E ({code}): {reason}.')
+    try:
+        info = json.loads(result.stdout)
+    except ValueError:
+        info = None
+    if not isinstance(info, dict):
+        raise ValueError('Laporan panduan latar E tidak valid.')
+    return info
+
+
 def _build(mode, photo, video, output, w, h, frames, audio):
-    # Keep the existing ComfyUI OpenCV, numpy and torch in this process.
+    if mode == 'single':
+        return _single(photo, video, output, w, h, frames, audio)
     vendor = str(_ROOT / 'guide_packages')
     if vendor not in sys.path:
         sys.path.append(vendor)
     import cv2
     threads = cv2.getNumThreads()
     try:
-        if mode == 'single':
-            from .single_scene import build
-            return build(photo, video, output, w, h, frames, audio, _ROOT)
         from .fl2va_guide import build
         return build(video, output, w, h, frames, audio, _ROOT)
     finally:
@@ -40,7 +81,7 @@ def _signature(path):
 
 
 def prepare(mode, source, frames, dimensions=None):
-    """Run once inside node 1000 or 24, before it returns pixels to H3."""
+    """Prepare once, even when audio node 1004 runs before video node 1000."""
     import folder_paths
     global _ready
     root = Path(folder_paths.get_input_directory()).resolve()
@@ -163,3 +204,13 @@ class VantaAkatzScene:
                     rgb = cv.copyMakeBorder(rgb, y, H-h-y, x, W-w-x, cv.BORDER_REPLICATE)
                 np.multiply(rgb, 1/255, out=output[i].numpy(), dtype=np.float32)
             return (output,)
+
+
+if __name__ == '__main__':
+    # Isolated Python ignores PYTHONPATH, the working directory and user
+    # packages. Load only the installed node and its pinned tracking wheels.
+    sys.path.insert(0, str(_ROOT))
+    sys.path.append(str(_ROOT / 'guide_packages'))
+    from single_scene import build
+    photo, video, output, w, h, frames, audio = json.load(sys.stdin)
+    print(json.dumps(build(Path(photo), Path(video), Path(output), w, h, frames, audio, _ROOT)))
