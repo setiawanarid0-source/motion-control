@@ -1,10 +1,10 @@
 // Already running leases keep their original, versioned input.
-import {singleProfile,singleRevision,priorSingleRevision,sceneVersion} from './single-e.js';
+import {singleProfile,singleRevision,relaySingleRevision,priorSingleRevision,sceneVersion} from './single-e.js';
 
 const fail=(message,status=422)=>Object.assign(Error(message),{status});
 
 export function singleVideo({spec,video,photo,motionClip:clip,started}){
-  if(spec.revision===singleRevision){
+  if(spec.revision===singleRevision || spec.revision===relaySingleRevision){
     if(spec.eProfile===singleProfile && spec.sceneGuide===sceneVersion && !clip)return video;
     throw fail('Panduan latar foto tidak sesuai. Cari GPU lagi untuk E Satu Segmen.',409);
   }

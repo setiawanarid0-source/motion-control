@@ -21,6 +21,71 @@ from PIL import Image
 import worker
 
 
+def check_context(catalog):
+    from comfy.ldm.minimax.model import PackedLayout
+    from comfy.ldm.modules.attention import (AttentionTensorContainer, attention_pytorch,
+                                             optimized_attention)
+    from comfy.model_patcher import ModelPatcher
+    import copy
+    from types import SimpleNamespace
+
+    class Stub:
+        set_model_optimized_attention = ModelPatcher.set_model_optimized_attention
+
+        def __init__(self):
+            self.model_options = {'transformer_options': {}}
+
+        def clone(self):
+            return copy.deepcopy(self)
+
+    src = Stub()
+    src.set_model_optimized_attention(attention_pytorch)
+    base = src.model_options['transformer_options']['optimized_attention_override']
+    cls = catalog['VantaEContext124']
+    node = cls()
+    torch.manual_seed(17)
+    for frames in (125, 175, 192, 264, 312, 504, 552, 648, 720):
+        model, = node.apply(src, frames)
+        options = model.model_options['transformer_options']
+        assert src.model_options['transformer_options']['optimized_attention_override'] is base
+        t = 2 + 5 * ((frames - 5 + 16) // 17)
+        refs = [dict(kind='image', latent_h=2, latent_w=4),
+                dict(kind='video_audio', latent_t=t, latent_h=2, latent_w=2, ref_audio_t=2)]
+        layout = PackedLayout(5, t, 2, 2, 2, refs=refs)
+        options['minimax_h3_layout'] = layout
+
+        def call(q, k, v):
+            return optimized_attention(*(AttentionTensorContainer(x) for x in (q, k, v)), 2,
+                                       skip_reshape=True, mask=None, transformer_options=options)
+
+        # The dense oracle below uses just one spatial cell per time step.
+        # Real H3 never creates this matrix.
+        n = layout.seq_len
+        q, k, v = torch.randn(3, 1, 2, n, 8)
+        oracle = torch.ones(n, n, dtype=torch.bool)
+        picture, video = [(a,b) for a,b,kind in layout.segments if kind == 'ref_img']
+        target = layout.segments[-1][0]
+        ends = torch.tensor(([1,4,4,4,4] * t)[:t]).cumsum(0)
+        starts = torch.cat([torch.zeros(1, dtype=ends.dtype), ends[:-1]])
+        low = ((starts+ends-124)//2).clamp(0, int(ends[-1])-124)
+        allowed = (starts[None,:] >= low[:,None]) & (ends[None,:] <= low[:,None]+124)
+        assert allowed.diagonal().all()
+        oracle[target:,video[0]:video[1]] = allowed
+        expected = torch.nn.functional.scaled_dot_product_attention(q,k,v,attn_mask=oracle)
+        actual = call(q,k,v)
+        torch.testing.assert_close(actual,expected.transpose(1,2).reshape(1,n,16),atol=2e-6,rtol=1e-5)
+        other = v.clone()
+        other[:,:,video[1]-1] += 10
+        later = call(q,k,other)
+        assert torch.equal(actual[:,target],later[:,target]) and not torch.equal(actual[:,-1],later[:,-1])
+        other = v.clone()
+        other[:,:,picture[0]:picture[1]] += 10
+        assert (call(q,k,other)[:,target:]-actual[:,target:]).abs().sum(-1).gt(0).all()
+        short = call(q[:,:,:5],k[:,:,:5],v[:,:,:5])
+        torch.testing.assert_close(short,attention_pytorch(q[:,:,:5], k[:,:,:5], v[:,:,:5], 2, skip_reshape=True))
+    print('PASS adaptive reference attention on real H3 layouts, one-cell CPU oracle, photo and driver isolation')
+
+
 async def check(tmp):
     fixture = json.loads(Path(__file__).with_name('single-check.json').read_text())
     folder_paths.set_input_directory(str(tmp))
@@ -51,6 +116,12 @@ async def check(tmp):
     assert (tmp / 'guide.mp4').read_bytes() == raw
     valid, errors, outputs, details = await execution.validate_prompt('single-check', graph, None)
     assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
+    candidate = json.loads(json.dumps(graph))
+    candidate['e_context'] = dict(class_type='VantaEContext124', inputs=dict(model=['8',0], frames=720))
+    candidate['1010']['inputs']['model'] = ['e_context',0]
+    ok, err, outputs, details = await execution.validate_prompt('context-124', candidate, None)
+    assert ok and not err and not details and outputs == ['490'], (err, outputs, details)
+    check_context(catalog)
     # Exercise actual VHS and the three CPU padding nodes without invoking H3.
     def read(key, **edges):
         node = graph[str(key)]

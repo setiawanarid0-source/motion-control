@@ -61,9 +61,10 @@ export function priorSingleDelivery(graph,spec,smallGpu=false){
   return expected.graph;
 }
 
-export const singleRevision='akatz-v1.5-relay-e-single.2+vast-rife60.1';
+// #254 is kept only to replay the exact manifest of an existing lease.
+export const relaySingleRevision='akatz-v1.5-relay-e-single.2+vast-rife60.1';
 
-export function singleQuote(staged){
+export function relaySingleQuote(staged){
   // Validate the upload, then start with the exact upstream API. Reuse E's
   // existing photo grid, first-frame pose and delivery. No caption or visual pass.
   const {graph:e,spec}=textureQuote(staged);
@@ -95,13 +96,38 @@ export function singleQuote(staged){
   connected(g,true);
   delete spec.visualProfile;
   delete spec.photoEncoderBytes;
-  return {graph:g,spec:{...spec,revision:singleRevision,eProfile:singleProfile,sceneGuide:sceneVersion,
+  return {graph:g,spec:{...spec,revision:relaySingleRevision,eProfile:singleProfile,sceneGuide:sceneVersion,
     motionBytes:samModel.bytes,h3Segments:1,peakFrames:length,h3ModelFrames:length,h3Padding:length-n}};
+}
+
+export function relaySingleDelivery(graph,spec,smallGpu=false){
+  const expected=relaySingleQuote(texturePlan(spec));
+  if(['samBytes','motionGuide','anchorFrame','visualProfile','photoEncoderBytes'].some(k=>spec[k]!=null)||
+      Object.entries(expected.spec).some(([key,value])=>!equal(spec[key],value))||
+      !equal(expected.graph,graph))throw invalid();
+  if(smallGpu)expected.graph[490].inputs.batch_size=1;
+  return expected.graph;
+}
+
+export const singleRevision='akatz-v1.5-texture-e-single.3+vast-rife60.1';
+
+// #246 owns the entire graph, including both photo paths and the one sampler.
+// Only change how the guider's model reads the full-length reference video.
+export function singleQuote(staged){
+  const {graph,spec}=priorSingleQuote(staged);
+  if(spec.frames>124){
+    const guider=graph[1010].inputs;
+    if(!equal(guider.model,['8',0]) || graph.e_context)throw invalid();
+    graph.e_context={class_type:'VantaEContext124',inputs:{model:guider.model,frames:spec.frames}};
+    guider.model=['e_context',0];
+    connected(graph,true);
+  }
+  return {graph,spec:{...spec,revision:singleRevision}};
 }
 
 export function singleDelivery(graph,spec,smallGpu=false){
   const expected=singleQuote(texturePlan(spec));
-  if(['samBytes','motionGuide','anchorFrame','visualProfile','photoEncoderBytes'].some(k=>spec[k]!=null)||
+  if(['samBytes','motionGuide','anchorFrame'].some(k=>spec[k]!=null)||
       Object.entries(expected.spec).some(([key,value])=>!equal(spec[key],value))||
       !equal(expected.graph,graph))throw invalid();
   if(smallGpu)expected.graph[490].inputs.batch_size=1;
