@@ -5,6 +5,7 @@ from unittest.mock import patch
 import numpy as np
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 
@@ -44,7 +45,7 @@ def check_context(catalog):
     cls = catalog['VantaEContext124']
     node = cls()
     torch.manual_seed(17)
-    for frames in (125, 175, 192, 264, 312, 504, 552, 648, 720):
+    for frames in (125, 175, 192, 264, 312, 361, 504, 552, 648, 720):
         model, = node.apply(src, frames)
         options = model.model_options['transformer_options']
         assert src.model_options['transformer_options']['optimized_attention_override'] is base
@@ -87,6 +88,13 @@ def check_context(catalog):
 
 
 async def check(tmp):
+    with patch.object(worker, 'WORK', tmp):
+        assert 'SIGABRT' in str(worker.process_error(-6, None, '1004'))
+        assert 'thread' not in str(worker.process_error(-6, None, '1004'))
+        (tmp / 'comfy.log').write_text('pthread_create failed PRIVATE_TEST_PATH')
+        detail = str(worker.process_error(-6, None, '1004'))
+        assert 'thread' in detail and 'node 1004' in detail and 'PRIVATE_TEST_PATH' not in detail
+        (tmp / 'comfy.log').unlink()
     fixture = json.loads(Path(__file__).with_name('single-check.json').read_text())
     folder_paths.set_input_directory(str(tmp))
     folder_paths.set_temp_directory(str(tmp))
@@ -127,23 +135,55 @@ async def check(tmp):
         node = graph[str(key)]
         obj = catalog[node['class_type']]()
         return getattr(obj, obj.FUNCTION)(**{**node['inputs'], **edges})[0]
-    # Use synthetic masks in the actual input node. No person model or H3.
+    # Use the production interpreter boundary and real FFmpeg pipeline.
+    # Only the person model is a fixture. Never download owner media.
     package = catalog['VantaEGuide'].__module__.rsplit('.', 1)[0]
-    scene = import_module(package + '.single_scene')
-    def masks(stack, root):
-        def mask(rgb, i=None):
-            result = np.zeros(rgb.shape[:2], np.float32)
-            result[32:, 15:50] = 1
-            return result
-        return mask
-    before = (tmp / 'guide.mp4').read_bytes()
-    real = scene.build
-    with patch.object(scene, 'build', side_effect=lambda *args: real(*args, models=masks)) as build:
+    reader = import_module(package + '.workflow_guide')
+    isolated = tmp / 'test-node'
+    isolated.mkdir()
+    shutil.copy(reader._ROOT / 'workflow_guide.py', isolated)
+    shutil.copy(reader._ROOT / 'single_scene.py', isolated / 'original_scene.py')
+    scene = isolated / 'single_scene.py'
+    with patch.object(reader, '_ROOT', isolated):
+        # A native abort must neither take down ComfyUI nor feed unprepared
+        # or partially written frames to VHS. Do not leak stderr in History.
+        scene.write_text("""
+import os, resource, sys
+def build(photo, video, output, *args):
+    output.write_bytes(b'partial')
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    print('pthread_create failed PRIVATE_TEST_PATH', file=sys.stderr, flush=True)
+    os.abort()
+""")
+        try:
+            read(1004)
+        except RuntimeError as exc:
+            assert 'SIGABRT' in str(exc) and 'thread' in str(exc) and 'PRIVATE_TEST_PATH' not in str(exc)
+        else:
+            raise AssertionError('native failure passed through to VHS')
+        assert reader._ready is None and (tmp / 'guide.mp4').read_bytes() == raw
+        assert not list(tmp.glob('.motion-*'))
+        print('PASS node 1004 survived SIGABRT, preserved input and rejected partial guide')
+        scene.write_text("""
+import os, numpy as np
+from original_scene import build as real
+def masks(stack, root):
+    def mask(rgb, i=None):
+        result = np.zeros(rgb.shape[:2], np.float32)
+        result[32:, 15:50] = 1
+        return result
+    return mask
+def build(*args):
+    assert os.environ['CUDA_VISIBLE_DEVICES'] == ''
+    assert os.environ['OPENBLAS_NUM_THREADS'] == '1'
+    return real(*args, models=masks)
+""")
+    with patch.object(reader, '_ROOT', isolated), patch.object(reader, '_single', wraps=reader._single) as build:
         audio = read(1004)
         assert audio['waveform'].shape[-1] > 0
         video = read(1000)
     build.assert_called_once()
-    assert before != (tmp / 'guide.mp4').read_bytes()
+    assert raw != (tmp / 'guide.mp4').read_bytes()
 
     assert video.shape == (720, 128, 96, 3)
     last = read(1001, image=video)
