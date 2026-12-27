@@ -1,7 +1,7 @@
 """Check E inputs, Comfy registration and the RIFE handoff locally without a GPU."""
 import hashlib
-import io
 import json
+import io
 import tarfile
 import os
 from pathlib import Path
@@ -1163,6 +1163,116 @@ class SystemPackageTests(unittest.TestCase):
             self.assertNotIn('SECRET', str(err.exception))
             self.assertEqual(run.call_count, len(outcome))
             self.assertEqual([c.args[0] for c in stage.call_args_list].count('apt-retry'), 1)
+
+
+
+class NodeDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        job = json.loads((ROOT/'vast/runtime/single-check.json').read_text())
+        job['spec']['revision'] = worker._TRACE_REVISION
+        self.trace = worker.GraphTrace(job)
+        self.trace.graph = worker.visual_graph(job, job['graph'], dict(VantaEPhoto={}, VantaEGuide={}))
+        self.env = {}
+        with patch.object(worker, 'WORK', Path(self.dir.name)):
+            self.trace.open(self.env)
+        self.addCleanup(self.trace.close)
+        self.assertIsNotNone(self.trace.journal)
+        self.trace.phase = 'run'
+
+    def test_every_effective_node_output_input_and_edge_without_evaluating_values(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        graph = self.trace.graph
+        payload = object()
+        class Opaque:
+            def __getattr__(self, name):
+                raise AssertionError('tensor read')
+            def __str__(self):
+                raise AssertionError('stringified input')
+        prompt = NS(get_node=graph.__getitem__)
+        async def compute(prompt_id, unique_id, obj, input_data_all):
+            return ([[Opaque()], [Opaque()]], {}, False, False)
+        async def execute(server, dynprompt, caches, current_item):
+            data = {k:[Opaque()] for k in graph[current_item]['inputs']}
+            data['PRIVATE_INPUT'] = ['SECRET']
+            result = await engine.get_output_data('prompt', current_item, None, data)
+            self.assertIsInstance(result[0][0][0], Opaque)
+            return 1, payload, None
+        engine = NS(execute=execute, get_output_data=compute, ExecutionResult=NS(SUCCESS=1, FAILURE=2))
+        workflow_inputs.observe_execution(engine, self.trace.journal)
+        workflow_inputs.observe_execution(engine, self.trace.journal)
+        async def run():
+            for key in graph:
+                self.assertIs((await engine.execute(None, prompt, None, key))[1], payload)
+        asyncio.run(run())
+        report = self.trace.snapshot(True)
+        self.assertEqual(report['finished'], list(graph))
+        self.assertEqual(report['nodeCount'], len(graph))
+        expected = {(v[0], v[1], n, k) for n, conf in graph.items() for k,v in conf['inputs'].items() if isinstance(v, list)}
+        self.assertEqual(expected, {tuple(row[:4]) for row in report['edges']})
+        self.assertEqual(len(expected), report['observed'])
+        self.assertTrue(all(row[4:6] == ['+', '+'] for row in report['edges']))
+        self.assertTrue({'e_photo_31','e_photo_32','vast_part_0','490'} <= set(report['finished']))
+        self.assertNotRegex(json.dumps(report), 'SECRET|PRIVATE_INPUT|photo.png|guide.mp4')
+        self.assertEqual(graph, self.trace.graph)
+
+    def test_validation_pinpoints_destination_port_and_never_includes_details(self):
+        for dest, node in self.trace.graph.items():
+            for name, link in node['inputs'].items():
+                if not isinstance(link,list):
+                    continue
+                self.trace.problem = {}
+                info = dict(input_name=name, input_config=['IMAGE',{'private':'SECRET'}], received_type='LATENT')
+                errors = [dict(type='return_type_mismatch', extra_info=info, details='SECRET')]
+                self.trace.validation(Mock(json=lambda:dict(node_errors={dest:dict(errors=errors)})), {})
+                snapshot = self.trace.snapshot(True)
+                self.assertEqual((snapshot['node'], snapshot['port'], snapshot['expectedType']), (dest, name,'IMAGE'))
+                self.assertTrue(any(r[:4]==link+[dest,name] for r in snapshot['edges']))
+                self.assertNotIn('SECRET', json.dumps(snapshot))
+
+    def test_native_abort_or_guide_failure_and_no_extra_network_calls(self):
+        import struct
+        row = b'["1004","begin",null]\n["1004","input",{}]\n'
+        self.trace.journal[64:64+len(row)] = row
+        struct.pack_into('<16sIII', self.trace.journal, 0, b'numpy_view', 13, 640, 358)
+        msg = 'Panduan latar E (1): susunan mask pelacak tidak sesuai [baca mask, ValueError, frame 13/720, single_scene.py#83]. SECRET'
+        with patch.object(worker,'_trace',self.trace), patch.object(worker,'requests') as http:
+            worker.event('render')
+            self.assertEqual(http.post.call_count,1)
+            self.assertEqual(http.post.call_args.kwargs['json']['progress']['trace']['operation'],'numpy_view')
+            self.trace.execution_error(dict(node_id='1004',exception_message=msg,exception_type='RuntimeError'))
+            self.trace.execution_error(dict(node_id='490',exception_message='secondary SECRET'))
+            worker.event('failed','stopped')
+            self.assertEqual(http.post.call_count,2)
+            data=http.post.call_args.kwargs['json']
+            self.assertNotIn('SECRET',json.dumps(data))
+            trace = data['progress']['trace']
+            self.assertEqual((trace['node'],trace['source'],trace['line'],trace['frame'],trace['maskW'],
+                              trace['reason']), ('1004','single_scene.py',83,13,358,'mask_layout'))
+        self.assertEqual(worker._diagnostic_reason('CUDA out of memory'), 'cuda_oom')
+        self.assertNotEqual(worker._diagnostic_reason('step 3/8, VRAM 100%'), 'cuda_oom')
+
+    def test_observer_failure_never_changes_result_or_exception(self):
+        import asyncio
+        from types import SimpleNamespace as NS
+        self.trace.journal.close()
+        error = ValueError('SECRET')
+        async def execute(*args):
+            raise error
+        async def compute(*args):
+            return ([],{},False,False)
+        engine=NS(execute=execute,get_output_data=compute)
+        workflow_inputs.observe_execution(engine,self.trace.journal)
+        with self.assertRaises(ValueError) as caught:
+            asyncio.run(engine.execute(None, None, None, '490'))
+        self.assertIs(caught.exception,error)
+        with patch.object(worker,'_trace',self.trace), patch.object(worker,'requests') as http:
+            worker.event('render',progress={'value': 1})
+            self.assertEqual(http.post.call_args.kwargs['json']['progress'],{'value':1})
+        self.assertNotIn('VANTA_E_TRACE', worker.render_env({}))
+
 
 
 if __name__ == '__main__':

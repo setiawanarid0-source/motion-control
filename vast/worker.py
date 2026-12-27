@@ -60,6 +60,11 @@ def retry_callback(attempt, started):
 
 def event(stage, detail='', strict=False, progress=None):
     payload = {'stage': stage, 'detail': detail[:380], 'progress': progress}
+    if _trace is not None:
+        if stage == 'transfer':
+            _trace.phase = 'transfer'
+        if sample := _snapshot(stage == 'failed'):
+            payload['progress'] = {**(progress or {}), 'trace': sample}
     started = time.monotonic()
     for attempt in range(len(_RECONNECT) + 1):
         response = None
@@ -198,6 +203,8 @@ def report_connection(stop):
                     report['resources'] = usage
             except Exception:
                 pass  # Telemetry must never interrupt the lease heartbeat.
+            if sample := _snapshot():
+                report['trace'] = sample
             r = requests.post(REMOTE + '/heartbeat', headers=HEADERS, json=report, timeout=(5, 8), allow_redirects=False)
             if r.status_code in (401, 403, 410):
                 return
@@ -1134,6 +1141,248 @@ def oom_snapshot():
     return None
 
 
+
+# One lease runs one prompt. Only revision 4 opts into graph diagnostics.
+# Keep the same HTTP calls, retry policy, graph, scheduler and memory flags.
+_TRACE_REVISION = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
+_trace = None
+
+
+def _diagnostic_reason(text, kind=''):
+    # Never include exception text, user inputs or raw log lines in the report.
+    lower = text[:4096].lower()
+    for token, reason in (
+            ('cuda out of memory', 'cuda_oom'), ('cuda error: out of memory', 'cuda_oom'),
+            ('memori gpu (vram) tidak cukup', 'cuda_log'),
+            ('sistem mencatat penghentian proses karena ram', 'ram_kill'),
+            ('cannot allocate memory', 'ram'), ('alokasi ram gagal', 'ram'),
+            ('no space left on device', 'disk'), ('ruang disk tidak cukup', 'disk'),
+            ('susunan mask pelacak', 'mask_layout'), ('susunan kanal mask', 'mask_layout'),
+            ('thread pelacak tidak', 'thread'), ('gagal membuat thread', 'thread'),
+            ('versi pelacak privat', 'tracker'), ('model pemisah subjek', 'tracker'),
+            ('subjek video tidak', 'video_person'), ('subjek foto tidak', 'photo_person'),
+            ('foto tidak dapat dibaca', 'photo'), ('latar foto tidak', 'background'),
+            ('audio panduan tidak', 'audio'), ('video panduan tidak', 'video'),
+            ('frame video sumber kurang', 'short_video'), ('jumlah frame panduan', 'short_video'),
+            ('format sumber tidak', 'source'), ('kodek video gagal', 'codec'),
+            ('encoder video tidak', 'codec'), ('filter media tidak', 'codec'),
+            ('pustaka media tidak', 'library'), ('error while loading shared libraries', 'library'),
+            ('sigabrt', 'abort'), ('sigsegv', 'segv'), ('dihentikan paksa', 'killed'),
+            ('panduan latar e (', 'guide'), ('penyimpanan mp4', 'encode'),
+            ('jumlah frame', 'frames'), ('segmen h3', 'segment'),
+            ('mat1 and mat2 shapes', 'tensor'), ('sizes of tensors', 'tensor'),
+            ('size of tensor', 'tensor'), ('shape mismatch', 'tensor'),
+            ('cuda error', 'cuda'), ('cudnn', 'cuda'), ('belum siap dalam enam menit', 'timeout'),
+            ('dua gpu berbeda', 'gpu'), ('rife dua gpu', 'gpu')):
+        if token in lower:
+            return reason
+    return {'MemoryError': 'ram', 'ModuleNotFoundError': 'library', 'ImportError': 'library',
+            'FileNotFoundError': 'file', 'PermissionError': 'permission', 'BrokenPipeError': 'pipe',
+            'TimeoutError': 'timeout', 'TimeoutExpired': 'timeout', 'ReadTimeout': 'timeout',
+            'OutOfMemoryError': 'allocation'}.get(kind.rsplit('.', 1)[-1], 'exception')
+
+
+def _expected_image(key, graph, spec):
+    # Only dimensions guaranteed by #259. H3's native canvas, post-crop
+    # canvas and the actual motion timeline have different contracts.
+    node = graph[key]
+    args = node['inputs']
+    kind = node['class_type']
+    if kind == 'VantaEPhoto':
+        return _expected_image(args['image'][0], graph, spec) if args['image'][0] in ('33', '34') else None
+    if kind in ('ImageScale', 'ImageCrop'):
+        n = 1 if kind == 'ImageScale' else spec.get('h3ModelFrames')
+        h, w = args.get('height'), args.get('width')
+    elif kind in ('ImagePadForOutpaint', 'VAEDecode'):
+        n = 1 if kind == 'ImagePadForOutpaint' else spec.get('h3ModelFrames')
+        h, w = spec.get('nativeHeight'), spec.get('nativeWidth')
+    elif kind in ('VantaEGuide', 'ImageBatch', 'ImageFromBatch', 'RepeatImageBatch'):
+        n = {'VantaEGuide': spec.get('frames'), 'ImageBatch': spec.get('h3ModelFrames'),
+             'ImageFromBatch': args.get('length'), 'RepeatImageBatch': args.get('amount')}[kind]
+        h, w = spec.get('driverHeight'), spec.get('driverWidth')
+    else:
+        return None
+    if all(type(x) is int and x > 0 for x in (n, h, w)):
+        return f'{n}x{h}x{w}x3'
+
+
+class GraphTrace:
+    """Only numeric IDs, port names, types, dimensions and fixed categories."""
+    def __init__(self, manifest):
+        self.spec = manifest['spec']
+        self.graph = manifest['graph']
+        self.phase = 'startup'
+        self.active = None
+        self.problem = {}
+        self.journal = self.path = None
+        self.lock = threading.Lock()
+        self.seq = 0
+        self.expected = {}
+        self.last_step = None
+
+    def open(self, env):
+        try:
+            import mmap
+            with tempfile.NamedTemporaryFile(dir=WORK, prefix='.e-trace-', delete=False) as f:
+                self.path = Path(f.name)
+                try:
+                    os.posix_fallocate(f.fileno(), 0, 65536)
+                except (AttributeError, OSError):
+                    f.write(bytes(65536))
+                    f.flush()
+                self.journal = mmap.mmap(f.fileno(), 0)
+            env['VANTA_E_TRACE'] = str(self.path)
+        except Exception:
+            pass  # WebSocket, validation and history are independent fallbacks.
+
+    def close(self):
+        try:
+            if self.journal is not None:
+                self.journal.close()
+            if self.path:
+                self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def fail(self, reason, node=None, **details):
+        if not self.problem:
+            self.problem = dict(reason=reason, culprit=node, **details)
+
+    def validation(self, response, catalog):
+        try:
+            body = response.json()
+            errors = body.get('node_errors') or {}
+            for node, report in errors.items():
+                for item in report.get('errors', []):
+                    info = item.get('extra_info') or {}
+                    key = info.get('input_name')
+                    code = item.get('type')
+                    if code == 'exception_during_inner_validation':
+                        continue
+                    expected = (info.get('input_config') or [None])[0]
+                    if not isinstance(expected, str):
+                        expected = None
+                    self.fail(code if code in ('required_input_missing', 'return_type_mismatch',
+                              'bad_linked_input', 'dependency_cycle', 'invalid_input_type',
+                              'invalid_dynamic_input', 'custom_validation_failed') else 'validation',
+                              node, port=key, expectedType=expected, actualType=info.get('received_type'))
+                    return
+            # A broken source ID or output slot can prevent node_errors from
+            # being populated. Use the installed catalog only on rejection.
+            for dest, entry in self.graph.items():
+                for port, link in entry['inputs'].items():
+                    if isinstance(link, list) and len(link) == 2:
+                        src, slot = link
+                        if src not in self.graph:
+                            self.fail('source_missing', dest, port=port)
+                            return
+                        outputs = catalog.get(self.graph[src]['class_type'], {}).get('output')
+                        if isinstance(outputs, list) and (type(slot) is not int or not 0 <= slot < len(outputs)):
+                            self.fail('slot_missing', dest, port=port)
+                            return
+            extra = (body.get('error') or {}).get('extra_info') or {}
+            self.fail('validation', extra.get('node_id') or next(iter(errors), None))
+        except Exception:
+            self.fail('validation')
+
+    def execution_error(self, failure):
+        try:
+            node = str(failure.get('node_id') or self.active or '')
+            text = str(failure.get('exception_message', ''))[:4096]
+            kind = str(failure.get('exception_type', '')).rsplit('.', 1)[-1]
+            if not re.fullmatch(r'[A-Za-z]{1,30}Error|TimeoutExpired', kind):
+                kind = ''
+            code = re.search(r'Panduan latar E \((-?\d+)\)', text)
+            frame = re.search(r'\bframe (\d{1,6})/\d+', text)
+            line = re.search(r'\bsingle_scene\.py#(\d{1,5})\]', text)
+            self.fail(_diagnostic_reason(text, kind), node, exception=kind,
+                      guideLine=int(line[1]) if line else None,
+                      frame=int(frame[1]) if frame else None, code=int(code[1]) if code else None)
+        except Exception:
+            self.fail('exception', self.active)
+
+    def snapshot(self, terminal=False):
+        with self.lock:
+            self.seq += 1
+            done, inputs, outputs, location = [], {}, {}, {}
+            current = last = failed = None
+            step = self.phase
+            if self.journal is not None:
+                end = self.journal.find(b'\0', 64)
+                block = self.journal[64:end if end >= 0 else len(self.journal)]
+                for row in block.split(b'\n')[:-1]:
+                    try:
+                        node, action, data = json.loads(row)
+                    except (TypeError, ValueError):
+                        break
+                    if node not in self.graph:
+                        continue
+                    if action == 'begin':
+                        current, step = node, 'input'
+                    elif action == 'input':
+                        inputs[node] = data
+                        step = 'execute'
+                    elif action == 'output':
+                        outputs[node] = data
+                        step = 'output'
+                    elif action == 'ok':
+                        done.append(node)
+                        last, current, step = node, None, 'between'
+                    elif action == 'failure' and not failed:
+                        failed = node
+                        location = dict(source=data[0], line=data[1])
+            fault = dict(self.problem)
+            if line := fault.pop('guideLine', None):
+                location = dict(source='single_scene.py', line=line)
+            culprit = fault.pop('culprit', None) or failed
+            if self.phase in ('transfer', 'startup', 'validation', 'result'):
+                step = self.phase
+            node = culprit or current or (self.active if self.active not in done else None)
+            if step == 'transfer':
+                node = None
+            plan = {k: v['class_type'] for k, v in self.graph.items()}
+            links, read = [], 0
+            for dest, config in self.graph.items():
+                for key, link in config['inputs'].items():
+                    if not isinstance(link, list) or len(link) != 2:
+                        continue
+                    src, slot = link
+                    out = outputs.get(src)
+                    produced = None
+                    if out is not None:
+                        produced = out[slot] if type(slot) is int and 0 <= slot < len(out) else 'missing'
+                    received = inputs.get(dest, {}).get(key)
+                    if received not in (None, 'missing', 'empty'):
+                        read += 1
+                    if src not in self.expected:
+                        self.expected[src] = _expected_image(src, self.graph, self.spec) if src in self.graph else None
+                    links.append([src, slot, dest, key, produced, received,
+                                  self.expected[src] if slot == 0 else None])
+            # Do not let the last successful guide pollute later nodes.
+            if self.journal is not None and node in ('1000','1004') and step == 'execute':
+                import struct
+                op, index, h, w = struct.unpack_from('<16sIII', self.journal, 0)
+                op = op.rstrip(b'\0').decode('ascii', 'ignore')
+                if op and op != 'complete':
+                    fault.update(operation=op, frame=index or fault.get('frame'), maskH=h, maskW=w)
+            # Normal traffic carries only the current neighborhood. A failure
+            # includes the full graph and all observed link endpoints.
+            return dict(v=1, seq=self.seq, phase=step, node=node, kind=plan.get(node),
+                        last=last, finished=done, nodeCount=len(plan), edgeCount=len(links),
+                        observed=read, step=self.last_step, **location, **fault,
+                        edges=links if terminal else [e for e in links if node in (e[0],e[2])],
+                        **({'plan':plan} if terminal else {}))
+
+
+def _snapshot(terminal=False):
+    try:
+        if _trace is not None:
+            return _trace.snapshot(terminal)
+    except Exception:
+        pass  # A corrupt or unavailable journal must not affect the job.
+
+
+
 def process_error(code, before, node=None):
     after = oom_snapshot()
     killed = before and after and before[0] == after[0] and after[1] > before[1]
@@ -1183,6 +1432,11 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
             if isinstance(msg, str):
                 packet = json.loads(msg)
                 data = packet.get('data', {})
+                if _trace is not None and data.get('prompt_id') == prompt_id:
+                    if packet.get('type') == 'execution_error':
+                        _trace.execution_error(data)
+                    elif packet.get('type') == 'execution_interrupted':
+                        _trace.fail('interrupted', data.get('node_id'))
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'executing':
                     node = str(data.get('node'))
                     # Native StartLoop expands "sample" into one distinct execution ID per window.
@@ -1191,6 +1445,8 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         relay_nodes[node] = {'segment': min(len(relay_nodes) + 1, relay_segments), 'segments': relay_segments}
                         segments[node] = relay_nodes[node]
                     active_node = node
+                    if _trace is not None:
+                        _trace.active = node if node in graph else None
                     kind = graph.get(display, {}).get('class_type')
                     global _memory_stage
                     if kind in ('VantaRifeEncode', 'RIFEInterpolation'):
@@ -1210,6 +1466,8 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                         continue
                 if data.get('prompt_id') == prompt_id and packet.get('type') == 'progress':
                     node = str(data.get('node') or active_node)
+                    if _trace is not None:
+                        _trace.last_step = [node, data.get('value'), data.get('max')]
                     phase = {'SamplerCustomAdvanced': 'render', 'RIFEInterpolation': 'rife', 'VantaRifeEncode': 'rife'}.get(graph.get('sample' if node in relay_nodes else node, {}).get('class_type'))
                     if phase and (time.monotonic() - last_progress >= 5 or data.get('value') == data.get('max')):
                         event(phase, progress={'value': data.get('value'), 'max': data.get('max'), **segments.get(node, {})})
@@ -1232,6 +1490,14 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
             continue
         if history.get('status', {}).get('status_str') != 'success':
             msgs = history.get('status', {}).get('messages', [])
+            if _trace is not None:
+                for name, failure in msgs:
+                    if name == 'execution_error':
+                        _trace.execution_error(failure)
+                    elif name == 'execution_interrupted':
+                        _trace.fail('interrupted', failure.get('node_id'))
+                _trace.fail('execution', _trace.active)
+                raise RuntimeError('Eksekusi E Satu Segmen berhenti.')
             failure = next((v for name, v in reversed(msgs) if name == 'execution_error'), {})
             raise RuntimeError('ComfyUI: ' + str(failure.get('node_type', 'eksekusi')) + ' · ' + str(failure.get('exception_message', 'gagal'))[:180])
         for entry in history.get('outputs', {}).get('490', {}).get('gifs', []):
@@ -1241,8 +1507,14 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
             path = (root / entry.get('subfolder', '') / entry['filename']).resolve()
             if path.is_relative_to(root) and path.suffix == '.mp4' and path.is_file():
                 return path
+        if _trace is not None:
+            _trace.phase = 'result'
+            _trace.fail('no_output', '490')
         raise RuntimeError('MP4 final node 490 tidak ditemukan.')
-    raise process_error(proc.returncode, before, active_node)
+    exc = process_error(proc.returncode, before, active_node)
+    if _trace is not None:
+        _trace.fail(_diagnostic_reason(str(exc)), code=proc.returncode, process=True)
+    raise exc
 
 
 def hybrid_graph(manifest, catalog):
@@ -1443,6 +1715,7 @@ def visual_counts(graph):
 
 def render_env(manifest):
     env = os.environ.copy()
+    env.pop('VANTA_E_TRACE', None)
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RELAY_EXPORT', None)
@@ -1501,17 +1774,27 @@ def render_env(manifest):
 
 
 def render(manifest):
+    global _trace
+    spec = manifest.get('spec', {})
+    if (spec.get('revision') == _TRACE_REVISION and spec.get('eProfile') == 'e-single-1'
+            and spec.get('h3Segments') == 1):
+        _trace = GraphTrace(manifest)
     start_stage('comfy')
     graph = manifest['graph']
     before = oom_snapshot()
     env = render_env(manifest)
+    if _trace is not None:
+        _trace.open(env)
     with (WORK / 'comfy.log').open('wb') as log:
         proc = subprocess.Popen([sys.executable, 'main.py', *memory_flags(manifest), '--listen', '127.0.0.1', '--port', '8188',
                                  '--disable-auto-launch', '--preview-method', 'none'], cwd=COMFY, stdout=log, stderr=log, env=env)
     try:
         for _ in range(180):
             if proc.poll() is not None:
-                raise process_error(proc.returncode, before)
+                exc = process_error(proc.returncode, before)
+                if _trace is not None:
+                    _trace.fail(_diagnostic_reason(str(exc)), code=proc.returncode, process=True)
+                raise exc
             try:
                 catalog = local('/object_info')
                 break
@@ -1521,9 +1804,15 @@ def render(manifest):
             raise RuntimeError('ComfyUI belum siap dalam enam menit.')
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
         if missing:
+            if _trace is not None:
+                _trace.phase = 'validation'
+                _trace.fail('node_missing', next(k for k, v in graph.items() if v['class_type'] in missing))
             raise RuntimeError('Node belum terpasang: ' + ', '.join(sorted(missing)))
         graph = hybrid_graph(manifest, catalog)
         graph = visual_graph(manifest, graph, catalog)
+        if _trace is not None:
+            _trace.graph = graph
+            _trace.phase = 'validation'
         start_stage('ready')
         if visual_e(manifest):
             event('render', progress={'visualNodes': visual_counts(graph)})
@@ -1542,6 +1831,9 @@ def render(manifest):
             # 24 FPS file or write a redundant full-resolution mask preview.
             request['partial_execution_targets'] = ['490']
         resp = requests.post(LOCAL + '/prompt', json=request, timeout=120)
+        if _trace is not None and (not resp.ok or resp.json().get('node_errors')):
+            _trace.validation(resp, catalog)
+            raise RuntimeError('Validasi graf E Satu Segmen gagal.')
         if not resp.ok:
             issues = resp.json().get('node_errors', {})
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
@@ -1549,6 +1841,8 @@ def render(manifest):
             raise RuntimeError('Validasi graf ComfyUI: ' + detail[:250])
         if (is_relay(manifest) or manifest.get('spec',{}).get('directE')) and resp.json().get('node_errors'):
             raise RuntimeError('Validasi graf H3 gagal.')
+        if _trace is not None:
+            _trace.phase = 'run'
         return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
                             manifest.get('spec', {}).get('h3Segments'))
     finally:
@@ -1739,5 +2033,12 @@ if __name__ == '__main__':
     try:
         main()
     except Exception as exc:
-        event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
+        if _trace is not None:
+            _trace.fail(_diagnostic_reason(str(exc), type(exc).__name__), exception=type(exc).__name__)
+            event('failed', 'E Satu Segmen terhenti. Periksa catatan diagnosis di History.')
+        else:
+            event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
         sys.exit(1)
+    finally:
+        if _trace is not None:
+            _trace.close()
