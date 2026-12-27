@@ -15,10 +15,38 @@ def reduced(image):
                                               interpolation=cv.INTER_AREA)
 
 
+def repair_masks(prob, binary, missing, repair, fg, points, radius, pose_width):
+    """Keep detached color patches out of the guide without changing camera tracking."""
+    h = prob.shape[0]
+    anchors = binary | missing
+    for point in points:
+        if point.visibility > .45:
+            cv.circle(anchors, (int(point.x*pose_width), int(point.y*h)), radius, 1, -1)
+    # The dilation that chose repair candidates can bridge empty background.
+    # Keep entire components linked to the silhouette, bones or visible joints.
+    count, labels = cv.connectedComponents(anchors | repair.astype(np.uint8))
+    attached = np.zeros(count, bool)
+    attached[labels[anchors != 0]] = True
+    detached = repair & ~attached[labels]
+    camera = prob
+    if detached.any():
+        camera = prob.copy()
+        camera[repair] = np.maximum(camera[repair], fg[repair])
+        repair = repair & ~detached
+    prob[repair] = np.maximum(prob[repair], fg[repair])
+    return prob, camera
+
+
 def person_models(stack, root, *, photo_only=False):
     import mediapipe as mp
     from mediapipe.tasks.python import BaseOptions, vision
 
+    if not photo_only:
+        # Only the isolated E reader uses the pinned, private pose tracker.
+        vendor = (root / 'guide_packages').resolve()
+        if (mp.__version__ != '0.10.32' or
+                not Path(mp.__file__).resolve().is_relative_to(vendor)):
+            raise ValueError('tracker_version')
     parts = stack.enter_context(vision.ImageSegmenter.create_from_model_path(
         str(root / 'selfie_multiclass_256x256.tflite')))
     if list(parts.labels) != ['background', 'hair', 'body-skin', 'face-skin', 'clothes', 'others']:
@@ -27,25 +55,40 @@ def person_models(stack, root, *, photo_only=False):
         base_options=BaseOptions(model_asset_path=str(root / 'pose_landmarker_full.task')),
         running_mode=vision.RunningMode.VIDEO, output_segmentation_masks=True)))
 
+    def plane(item, height, width):
+        # MediaPipe 0.10.32 can abort the interpreter in numpy_view on
+        # strided float masks. Check the actual layout before that call.
+        if (item.height, item.width) != (height, width) or not item.is_contiguous():
+            raise ValueError('mask_layout')
+        return item.numpy_view().reshape(height, width)
+
     def mask(rgb, index=None):
+        h, w = rgb.shape[:2]
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         def semantic():
             result = parts.segment(image)
             masks = result.confidence_masks
             # Use only actual skin and clothing for body recovery. Hair or
             # miscellaneous regions in a dark room are easily misidentified.
-            channels = [item.numpy_view().reshape(rgb.shape[:2]) for item in masks]
+            channels = [plane(item, h, w) for item in masks]
             return 1. - channels[0], channels[2] + channels[3] + channels[4]
 
         if index is None:
             return semantic()[0]
-        pose = body.detect_for_video(image, index * 1000 // 24)
+        # The pose model aligns float32 mask rows to 16 bytes. Extend
+        # only its input to a multiple of four, never the guide or photo.
+        extra = (-w) % 4
+        pose_image = image
+        if extra:
+            padded = cv.copyMakeBorder(rgb, 0, 0, 0, extra, cv.BORDER_REPLICATE)
+            pose_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=padded)
+        pose = body.detect_for_video(pose_image, index * 1000 // 24)
         if not pose.segmentation_masks:
             return semantic()[0]
-        prob = pose.segmentation_masks[0].numpy_view().reshape(rgb.shape[:2]).copy()
+        pose_width = w + extra
+        prob = plane(pose.segmentation_masks[0], h, pose_width)[:, :w].copy()
         # Only perform a second segmentation when the silhouette misses
         # tracked body landmarks or has a break wide enough to cut a limb.
-        h, w = prob.shape
         radius = max(2, round(min(h,w)*.045))
         kernel = cv.getStructuringElement(cv.MORPH_ELLIPSE, (2*radius+1,)*2)
         binary = (prob > .45).astype(np.uint8)
@@ -56,12 +99,15 @@ def person_models(stack, root, *, photo_only=False):
         for a,b in bones:
             pa,pb = points[a],points[b]
             if min(pa.visibility,pb.visibility) > .45:
-                cv.line(missing, (int(pa.x*w),int(pa.y*h)), (int(pb.x*w),int(pb.y*h)), 1, 2)
+                # Normalized x coordinates refer to the pose input. OpenCV
+                # clips any line extending past the original right edge.
+                cv.line(missing, (int(pa.x*pose_width),int(pa.y*h)),
+                        (int(pb.x*pose_width),int(pb.y*h)), 1, 2)
         if np.any((missing != 0) & (binary == 0)) or np.count_nonzero(holes) > .001*h*w:
             fg, detail = semantic()
             near = cv.dilate(binary | missing, kernel)
             repair = (near != 0) & (detail > .6)
-            prob[repair] = np.maximum(prob[repair], fg[repair])
+            return repair_masks(prob, binary, missing, repair, fg, points, radius, pose_width)
         return prob
     return mask
 
@@ -221,7 +267,7 @@ def verify(path, width, height, count, audio):
         raise ValueError('invalid_scene_video')
     if audio:
         a = streams[1]
-        if (a['codec_name'] != 'aac' or float(a['start_time']) != 0
+        if (a['codec_name'] != 'aac' or a.get('channels') not in (1, 2) or float(a['start_time']) != 0
                 or abs(float(a['duration'])-count/24) >= 1/24):
             raise ValueError('invalid_scene_audio')
 
@@ -242,18 +288,23 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
             '-c:v','libx264','-threads:v','2','-preset','fast','-crf','12',
             '-maxrate','24M','-bufsize','48M','-pix_fmt','yuv420p']
     if audio:
-        enc += ['-map','1:a:0','-af',f'asetpts=PTS-STARTPTS,apad=whole_dur={count/24},atrim=end={count/24}',
+        # The pinned VHS reader can interpret only mono and stereo.
+        enc += ['-map','1:a:0','-af', 'asetpts=PTS-STARTPTS,aformat=channel_layouts=mono|stereo,'
+                f'apad=whole_dur={count/24},atrim=end={count/24}',
                 '-c:a','aac','-b:a','192k']
     camera = Camera()
     tracked = moving = 0
     with ExitStack() as stack:
         mask = models(stack, root)
-        original = cv.cvtColor(cv.imread(str(photo), cv.IMREAD_COLOR), cv.COLOR_BGR2RGB)
+        original = cv.imread(str(photo), cv.IMREAD_COLOR)
+        if original is None:
+            raise ValueError('photo_decode')
+        original = cv.cvtColor(original, cv.COLOR_BGR2RGB)
         plate = clean_plate(original, mask(reduced(original)), w, h)
         del original
         # A deliberate early rejection closes the pipe with frames pending.
         # Convert FFmpeg failures to the bounded exceptions below.
-        reader = stack.enter_context(subprocess.Popen(decode, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+        reader = stack.enter_context(subprocess.Popen(decode, stdout=subprocess.PIPE))
         writer = stack.enter_context(subprocess.Popen(enc + ['-movflags','+faststart',output], stdin=subprocess.PIPE))
         buf = bytearray(w*h*3)
         rgb = np.frombuffer(buf, np.uint8).reshape(h,w,3)
@@ -261,11 +312,12 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
             if reader.stdout.readinto(buf) != len(buf):
                 raise ValueError('short_decode')
             small = reduced(rgb)
-            prob = mask(small, i)
+            detected = mask(small, i)
+            prob, camera_prob = detected if isinstance(detected, tuple) else (detected, detected)
             if not np.isfinite(prob).all() or np.mean(prob > .72) < .001:
                 raise ValueError('video_person')
             tracked += 1
-            matrix = camera.update(small, prob)
+            matrix = camera.update(small, camera_prob)
             moving += int(not np.array_equal(matrix, np.eye(3)))
             writer.stdin.write(composite(plate, rgb, prob, matrix).tobytes())
         writer.stdin.close()

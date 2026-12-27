@@ -88,6 +88,40 @@ if not wheels or worker.install_packages(lock, wheels) != 'prepared':
     raise RuntimeError('Locked E3 setup failed')
 print('Verified', len(wheels), 'wheels, total', sum(p.stat().st_size for p in wheels), 'bytes')
 
+# Exercise the same private guide packages, two checked public tracking
+# models and isolated interpreter as a real E Single lease. No owner media.
+def check_single_tracker():
+    import tempfile
+    original = worker.download
+    def download(url, dest, digest=None, private=False):
+        if private:
+            assert dest.name in ('workflow_guide.py', 'single_scene.py')
+            shutil.copy(dest.name, dest)
+        else:
+            original(url, dest, digest)
+    with tempfile.TemporaryDirectory() as tmp, patch.object(worker, 'download', download):
+        worker.install_guide_nodes(Path(tmp), 'single')
+        subprocess.run([sys.executable, '-I', '-B', '-c', """
+import sys
+from pathlib import Path
+from contextlib import ExitStack
+root = Path(sys.argv[1])
+sys.path[:0] = [str(root), str(root / 'guide_packages')]
+import single_scene as scene
+import numpy as np
+with ExitStack() as stack:
+    mask = scene.person_models(stack, root)
+    for i, width in enumerate((357, 358, 359, 360)):
+        image = np.zeros((640, width, 3), np.uint8)
+        for plane in (mask(image), mask(image, i)):
+            for channel in plane if isinstance(plane, tuple) else (plane,):
+                assert channel.shape == image.shape[:2] and np.isfinite(channel).all()
+print('PASS pinned E tracker, 4 widths, actual pose and segmentation models')
+""", tmp], check=True, timeout=90)
+
+
+check_single_tracker()
+
 # Exercise the E worker's media path in the actual container, including its
 # distribution FFmpeg, after the Python wheel install. Only synthetic media.
 def check_e_guide():

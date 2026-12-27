@@ -87,6 +87,74 @@ def check_context(catalog):
     print('PASS adaptive reference attention on real H3 layouts, one-cell CPU oracle, photo and driver isolation')
 
 
+def check_mask_geometry(scene):
+    """Use the production mask reader with synthetic detector responses."""
+    from contextlib import ExitStack, nullcontext
+    from types import SimpleNamespace as Obj
+
+    def plane(values, contiguous=True):
+        def view():
+            assert contiguous, 'unsafe numpy_view was reached'
+            return values
+        h, w = values.shape
+        return Obj(height=h, width=w, is_contiguous=lambda: contiguous, numpy_view=view)
+
+    parts = Obj(labels=['background', 'hair', 'body-skin', 'face-skin', 'clothes', 'others'])
+    body = Obj()
+    vision = Obj(ImageSegmenter=Obj(create_from_model_path=lambda _: nullcontext(parts)),
+                 PoseLandmarker=Obj(create_from_options=lambda _: nullcontext(body)),
+                 PoseLandmarkerOptions=Obj, RunningMode=Obj(VIDEO=1))
+    modules = {'mediapipe': Obj(__version__='0.10.32', __file__='guide_packages/mediapipe/__init__.py',
+                                ImageFormat=Obj(SRGB=1), Image=lambda image_format, data: data),
+               'mediapipe.tasks.python': Obj(vision=vision, BaseOptions=Obj)}
+    point = Obj(x=.9, y=.5, visibility=1.)
+    with ExitStack() as stack, patch.dict('sys.modules', modules):
+        mask = scene.person_models(stack, Path('.'))
+        for i, w in enumerate((357, 358, 359, 360)):
+            rgb = np.arange(40*w*3, dtype=np.uint8).reshape(40, w, 3)
+            expected = np.pad(rgb, ((0,0), (0,360-w), (0,0)), mode='edge')
+            rows = np.linspace(.8, 1, 360, dtype=np.float32)[None,:].repeat(40, axis=0)
+
+            def detect(image, time):
+                assert time == i * 1000 // 24 and np.array_equal(image, expected)
+                return Obj(segmentation_masks=[plane(rows)], pose_landmarks=[[point]*33])
+
+            body.detect_for_video = detect
+            with patch.object(scene.cv, 'line', wraps=scene.cv.line) as draw:
+                result = mask(rgb, i)
+                assert draw.call_args.args[1:3] == ((324, 20), (324, 20))
+            assert np.array_equal(result, rows[:, :w])
+            assert not np.shares_memory(result, rows)
+
+        for index in (None, 4):
+            bad = plane(rows, contiguous=False)
+            parts.segment = lambda image: Obj(confidence_masks=[bad]*6)
+            body.detect_for_video = lambda image, time: Obj(segmentation_masks=[bad])
+            try:
+                mask(rgb, index)
+            except ValueError as exc:
+                assert str(exc) == 'mask_layout'
+            else:
+                raise AssertionError('non-contiguous float mask accepted')
+    # A detached semantic patch is not a garment. Protect the silhouette,
+    # tracked bones and visible fingertips. The camera still gets #246's mask.
+    prob = np.zeros((40, 358), dtype=np.float32)
+    prob[10:20, 10:20] = .95
+    binary = (prob > .45).astype(np.uint8)
+    missing = np.zeros_like(binary)
+    missing[10, 80] = 1
+    repair = np.zeros_like(binary, dtype=bool)
+    repair[10, [20, 30, 81, 325]] = True
+    point = Obj(x=.9, y=.25, visibility=.8)
+    expected = prob.copy()
+    expected[repair] = 1.
+    filtered, camera = scene.repair_masks(prob, binary, missing, repair, np.ones_like(prob), [point], 1, 360)
+    assert np.array_equal(camera, expected)
+    expected[10, 30] = 0
+    assert np.array_equal(filtered, expected)
+    print('PASS E pose alignment, crop, landmark coordinates and unsafe mask rejection')
+
+
 async def check(tmp):
     with patch.object(worker, 'WORK', tmp):
         assert 'SIGABRT' in str(worker.process_error(-6, None, '1004'))
@@ -96,6 +164,7 @@ async def check(tmp):
         assert 'thread' in detail and 'node 1004' in detail and 'PRIVATE_TEST_PATH' not in detail
         (tmp / 'comfy.log').unlink()
     fixture = json.loads(Path(__file__).with_name('single-check.json').read_text())
+    fixture['spec']['revision'] = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
     folder_paths.set_input_directory(str(tmp))
     folder_paths.set_temp_directory(str(tmp))
     for name in fixture['models']:
@@ -111,6 +180,7 @@ async def check(tmp):
     await nodes.init_extra_nodes(init_api_nodes=False)
     catalog = nodes.NODE_CLASS_MAPPINGS
     graph = worker.visual_graph(fixture, worker.hybrid_graph(fixture, catalog), catalog)
+    assert 'e_context' not in graph and graph['1010']['inputs']['model'] == ['8', 0]
     assert worker.visual_counts(graph) == {'photo': 2, 'guide': 1, 'joins': 0}
     assert sum(n['class_type'] == 'SamplerCustomAdvanced' for n in graph.values()) == 1
     # Use the actual pinned Comfy handler. It can bind existing readers but
@@ -139,12 +209,29 @@ async def check(tmp):
     # Only the person model is a fixture. Never download owner media.
     package = catalog['VantaEGuide'].__module__.rsplit('.', 1)[0]
     reader = import_module(package + '.workflow_guide')
+    check_mask_geometry(import_module(package + '.single_scene'))
     isolated = tmp / 'test-node'
     isolated.mkdir()
     shutil.copy(reader._ROOT / 'workflow_guide.py', isolated)
     shutil.copy(reader._ROOT / 'single_scene.py', isolated / 'original_scene.py')
     scene = isolated / 'single_scene.py'
     with patch.object(reader, '_ROOT', isolated):
+        scene.write_text("""
+def mask():
+    raise RuntimeError('PRIVATE_TEST_PATH')
+def build(photo, video, output, *args):
+    i = 12
+    output.write_bytes(b'partial')
+    mask()
+""")
+        try:
+            read(1004)
+        except RuntimeError as exc:
+            assert 'mask, RuntimeError, frame 13/720' in str(exc) and 'PRIVATE_TEST_PATH' not in str(exc)
+        else:
+            raise AssertionError('reader exception ignored')
+        assert reader._ready is None and (tmp / 'guide.mp4').read_bytes() == raw
+        assert not list(tmp.glob('.motion-*'))
         # A native abort must neither take down ComfyUI nor feed unprepared
         # or partially written frames to VHS. Do not leak stderr in History.
         scene.write_text("""
@@ -195,6 +282,20 @@ def build(*args):
     assert len(parts) == 1 and parts[0][1] == 720
     assert graph['490']['inputs']['output_frames'] == 1800
     print('PASS single E CPU validation, 720 real frames, 16 trimmed, one sampler and one MP4 output')
+
+    # VHS interprets only mono and stereo correctly. Exercise the E-only
+    # downmix on the real FFmpeg + pinned reader in this CPU container.
+    surround = tmp / 'surround.mp4'
+    downmix = tmp / 'stereo.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=96x128:rate=24',
+                    '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=5.1', '-t', '1',
+                    '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', str(surround)], check=True)
+    with patch.object(reader, '_ROOT', isolated):
+        result = reader._single(tmp / 'photo.png', surround, downmix, 96, 128, 24, True)
+    assert result['tracked'] == 24
+    audio, duration = native['VHS_LoadAudioUpload']().load_audio(audio='stereo.mp4', start_time=0, duration=1)
+    assert audio['waveform'].shape == (1, 2, 48000) and abs(duration - 1) < 1 / 24
+    print('PASS surround source decoded by VHS as one second of stereo')
 
     # All four legacy E selections share these two VHS readers. Use a
     # separate, unaligned source to exercise the real lazy 30 -> 24 fps path.
