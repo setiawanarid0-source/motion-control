@@ -1,5 +1,9 @@
 """Install the exact E3 wheel lock and smoke-test ComfyUI without any GPU or owner data."""
 import json
+import hashlib
+import tempfile
+import tarfile
+import zipfile
 import os
 import shutil
 import subprocess
@@ -17,6 +21,44 @@ from unittest.mock import patch
 real_run = worker.run
 real_apt = worker.apt_command
 apt_steps = []
+
+
+def check_source_zip():
+    # Only trust an additional format when every file (including executable
+    # bits) matches the original tarball pinned in the production worker.
+    repo, revision = worker.REPOS['ComfyUI']
+    with tempfile.TemporaryDirectory() as tmp:
+        def fetch(kind):
+            dest = Path(tmp) / kind
+            with worker.requests.get(f'https://codeload.github.com/{repo}/{kind}/{revision}',
+                                     stream=True, allow_redirects=False, timeout=(8, 20)) as response:
+                assert response.status_code == 200
+                with dest.open('wb') as out:
+                    for chunk in response.iter_content(2**18):
+                        assert out.tell() + len(chunk) <= 128 * 2**20
+                        out.write(chunk)
+            return dest
+        tar_path = fetch('tar.gz')
+        assert worker.hash_file(tar_path).hexdigest() == worker.ARCHIVES[revision]
+        with tarfile.open(tar_path, 'r:gz') as src:
+            assert src.pax_headers['comment'] == revision
+            expected = {f.name: (bool(f.mode & 0o111), hashlib.sha256(src.extractfile(f).read()).digest())
+                        for f in src if f.isreg()}
+        zip_path = fetch('zip')
+        with zipfile.ZipFile(zip_path) as src:
+            assert src.comment == revision.encode()
+            members = [f for f in src.infolist() if not f.is_dir()]
+            assert len(members) == len(expected) > 0
+            for f in members:
+                mode, digest = expected.pop(f.filename)
+                assert mode == bool((f.external_attr >> 16) & 0o111)
+                assert hashlib.sha256(src.read(f)).digest() == digest
+        assert not expected
+        print('Verified identical ComfyUI sources', len(members), 'ZIP SHA256',
+              worker.hash_file(zip_path).hexdigest(), flush=True)
+
+
+check_source_zip()
 
 
 def fail_first_download(args, timeout):
