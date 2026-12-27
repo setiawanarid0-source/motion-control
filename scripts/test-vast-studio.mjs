@@ -4501,3 +4501,54 @@ test('v3 and v4 leases read their original video and reject stale prepared guide
     assert.throws(()=>renderVideo({spec:{...spec,sceneGuide:undefined},video,started:1}));
   }
 });
+
+test('E #259 retains validated link evidence across release and restart, without changing progress or leases',async t=>{
+  const dir=root(t), now=Date.now();
+  const options={dir,provider:{},clock:()=>now,watch:false};
+  let api=createVastJobs(options);
+  const fixture=id=>({id,created:now,started:now-1000,deadline:now+1800000,offer,
+    state:'render',instance:42,phaseStarted:now-1000,progressAt:now-500,
+    spec:{...spec,revision:'akatz-v1.5-texture-e-single.4+vast-rife60.1',eProfile:'e-single-1',h3Segments:1}});
+  const j=fixture(randomUUID());
+  api.save(j);
+  const trace={v:1,seq:1,phase:'execute',node:'1010',kind:'CFGGuider',last:'8',finished:['8'],
+    nodeCount:2,edgeCount:1,observed:1,edges:[['8',0,'1010','model','+','+',null]],
+    step:['1010',3,8],secret:'SECRET'};
+  api.heartbeat(j,{trace});
+  api.heartbeat(j,{trace:{...trace,seq:0,node:'4'}});
+  assert.equal(j.nodeTrace.node,'1010');
+  assert.equal(j.deadline,now+1800000);
+  assert.equal(j.progressAt,now-500);
+  assert.equal(api.publicJob(j).diagnostics,undefined);
+  api.save(j,{state:'releasing',error:'Batas koneksi tercapai.'});
+  api=createVastJobs(options);
+  const old=api.publicJob(api.get(j.id));
+  assert.equal(old.diagnostics.terminal,false);
+  assert.equal(old.diagnostics.node,'1010');
+  const b=fixture(randomUUID());
+  api.save(b);
+  const reject={...trace,phase:'validation',port:'model',reason:'return_type_mismatch',
+    actualType:'SAMPLER',expectedType:'MODEL',exception:'SECRET',source:'SECRET',code:'SECRET',
+    plan:{8:'MiniMaxH3SigmaShift',1010:'CFGGuider',200:'SECRET'}};
+  api.event(b,'failed','SECRET',{trace:reject});
+  api.event(b,'failed','SECRET',{trace:{...reject,seq:5,node:'490'}});
+  api.save(b,{state:'failed',releasedAt:now});
+  api=createVastJobs(options);
+  const failed=api.publicJob(api.get(b.id));
+  assert.equal(failed.diagnostics.terminal,true);
+  assert.equal(failed.diagnostics.actualType,'SAMPLER');
+  assert.equal(failed.diagnostics.expectedType,'MODEL');
+  assert.match(failed.error,/8\[0\] → model/);
+  assert.doesNotMatch(fs.readFileSync(path.join(dir,b.id,'job.json'),'utf8'),/SECRET/);
+  const c=fixture(randomUUID());
+  c.spec.revision=revision;
+  api.heartbeat(c,{trace});
+  assert.equal(c.nodeTrace,undefined);
+  c.spec=j.spec;
+  api.heartbeat(c,{trace:{...trace,edges:new Array(200).fill(null)}});
+  assert.equal(c.nodeTrace,undefined);
+  api.heartbeat(c,{trace});
+  api.save(c,{state:'done',verified:{bytes:123}});
+  assert.equal(c.nodeTrace,undefined);
+});
+

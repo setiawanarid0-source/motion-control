@@ -1,5 +1,6 @@
 """Validate a full 30 s E timeline on the pinned CPU runtime. No weights, queue or sampling."""
 import asyncio
+import os
 from importlib import import_module
 from unittest.mock import patch
 import numpy as np
@@ -177,7 +178,14 @@ async def check(tmp):
                     '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-t', '30',
                     '-c:v', 'libx264', '-threads', '1', '-c:a', 'aac', str(tmp / 'guide.mp4')], check=True)
     server.PromptServer(asyncio.get_running_loop(), default_asset_manager())
-    await nodes.init_extra_nodes(init_api_nodes=False)
+    observer = worker.GraphTrace(fixture)
+    env = {}
+    with patch.object(worker, 'WORK', tmp):
+        observer.open(env)
+    assert 'VANTA_E_TRACE' in env
+    with patch.dict(os.environ, env):
+        await nodes.init_extra_nodes(init_api_nodes=False)
+    assert getattr(execution.execute, '_vanta_observed', False)
     catalog = nodes.NODE_CLASS_MAPPINGS
     graph = worker.visual_graph(fixture, worker.hybrid_graph(fixture, catalog), catalog)
     assert 'e_context' not in graph and graph['1010']['inputs']['model'] == ['8', 0]
@@ -194,6 +202,34 @@ async def check(tmp):
     assert (tmp / 'guide.mp4').read_bytes() == raw
     valid, errors, outputs, details = await execution.validate_prompt('single-check', graph, None)
     assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
+    # Exercise the actual pinned executor, including cache handling and
+    # resolved tensors. No weights, generation, rent or network traffic.
+    probe = {'30':dict(class_type='LoadImage',inputs={'image':'photo.png'}),
+             '33':dict(class_type='ImageScale',inputs=dict(image=['30',0],width=36,height=64,
+                                                         crop='disabled',upscale_method='nearest-exact'))}
+    observer.graph = probe
+    observer.phase = 'run'
+    runner = execution.PromptExecutor(server.PromptServer.instance, cache_type=execution.CacheType.NONE,
+                                      cache_args={'ram':0, 'ram_inactive':0})
+    run = await runner.execute_async(probe, 'trace-cpu', execute_outputs=['33'])
+    assert run.success
+    observation = observer.snapshot(True)
+    assert observation['finished'] == ['30','33'], observation
+    assert observation['edges'] == [['30',0,'33','image','1x128x72x3','1x128x72x3',None]], observation
+    assert 'photo.png' not in json.dumps(observation)
+    broken = json.loads(original)
+    broken['1010']['inputs']['model'] = ['40',0]
+    ok, err, _, details = await execution.validate_prompt('invalid-port', broken, None)
+    assert not ok and details
+    observer.graph = broken
+    observer.phase = 'validation'
+    from types import SimpleNamespace
+    observer.validation(SimpleNamespace(json=lambda:dict(node_errors=details,error=err)), {})
+    report = observer.snapshot(True)
+    assert (report['node'], report['port'], report['reason']) == ('1010','model','return_type_mismatch'), report
+    assert any(link[:4]==['40',0,'1010','model'] for link in report['edges'])
+    observer.close()
+    print('PASS E #259 executor captured real image ports and a rejected SAMPLER to MODEL connection')
     candidate = json.loads(json.dumps(graph))
     candidate['e_context'] = dict(class_type='VantaEContext124', inputs=dict(model=['8',0], frames=720))
     candidate['1010']['inputs']['model'] = ['e_context',0]

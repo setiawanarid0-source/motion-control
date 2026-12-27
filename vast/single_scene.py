@@ -8,6 +8,32 @@ import cv2 as cv
 import numpy as np
 
 
+# The guide runs in a separate interpreter. Leave a breadcrumb even if
+# native code aborts before Python can report a traceback. These writes
+# touch only a fixed shared memory slot, with no I/O or locks per frame.
+def _guide_slot():
+    import os
+    if os.environ.get('VANTA_E_TRACE'):
+        try:
+            import mmap
+            with open(os.environ['VANTA_E_TRACE'], 'r+b') as f:
+                return mmap.mmap(f.fileno(), 64)
+        except Exception:
+            pass
+
+
+_slot = _guide_slot()
+
+
+def _mark(operation, index=None, h=0, w=0):
+    if _slot is not None:
+        try:
+            import struct
+            struct.pack_into('<16sIII', _slot, 0, operation, 0 if index is None else index+1, h, w)
+        except Exception:
+            pass
+
+
 def reduced(image):
     h, w = image.shape[:2]
     scale = min(1., 640 / max(w, h))
@@ -55,22 +81,26 @@ def person_models(stack, root, *, photo_only=False):
         base_options=BaseOptions(model_asset_path=str(root / 'pose_landmarker_full.task')),
         running_mode=vision.RunningMode.VIDEO, output_segmentation_masks=True)))
 
-    def plane(item, height, width):
+    def plane(item, height, width, index):
         # MediaPipe 0.10.32 can abort the interpreter in numpy_view on
         # strided float masks. Check the actual layout before that call.
+        _mark(b'layout', index, height, width)
         if (item.height, item.width) != (height, width) or not item.is_contiguous():
             raise ValueError('mask_layout')
+        _mark(b'numpy_view', index, height, width)
         return item.numpy_view().reshape(height, width)
 
     def mask(rgb, index=None):
         h, w = rgb.shape[:2]
         image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
         def semantic():
+            _mark(b'segmentation', index, h, w)
             result = parts.segment(image)
             masks = result.confidence_masks
             # Use only actual skin and clothing for body recovery. Hair or
             # miscellaneous regions in a dark room are easily misidentified.
-            channels = [plane(item, h, w) for item in masks]
+            channels = [plane(item, h, w, index) for item in masks]
+            _mark(b'mask', index, h, w)
             return 1. - channels[0], channels[2] + channels[3] + channels[4]
 
         if index is None:
@@ -82,11 +112,13 @@ def person_models(stack, root, *, photo_only=False):
         if extra:
             padded = cv.copyMakeBorder(rgb, 0, 0, 0, extra, cv.BORDER_REPLICATE)
             pose_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=padded)
+        _mark(b'pose', index, h, w+extra)
         pose = body.detect_for_video(pose_image, index * 1000 // 24)
         if not pose.segmentation_masks:
             return semantic()[0]
         pose_width = w + extra
-        prob = plane(pose.segmentation_masks[0], h, pose_width)[:, :w].copy()
+        prob = plane(pose.segmentation_masks[0], h, pose_width, index)[:, :w].copy()
+        _mark(b'mask', index, h, w)
         # Only perform a second segmentation when the silhouette misses
         # tracked body landmarks or has a break wide enough to cut a limb.
         radius = max(2, round(min(h,w)*.045))
@@ -139,6 +171,7 @@ def shadow_mask(grid, remove):
 
 
 def clean_plate(photo, prob, w, h):
+    _mark(b'background')
     # Expand the removal mask to include the soft outline and stray hair.
     # Fill the unknown interior ONCE by normalized multiscale interpolation
     # from visible background. No image of the person stays on the plate.
@@ -295,7 +328,9 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
     camera = Camera()
     tracked = moving = 0
     with ExitStack() as stack:
+        _mark(b'tracker')
         mask = models(stack, root)
+        _mark(b'photo')
         original = cv.imread(str(photo), cv.IMREAD_COLOR)
         if original is None:
             raise ValueError('photo_decode')
@@ -309,19 +344,26 @@ def build(photo, video, output, w, h, count, audio, root, models=person_models):
         buf = bytearray(w*h*3)
         rgb = np.frombuffer(buf, np.uint8).reshape(h,w,3)
         for i in range(count):
+            _mark(b'decode', i, h, w)
             if reader.stdout.readinto(buf) != len(buf):
                 raise ValueError('short_decode')
             small = reduced(rgb)
+            _mark(b'mask', i, *small.shape[:2])
             detected = mask(small, i)
             prob, camera_prob = detected if isinstance(detected, tuple) else (detected, detected)
             if not np.isfinite(prob).all() or np.mean(prob > .72) < .001:
                 raise ValueError('video_person')
             tracked += 1
+            _mark(b'camera', i)
             matrix = camera.update(small, camera_prob)
             moving += int(not np.array_equal(matrix, np.eye(3)))
+            _mark(b'composite', i)
             writer.stdin.write(composite(plate, rgb, prob, matrix).tobytes())
+        _mark(b'encode')
         writer.stdin.close()
         if reader.wait() or writer.wait():
             raise ValueError('guide_codec')
+    _mark(b'verify')
     verify(output,width,height,count,audio)
+    _mark(b'complete')
     return dict(frames=count, tracked=tracked, moving=moving, width=width, height=height, audio=audio)

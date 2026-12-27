@@ -1,6 +1,7 @@
 import {retiredAlissonerdx,tracksMemory} from './alissonerdx-history.js';
 import {revision} from './workflow.js';
 import {singleRevision,singleRevisions,singleProfile} from './single-e.js';
+import {checkpoint, failureSummary} from './single-diagnostics.js';
 import {fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {revision as legacyRevision} from './texture-e.js';
 import {fitsPhotoHardware,photoRequirements} from './photo-grid.js';
@@ -163,6 +164,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
   if(watch)for(const j of jobs.values())armRelease(j);
   function save(j, patch={}) {
+    if(j.nodeTrace && (patch.verified || patch.state==='done'))delete j.nodeTrace;
     const priorCheck=watch && j.started ? releaseCheckAt(j) : null;
     if(j.unresolvedSince!=null && (patch.fetchAt!=null || patch.lastWorker!=null || patch.startRequestedAt!=null))
       patch.unresolvedSince=null;
@@ -548,7 +550,8 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
   function heartbeat(j,report){
     if(!j.started || j.releasedAt || j.verified || j.state==='releasing' || clock()>=j.deadline)return;
-    const now=clock(),patch={heartbeatAt:now,lastWorker:now,...sampledMemory(j,report)};
+    const now=clock(),patch={heartbeatAt:now,lastWorker:now,...sampledMemory(j,report),
+      ...checkpoint(j,report?.trace,now)};
     if(['boot','renting','reconcile'].includes(j.state))Object.assign(patch,{state:'setup',startup:'setup'});
     const usage=usageSample(report?.resources,j.offer?.gpuCount??1,now);
     if(usage)patch.resources=usage;
@@ -591,7 +594,9 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     if (j.state === 'returning' || j.state === 'releasing' || j.verified) return;
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
-    if (stage === 'failed') save(j,{state:'releasing',releaseReason:'worker',error:(detail || 'Worker melaporkan kegagalan.').slice(0,380)});
+    const snapshot=report?.trace?checkpoint(j,report.trace,clock(),stage==='failed'):{};
+    if (stage === 'failed') save(j,{...snapshot,state:'releasing',releaseReason:'worker',
+      error:(failureSummary(snapshot.nodeTrace || j.nodeTrace) || detail || 'Worker melaporkan kegagalan.').slice(0,380)});
     else {
       if(stage==='transfer' && singleRevisions.includes(j.spec?.revision) && Number.isSafeInteger(report?.outfitFrames)
           && report.outfitFrames>=0 && report.outfitFrames<=j.spec.frames)
@@ -623,7 +628,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       if(advanced && (stage!==j.state || stage==='render' || stage==='rife'))
         console.info('Vanta Akatz progress',JSON.stringify({job:j.id.slice(0,8),revision:j.spec?.revision,stage,
           segment:progress?.segment,segments:progress?.segments,value:progress?.value,max:progress?.max}));
-      save(j,{state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
+      save(j,{...snapshot,state:stage,lastWorker:clock(),progress,...(stage==='setup' && j.state!=='setup'?{startup:'setup'}:{}),...(advanced?{progressAt:clock()}:{})});
       syncAlert(j);
     }
   }
@@ -807,6 +812,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       maxBudget:j.maxBudget,budgetDeadline:j.budgetDeadline,hostDeadline:j.hostDeadline,
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
+      ...(j.nodeTrace && j.error && j.releaseReason!=='owner' && !j.verified?{diagnostics:j.nodeTrace}:{}),
       error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,deliveredMs:deliveryElapsed(j),
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};

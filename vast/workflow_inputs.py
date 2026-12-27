@@ -227,6 +227,8 @@ def register():
     from nodes import NODE_CLASS_MAPPINGS
     from server import PromptServer
     inputs = Inputs(json.loads(os.environ['VANTA_NODE_INPUTS']), folder_paths.get_input_directory())
+    if inputs.spec['mode'] == 'single' and os.environ.get('VANTA_E_TRACE'):
+        register_observer()
     bound = False
 
     def on_prompt(request):
@@ -243,3 +245,111 @@ def register():
         return request
 
     PromptServer.instance.add_on_prompt_handler(on_prompt)
+
+
+# Private, single-prompt ComfyUI process on #259 only. Read metadata at
+# the executor boundaries, including V3 nodes. Never inspect values, keep
+# tensors alive, modify the prompt, or enqueue additional work.
+def _port(batch):
+    if type(batch) not in (list, tuple):
+        return '+'
+    if not batch or batch[0] is None:
+        return 'empty'
+    value = batch[0]
+    if type(value) is dict:
+        value = value.get('samples', value.get('waveform'))
+    # Do not resolve lazy audio, a Future, or a nested tensor.
+    if type(value).__name__ in ('Tensor', 'ndarray') and type(value).__module__ in ('torch', 'numpy'):
+        dims = tuple(value.shape)
+        if 0 < len(dims) <= 6 and all(type(x) is int and 0 <= x <= 2**31 for x in dims):
+            return 'x'.join(map(str, dims))
+    return '+'
+
+
+def _location(exc):
+    # Only known project/engine modules and line numbers. Never use str(exc)
+    # or the source line. The worker separately handles the isolated reader.
+    source, line = '', 0
+    tb = getattr(exc, '__traceback__', None)
+    while tb:
+        file = Path(tb.tb_frame.f_code.co_filename)
+        if file.name in ('workflow_inputs.py', 'workflow_guide.py', 'e_visual.py',
+                         'nodes.py', 'execution.py', 'nodes_custom_sampler.py', 'nodes_minimax.py'):
+            source, line = file.name, tb.tb_lineno
+        elif file.name == '__init__.py' and file.parent.name == 'vanta_compact':
+            source, line = 'compact_nodes.py', tb.tb_lineno
+        tb = tb.tb_next
+    return [source, line]
+
+
+def observe_execution(engine, journal):
+    """An append-only, bounded journal in shared memory. One writer, no locks."""
+    from functools import wraps
+    if getattr(engine.execute, '_vanta_observed', False):
+        return
+    original, compute = engine.execute, engine.get_output_data
+    offset = 64  # first cache line belongs to the isolated guide process
+    links = {}
+
+    def note(node, phase, payload=None):
+        nonlocal offset
+        try:
+            if phase == 'begin':
+                names = [k for k, v in payload.get_node(node)['inputs'].items()
+                         if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)]
+                links[node] = names
+                data = None
+            elif phase == 'input':
+                data = {k: _port(payload[k]) if k in payload else 'missing' for k in links.get(node, ())}
+            elif phase == 'output':
+                data = [_port(batch) for batch in payload]
+            elif phase == 'failure':
+                data = _location(payload)
+            else:
+                data = None
+            row = json.dumps([node, phase, data], separators=(',', ':')).encode() + b'\n'
+            end = offset + len(row)
+            if end <= len(journal):
+                journal[offset:end] = row
+                offset = end
+        except Exception:
+            pass  # Telemetry must never change an execution result.
+
+    @wraps(compute)
+    async def observed_output(prompt_id, unique_id, obj, input_data_all, *args, **kwargs):
+        note(unique_id, 'input', input_data_all)
+        result = await compute(prompt_id, unique_id, obj, input_data_all, *args, **kwargs)
+        if not result[2] and not result[3]:  # normal, synchronous output batches
+            note(unique_id, 'output', result[0])
+        return result
+
+    @wraps(original)
+    async def observed_execute(server, dynprompt, caches, current_item, *args, **kwargs):
+        note(current_item, 'begin', dynprompt)
+        try:
+            result = await original(server, dynprompt, caches, current_item, *args, **kwargs)
+        except Exception as exc:
+            note(current_item, 'failure', exc)
+            raise
+        if result[0] == engine.ExecutionResult.SUCCESS:
+            note(current_item, 'ok')
+        elif result[0] == engine.ExecutionResult.FAILURE:
+            note(current_item, 'failure', result[2])
+        else:
+            note(current_item, 'pending')
+        return result
+
+    observed_execute._vanta_observed = True
+    engine.execute, engine.get_output_data = observed_execute, observed_output
+
+
+def register_observer():
+    try:
+        import execution
+        import mmap
+        with open(os.environ['VANTA_E_TRACE'], 'r+b') as f:
+            journal = mmap.mmap(f.fileno(), 0)
+        observe_execution(execution, journal)
+    except Exception:
+        pass  # ComfyUI events/history are still available if shared memory is unavailable.
+

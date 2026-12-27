@@ -217,6 +217,7 @@
       const video=mediaOf(p,t);
       if(video)all.push('<a class="nora-action primary" href="'+safeText(video)+'?download=1" download>Unduh MP4</a>');
       const refreshLabel=t.canCheckBill?'Cek tagihan':'Perbarui status';
+      if(t.copyDiagnosis)all.push('<button type="button" class="nora-action" data-nora-action="copy-diagnosis">Salin laporan error</button>');
       all.push('<button type="button" class="nora-action" data-nora-action="refresh">'+refreshLabel+'</button>');
       if(t.canCancel)all.push('<button type="button" class="nora-action danger" data-nora-action="cancel">Hentikan sewa</button>');
       return all.join('');
@@ -243,6 +244,8 @@
     return all.join('');
   }
   const historyIcons={
+    diagnosis:'M12 3L2 21h20L12 3z M12 9v5m0 3v1',
+    ports:'M3 3h6v6H3z M15 15h6v6h-6z M9 6h9v9',
     lease:'M3 7h17v13H3z M3 7V5l14-3v5 M20 12h-5v4h5',
     phases:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
     files:'M3 5h7l2 3h9v12H3z',
@@ -281,7 +284,7 @@
     const focus=same && meta.contains(document.activeElement)?document.activeElement.closest('details')?.dataset.vh:null;
     meta.innerHTML=markup;
     for(const section of meta.querySelectorAll('details')){
-      section.open=open.includes(section.dataset.vh);
+      section.open=(!same && section.dataset.vh==='diagnosis') || open.includes(section.dataset.vh);
       if(focus===section.dataset.vh)section.querySelector('summary').focus({preventScroll:true});
     }
     if(!same){
@@ -410,6 +413,22 @@
   }
   async function action(kind,button){
     const provider=state.modalProvider,item=current();if(!item||!provider)return;
+    if(kind==='copy-diagnosis' && item.copyDiagnosis){
+      const report=item.copyDiagnosis();
+      try{
+        if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(report);
+        else{
+          const box=document.createElement('textarea');
+          box.value=report;
+          button.parentElement.append(box);
+          try{box.select();if(!document.execCommand('copy'))throw Error();}
+          finally{box.remove();}
+        }
+        button.textContent='Tersalin';
+        setTimeout(()=>{if(button.isConnected)button.textContent='Salin laporan error';},1400);
+      }catch{window.prompt('Salin laporan error',report);}
+      return;
+    }
     const adapter=provider==='image'?window.vantaImageGallery:window.vantaMotionGallery;
     if(kind==='edit'){close();adapter?.reuse?.(item);return;}
     if(kind==='references'){close();adapter?.showReferences?.(item);return;}

@@ -1177,8 +1177,65 @@
       historyStream.onmessage=readLiveHistory;
     }
   }
+  // Reconstruct the incident only when the owner opens a failed job.
+  // Unobserved ports are never labelled successful or blamed for a crash.
+  function diagnosis(job){
+    const d=job.diagnostics;
+    if(!d || job.spec.revision!==singleVersion || !job.error)return null;
+    const rows=[],edges=[],other=[],notes=[];
+    const nodeName=n=>[n,d.plan?.[n] || (n===d.node && d.kind)].filter(Boolean).join(' · ');
+    const path=([a,slot,b,port])=>a+'['+slot+'] → '+b+'.'+port;
+    const dims=x=>x?.replaceAll('x',' × ');
+    const shape=x=>x==='+'?'ada':x==='empty'?'kosong':x==='missing'?'tidak tersedia':x?dims(x):'belum tercatat';
+    const measured=x=>x && /^\d/.test(x);
+    const target=d.edges.find(e=>e[2]===d.node && e[3]===d.port);
+    const issues=[];
+    if(d.node)rows.push([d.terminal && d.message && d.reason!=='killed'?'Lokasi laporan':'Node teramati',nodeName(d.node)]);
+    if(target)rows.push(['Sambungan ditolak',path(target)]);
+    else if(d.port)rows.push(['Input',d.port]);
+    if(d.message)rows.push(['Bukti',d.message]);
+    if(d.expectedType)rows.push(['Tipe yang diminta',d.expectedType]);
+    if(d.actualType)rows.push(['Tipe yang diterima',d.actualType]);
+    if(d.operation)rows.push(['Operasi panduan',d.operation]);
+    if(d.frame)rows.push(['Frame panduan',d.frame+' / '+job.spec.frames]);
+    if(d.size)rows.push(['Lebar × tinggi',d.size.join(' × ')+' px']);
+    if(d.location)rows.push(['Lokasi kode',d.location[0]+' · baris '+d.location[1]]);
+    if(d.exception)rows.push(['Jenis error',d.exception]);
+    if(d.code!=null)rows.push(['Kode keluar',d.code]);
+    if(d.last)rows.push(['Terakhir selesai',nodeName(d.last)]);
+    if(d.step)rows.push(['Progres teramati','Node '+d.step[0]+' · '+d.step[1]+'/'+d.step[2]]);
+    rows.push(['Tahap',d.phase],['Catatan diterima',stamp(d.at)],
+      ['Node selesai',d.finished.length+' dari '+d.nodeCount],['Sambungan terbaca',d.observed+' dari '+d.edgeCount]);
+    for(const e of d.edges){
+      const [src,,to,,sent,received,expected]=e;
+      const mismatch=expected && measured(sent) && sent!==expected;
+      const changed=measured(sent) && measured(received) && sent!==received;
+      const empty=[sent,received].some(x=>x==='empty'||x==='missing');
+      const row=[path(e),'Keluar '+shape(sent)+' · masuk '+shape(received)+
+        (expected && (mismatch||changed)?' · target '+dims(expected):'')];
+      if(mismatch||changed||empty){
+        issues.push([(mismatch?'Ukuran keluaran berbeda':changed?'Ukuran berubah':'Data tidak tersedia'),row[0]+' · '+row[1]]);
+      }
+      if(to===d.node || src===d.node)edges.push(row);
+      else other.push(row);
+    }
+    rows.push(...issues);
+    if(!d.terminal)notes.push('Laporan akhir tidak diterima. Hanya posisi terakhir yang tersimpan.');
+    if(issues.length)notes.push('Selisih yang terukur perlu dicocokkan dengan error pertama.');
+    if(edges.length)notes.push('Nomor output dimulai dari 0. Ukuran gambar ditulis sebagai jumlah frame × tinggi × lebar × kanal.');
+    const report=['Vanta · E Satu Segmen · '+job.spec.revision,'Tugas '+String(job.id).slice(0,8),
+      'GPU '+gpuName(job.offer)+' · '+(job.releasedAt?'sewa ditutup':'pelepasan belum dikonfirmasi'),
+      job.spec.frames+' frame sumber · target '+job.spec.width+' × '+job.spec.height,
+      new Date(d.at).toISOString(), ...notes,...[...rows,...usageRows(job,[]),...edges,...other].map(r=>r.join(' — ')),
+      'Urutan selesai · '+(d.finished.join(' → ') || 'belum tercatat')];
+    if(d.plan)report.push('Daftar node',...Object.keys(d.plan).map(nodeName));
+    return {rows,edges,note:notes.join(' '),report:report.join('\n')};
+  }
+
+
   // Detail data for the gallery only. Keep the Create view and the flat history API intact.
   function historyView(job){
+    const issue=diagnosis(job);
     const {output:o,spec:s,offer,releasedAt}=job;
     const fps=o?.fps || 60;
     const duration=o?.frames>0?o.frames/fps:s.duration;
@@ -1224,6 +1281,10 @@
       time:o && job.deliveredMs>0?['Waktu proses',elapsed(job.deliveredMs)]:
         ['Durasi sewa',rejected?'Tanpa sewa':elapsed(job.billedMs)],
       forecast,groups:[
+        ...(issue?[
+          ['diagnosis','Diagnosis error',issue.rows,issue.note],
+          ['ports','Sambungan node',issue.edges]
+        ]:[]),
         ['lease','Biaya dan sewa',lease],
         ['phases','Waktu per tahap',phases],
         ['files',o?'Berkas sumber dan hasil':'Berkas sumber',files],
@@ -1235,6 +1296,7 @@
   }
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
+      ...(j.diagnostics && j.error && j.spec.revision===singleVersion?{copyDiagnosis:()=>diagnosis(j)?.report}:{}),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
       historyTitle:usesNative(j)?nativeTitle(j):usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
         usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),

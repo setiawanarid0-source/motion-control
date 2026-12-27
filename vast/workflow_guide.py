@@ -74,6 +74,9 @@ def _single(photo, video, output, w, h, frames, audio):
                     index = failure.get('index')
                     if type(index) is int and 0 <= index < frames:
                         reason += f', frame {index + 1}/{frames}'
+                    line = failure.get('line')
+                    if type(line) is int and 0 < line < 100000:
+                        reason += f', single_scene.py#{line}'
                     reason += ']'
             code = 'SIGABRT' if result.returncode == -signal.SIGABRT else str(result.returncode)
             raise RuntimeError(f'Panduan latar E ({code}): {reason}.')
@@ -257,11 +260,13 @@ if __name__ == '__main__':
     try:
         _run()
     except Exception as exc:
-        stage, index = 'impor', None
+        stage, index, line = 'impor', None, None
         tb = exc.__traceback__
         while tb:
             frame = tb.tb_frame
             if frame.f_globals.get('__name__') == 'single_scene':
+                if os.environ.get('VANTA_E_TRACE'):
+                    line = tb.tb_lineno
                 name = frame.f_code.co_name
                 stage = _STAGES.get(name, stage)
                 if name == 'build':
@@ -269,5 +274,5 @@ if __name__ == '__main__':
             tb = tb.tb_next
         kind = 'OpenCV' if type(exc).__module__ == 'cv2' else type(exc).__name__
         print(json.dumps(dict(stage=stage, kind=kind if kind in _ERRORS else 'lainnya',
-                              index=index if type(index) is int else None)), flush=True)
+                              index=index if type(index) is int else None, line=line)), flush=True)
         raise

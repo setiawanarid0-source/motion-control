@@ -1002,7 +1002,14 @@ try{
     revision:nativeRevision,eProfile:nativeProfile,h3Segments:1,width:768,height:1366,nativeResolution:768}};
   const oldNative=[previousNative,motionTransferRevision].map((revision,i)=>({...finished,
     id:'transfer-'+i,spec:{...finished.spec,revision}}));
-  await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,...oldNative,jobs[0]]}}));
+  const failedE={...finished,id:'trace-259',state:'failed',output:null,error:'Validasi graf ditolak.',
+    spec:{...finished.spec,revision:'akatz-v1.5-texture-e-single.4+vast-rife60.1',eProfile:'e-single-1',
+      photoName:'PRIVATE_PHOTO',videoName:'PRIVATE_VIDEO'},
+    diagnostics:{phase:'Validasi graf',at:Date.now(),terminal:true,node:'1010',kind:'CFGGuider',port:'model',
+      finished:[],nodeCount:2,edgeCount:1,observed:0,message:'Tipe tidak cocok.',actualType:'SAMPLER',
+      expectedType:'MODEL',edges:[['40',0,'1010','model',null,null,null]],plan:{40:'KSamplerSelect',1010:'CFGGuider'}}};
+  await history.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>{window.copiedReport=s;}}}));
+  await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,...oldNative,jobs[0],failedE]}}));
   await history.goto(base+'/?view=history');
   const card=history.locator('#motionGalleryGrid [data-gallery-open="native-complete"]');
   await card.waitFor();
@@ -1013,6 +1020,17 @@ try{
   }
   await card.click();
   assert.match(await history.locator('#noraViewerTitle').innerText(),/Alissonerdx.*Character Swap v1.1 Native/);
+  assert.ok(await history.locator('.vast-view .nora-viewer-layout').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  assert.equal(await history.locator('[data-nora-action="copy-diagnosis"]').count(),0);
+  await history.locator('#noraViewerClose').click();
+  await history.locator('#motionGalleryGrid [data-gallery-open="trace-259"]').click();
+  const diagnosisBlock=history.locator('[data-vh="diagnosis"][open]');
+  assert.match(await diagnosisBlock.innerText(),/40\[0\] → 1010\.model/);
+  await history.locator('[data-nora-action="copy-diagnosis"]').click();
+  const report=await history.evaluate(()=>window.copiedReport);
+  assert.match(report,/SAMPLER/);
+  assert.match(report,/MODEL/);
+  assert.doesNotMatch(report,/PRIVATE_PHOTO|PRIVATE_VIDEO/);
   assert.ok(await history.locator('.vast-view .nora-viewer-layout').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
   assert.equal(generationRequests,previousRequests);
   assert.deepEqual(errors,[]);
