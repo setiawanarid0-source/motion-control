@@ -39,6 +39,16 @@ def _single(photo, video, output, w, h, frames, audio):
                     (b'pthread_create failed', 'thread pelacak tidak dapat dibuat'),
                     (b"can't start new thread", 'thread pelacak tidak dapat dibuat'),
                     (b'cannot allocate memory', 'alokasi RAM gagal'),
+                    (b'mask_layout', 'susunan mask pelacak tidak sesuai'),
+                    (b'channelsize()', 'susunan kanal mask tidak sesuai'),
+                    (b'tracker_version', 'versi pelacak privat tidak sesuai'),
+                    (b'wrong_labels', 'model pemisah subjek tidak sesuai'),
+                    (b'no space left on device', 'ruang disk tidak cukup'),
+                    (b'error while loading shared libraries', 'pustaka media tidak tersedia'),
+                    (b'unknown encoder', 'encoder video tidak tersedia'),
+                    (b'no such filter', 'filter media tidak tersedia'),
+                    (b'invalid data found', 'format sumber tidak terbaca'),
+                    (b'photo_decode', 'foto tidak dapat dibaca'),
                     (b'photo_person', 'subjek foto tidak terbaca'),
                     (b'photo_scene', 'latar foto tidak terbaca'),
                     (b'video_person', 'subjek video tidak terbaca'),
@@ -49,6 +59,22 @@ def _single(photo, video, output, w, h, frames, audio):
                 if marker in tail:
                     reason = message
                     break
+            # Read only the child's structured diagnostic. Never copy its
+            # traceback, exception text, stdout or a private path to History.
+            try:
+                failure = json.loads(result.stdout)
+            except (ValueError, UnicodeError):
+                failure = None
+            if isinstance(failure, dict):
+                stage, kind = failure.get('stage'), failure.get('kind')
+                if stage in _STAGES.values() and kind in _ERRORS:
+                    if reason == 'pembuatan panduan terhenti':
+                        reason = 'gagal'
+                    reason += f' [{stage}, {kind}'
+                    index = failure.get('index')
+                    if type(index) is int and 0 <= index < frames:
+                        reason += f', frame {index + 1}/{frames}'
+                    reason += ']'
             code = 'SIGABRT' if result.returncode == -signal.SIGABRT else str(result.returncode)
             raise RuntimeError(f'Panduan latar E ({code}): {reason}.')
     try:
@@ -206,11 +232,42 @@ class VantaAkatzScene:
             return (output,)
 
 
-if __name__ == '__main__':
+_STAGES = {'_run': 'impor', 'build': 'penyiapan', 'person_models': 'model pelacak',
+           'mask': 'mask', 'semantic': 'segmentasi', 'plane': 'baca mask',
+           'clean_plate': 'latar foto', 'shadow_mask': 'bayangan',
+           'track_camera': 'kamera', 'update': 'kamera', 'composite': 'komposisi',
+           'verify': 'validasi'}
+_ERRORS = ('ImportError', 'ModuleNotFoundError', 'OSError', 'MemoryError', 'TimeoutError',
+           'FileNotFoundError', 'PermissionError', 'BrokenPipeError', 'CalledProcessError',
+           'RuntimeError', 'ValueError', 'TypeError', 'KeyError', 'AttributeError',
+           'IndexError', 'OverflowError', 'OpenCV', 'lainnya')
+
+
+def _run():
     # Isolated Python ignores PYTHONPATH, the working directory and user
     # packages. Load only the installed node and its pinned tracking wheels.
     sys.path.insert(0, str(_ROOT))
-    sys.path.append(str(_ROOT / 'guide_packages'))
+    sys.path.insert(1, str(_ROOT / 'guide_packages'))
     from single_scene import build
     photo, video, output, w, h, frames, audio = json.load(sys.stdin)
     print(json.dumps(build(Path(photo), Path(video), Path(output), w, h, frames, audio, _ROOT)))
+
+
+if __name__ == '__main__':
+    try:
+        _run()
+    except Exception as exc:
+        stage, index = 'impor', None
+        tb = exc.__traceback__
+        while tb:
+            frame = tb.tb_frame
+            if frame.f_globals.get('__name__') == 'single_scene':
+                name = frame.f_code.co_name
+                stage = _STAGES.get(name, stage)
+                if name == 'build':
+                    index = frame.f_locals.get('i')
+            tb = tb.tb_next
+        kind = 'OpenCV' if type(exc).__module__ == 'cv2' else type(exc).__name__
+        print(json.dumps(dict(stage=stage, kind=kind if kind in _ERRORS else 'lainnya',
+                              index=index if type(index) is int else None)), flush=True)
+        raise

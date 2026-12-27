@@ -1181,7 +1181,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     if(single){
       const current=old.spec;
       assert.equal(current.revision,singleRevision);
-      for(const revision of [priorSingleRevision,relaySingleRevision]){
+      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision]){
         studio.jobs.save(old,{spec:{...current,revision}});
         for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
       }
@@ -3466,7 +3466,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {singleProfile,singleRevision,singleQuote,singleDelivery,relaySingleQuote,relaySingleDelivery,relaySingleRevision,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,contextSingleQuote,contextSingleDelivery,contextSingleRevision,relaySingleQuote,relaySingleDelivery,relaySingleRevision,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
 import {motionQuote,motionDelivery} from '../vast/e-motion.js';
 import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaWindows} from '../vast/fl2va.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
@@ -4443,28 +4443,61 @@ test('Archived #254 Akatz single uses one full timeline, the recovered subject a
   }
 });
 
-test('E Single v3 keeps #246, scoping only the reference-video keys for long timelines',()=>{
+test('Archived E Single v3 keeps #246, scoping only the reference-video keys for long timelines',()=>{
   for(const frames of [6,123,124,125,135,175,192,201,264,312,362,363,480,504,552,648,720,1440,3592]){
     for(const hasAudio of [true,false]){
       const staged=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:360,sourceHeight:640,frames,hasAudio});
       const old=priorSingleQuote(staged);
-      const {graph,spec}=singleQuote(staged);
-      assert.deepEqual(spec,{...old.spec,revision:singleRevision});
-      assert.deepEqual(singleDelivery(graph,spec),graph);
+      const {graph,spec}=contextSingleQuote(staged);
+      assert.deepEqual(spec,{...old.spec,revision:contextSingleRevision});
+      assert.deepEqual(contextSingleDelivery(graph,spec),graph);
       assert.deepEqual(textureModels(graph),textureModels(old.graph));
-      assert.throws(()=>singleDelivery(graph,{...spec,revision:relaySingleRevision}));
+      assert.throws(()=>contextSingleDelivery(graph,{...spec,revision:relaySingleRevision}));
       assert.ok(!Object.values(graph).some(n=>n.class_type.includes('Relay')));
       if(frames>124){
         assert.deepEqual(graph.e_context,{class_type:'VantaEContext124',inputs:{model:['8',0],frames}});
         assert.deepEqual(graph[1010].inputs.model,['e_context',0]);
-        assert.throws(()=>singleDelivery(old.graph,spec));
+        assert.throws(()=>contextSingleDelivery(old.graph,spec));
         const altered=structuredClone(graph);
         altered.e_context.inputs.frames--;
-        assert.throws(()=>singleDelivery(altered,spec));
+        assert.throws(()=>contextSingleDelivery(altered,spec));
         graph[1010].inputs.model=graph.e_context.inputs.model;
         delete graph.e_context;
       }
       assert.deepEqual(graph,old.graph);
     }
+  }
+});
+
+test('Single E v4 restores the full #246 graph on every duration and rejects old manifests',()=>{
+  assert.equal(singleRevision,'akatz-v1.5-texture-e-single.4+vast-rife60.1');
+  for(const frames of [6,123,124,125,135,175,176,243,244,360,361,362,363,480,504,719,720,721,1128,3592]){
+    for(const hasAudio of [true,false]){
+      const source=texturePlan({photoWidth:1429,photoHeight:2560,sourceWidth:478,sourceHeight:854,frames,hasAudio});
+      const baseline=priorSingleQuote(source);
+      const v3=contextSingleQuote(source);
+      const {graph,spec}=singleQuote(source);
+      assert.deepEqual(spec,{...baseline.spec,revision:singleRevision});
+      assert.deepEqual(graph,baseline.graph);
+      assert.deepEqual(graph[1010].inputs.model,['8',0]);
+      assert.ok(!Object.values(graph).some(node=>node.class_type==='VantaEContext124'));
+      for(const small of [false,true])
+        assert.deepEqual(singleDelivery(graph,spec,small),priorSingleDelivery(baseline.graph,baseline.spec,small));
+      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision])
+        assert.throws(()=>singleDelivery(graph,{...spec,revision}));
+      assert.throws(()=>contextSingleDelivery(graph,spec));
+      if(frames>124)assert.throws(()=>singleDelivery(v3.graph,spec));
+      assert.deepEqual(graph,baseline.graph);
+    }
+  }
+});
+
+test('v3 and v4 leases read their original video and reject stale prepared guides',()=>{
+  const source=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:640,sourceHeight:360,frames:480,hasAudio:false});
+  for(const quote of [contextSingleQuote,singleQuote]){
+    const {spec}=quote(source),video={key:'raw'};
+    assert.equal(renderVideo({spec,video,started:1}),video);
+    assert.throws(()=>renderVideo({spec,video,started:1,motionClip:{key:'prepared'}}));
+    assert.throws(()=>renderVideo({spec:{...spec,sceneGuide:undefined},video,started:1}));
   }
 });

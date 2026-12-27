@@ -365,15 +365,15 @@ class WorkflowGuideTest(unittest.TestCase):
             self.assertEqual(len([x for x in self.calls if not x[2] and len(x[1])==64]),2 if mode=='single' else 3)
             self.assertFalse(self.target.exists())
 
-    def test_only_single_with_padded_float_mask_rows_installs_new_mediapipe(self):
+    def test_single_pose_alignment_never_changes_installed_tracker(self):
         # At the same 480x864 canvas size, the tracker sees widths 358 and 360.
         # A raw width divisible by four can still produce a padded row and vice versa.
         cases = [
-            ('single', 478, 854, '1.5.0'),
+            ('single', 478, 854, '0.10.32'),
             ('single', 480, 854, '0.10.32'),
-            ('single', 480, 856, '1.5.0'),
+            ('single', 480, 856, '0.10.32'),
             ('single', 482, 858, '0.10.32'),
-            ('single', 478, 640, '1.5.0'),
+            ('single', 478, 640, '0.10.32'),
             ('single', 360, 640, '0.10.32'),
             ('single', 854, 478, '0.10.32'),
             ('fl2va', 478, 854, '0.10.32'),
@@ -384,6 +384,8 @@ class WorkflowGuideTest(unittest.TestCase):
                 with self.subTest(mode=mode, width=width, height=height):
                     job = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())
                     job['memoryProfile'] = True
+                    if mode == 'single':
+                        job['spec']['revision'] = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
                     job['spec'].update(driverContentWidth=width, driverContentHeight=height,
                                        driverWidth=(width+31)//32*32, driverHeight=(height+31)//32*32)
                     self.assertEqual(worker.guide_mode(job), mode)

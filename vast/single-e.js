@@ -109,11 +109,12 @@ export function relaySingleDelivery(graph,spec,smallGpu=false){
   return expected.graph;
 }
 
-export const singleRevision='akatz-v1.5-texture-e-single.3+vast-rife60.1';
+// #256 is retained only for previously pinned jobs. Never reuse its model patch.
+export const contextSingleRevision='akatz-v1.5-texture-e-single.3+vast-rife60.1';
 
 // #246 owns the entire graph, including both photo paths and the one sampler.
 // Only change how the guider's model reads the full-length reference video.
-export function singleQuote(staged){
+export function contextSingleQuote(staged){
   const {graph,spec}=priorSingleQuote(staged);
   if(spec.frames>124){
     const guider=graph[1010].inputs;
@@ -122,14 +123,29 @@ export function singleQuote(staged){
     guider.model=['e_context',0];
     connected(graph,true);
   }
-  return {graph,spec:{...spec,revision:singleRevision}};
+  return {graph,spec:{...spec,revision:contextSingleRevision}};
 }
 
-export function singleDelivery(graph,spec,smallGpu=false){
-  const expected=singleQuote(texturePlan(spec));
+export function contextSingleDelivery(graph,spec,smallGpu=false){
+  const expected=contextSingleQuote(texturePlan(spec));
   if(['samBytes','motionGuide','anchorFrame'].some(k=>spec[k]!=null)||
       Object.entries(expected.spec).some(([key,value])=>!equal(spec[key],value))||
       !equal(expected.graph,graph))throw invalid();
   if(smallGpu)expected.graph[490].inputs.batch_size=1;
   return expected.graph;
+}
+
+export const singleRevision='akatz-v1.5-texture-e-single.4+vast-rife60.1';
+export const singleRevisions=Object.freeze([singleRevision,contextSingleRevision,relaySingleRevision,priorSingleRevision]);
+
+// Use #246 for every duration. A distinct receipt keeps old offers invalid,
+// even on short inputs where the #256 graph happened to be identical.
+export function singleQuote(staged){
+  const {graph,spec}=priorSingleQuote(staged);
+  return {graph,spec:{...spec,revision:singleRevision}};
+}
+
+export function singleDelivery(graph,spec,smallGpu=false){
+  if(spec.revision!==singleRevision)throw invalid();
+  return priorSingleDelivery(graph,{...spec,revision:priorSingleRevision},smallGpu);
 }
