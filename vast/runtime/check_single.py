@@ -88,6 +88,57 @@ def check_context(catalog):
     print('PASS adaptive reference attention on real H3 layouts, one-cell CPU oracle, photo and driver isolation')
 
 
+def check_packed_schedule(visual):
+    """CPU stand-in for the pinned INT8 launch interface, never a CUDA timing test."""
+    from dataclasses import make_dataclass
+    from types import SimpleNamespace
+
+    size = 39893
+    fields = 'q q_scale k v k_scale v_scale input_dtype original_head_dim cta_k attention_scale attn_mask'
+    packed = make_dataclass('Packed', fields.split())(
+        torch.randint(-100, 100, (1, 2, size, 128), dtype=torch.int8),
+        torch.randn(1, 2, ((size+127)//128)*32),
+        object(), object(), object(), object(), torch.float32, 128, 128, .125, None)
+    runs = [(0, 777, None), (777, 18444, (64, 64, 160, 600)),
+            (18444, 19333, (64, 128, 224, 600)), (19333, size, (64, 504, 600, 600))]
+    for aligned in (False, True):
+        lengths = []
+        expected = [(a, b, lo, hi, scope) for first, stop, scope in runs
+                    for a, b, lo, hi in visual._context_tiles(first, stop, aligned)]
+        def prepare(row, scale):
+            assert scale == .125 and row.shape == (1, 2, 2, size) and row.stride(2) == 0
+            return row[0:1, 0:1, 0].clone()
+        def consume(tile):
+            a, b, lo, hi, scope = expected[len(lengths)]
+            assert not any(getattr(tile, k) is not getattr(packed, k) for k in ('k','v','k_scale','v_scale'))
+            assert torch.equal(tile.q_scale, packed.q_scale[:, :, lo*32:hi*32])
+            assert tile.q.is_contiguous() and tile.q_scale.is_contiguous()
+            assert torch.equal(tile.q, packed.q[:, :, lo*128:b])
+            if scope:
+                assert torch.equal(tile.attn_mask, visual._key_bias(scope, size, 'cpu')[:,:,0])
+            else:
+                assert tile.attn_mask is None
+            lengths.append(tile.q.shape[2])
+            return tile.q.float()
+        backend = SimpleNamespace(_prepare_attn_mask=prepare, int8_attention_from_prequantized=consume)
+        actual = visual._packed_context(packed, runs, backend, aligned=aligned)
+        assert torch.equal(actual, packed.q.transpose(1, 2).flatten(2).float())
+        if not aligned:
+            before = lengths
+        else:
+            assert len(lengths) == len(before) and sum(lengths) < sum(before) and max(lengths) <= 8192
+    for start in range(128):
+        for count in (1, 128, 8191, 8192, 8193, 16384, 16385, 17000):
+            plan = list(visual._context_tiles(start, start+count, True))
+            assert len(plan) == (count+8191)//8192
+            cursor = start
+            for a, b, lo, hi in plan:
+                assert a == cursor and a < b and lo == a//128 and hi == (b+127)//128
+                cursor = b
+            assert cursor == start + count
+    print('PASS packed Q rows, scale alignment, scope resets and both sides of tile boundaries')
+
+
 def check_mask_geometry(scene):
     """Use the production mask reader with synthetic detector responses."""
     from contextlib import ExitStack, nullcontext
@@ -165,7 +216,10 @@ async def check(tmp):
         assert 'thread' in detail and 'node 1004' in detail and 'PRIVATE_TEST_PATH' not in detail
         (tmp / 'comfy.log').unlink()
     fixture = json.loads(Path(__file__).with_name('single-check.json').read_text())
-    fixture['spec']['revision'] = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
+    fixture['spec']['revision'] = worker._TRACE_REVISION
+    assert os.environ.get('VANTA_E_SINGLE_V5') == '1'
+    fixture['graph']['e_context'] = dict(class_type='VantaEContext124', inputs=dict(model=['8',0], frames=720))
+    fixture['graph']['1010']['inputs']['model'] = ['e_context', 0]
     folder_paths.set_input_directory(str(tmp))
     folder_paths.set_temp_directory(str(tmp))
     for name in fixture['models']:
@@ -188,7 +242,7 @@ async def check(tmp):
     assert getattr(execution.execute, '_vanta_observed', False)
     catalog = nodes.NODE_CLASS_MAPPINGS
     graph = worker.visual_graph(fixture, worker.hybrid_graph(fixture, catalog), catalog)
-    assert 'e_context' not in graph and graph['1010']['inputs']['model'] == ['8', 0]
+    assert graph['1010']['inputs']['model'] == ['e_context', 0] and graph['e_context']['inputs']['model'] == ['8', 0]
     assert worker.visual_counts(graph) == {'photo': 2, 'guide': 1, 'joins': 0}
     assert sum(n['class_type'] == 'SamplerCustomAdvanced' for n in graph.values()) == 1
     # Use the actual pinned Comfy handler. It can bind existing readers but
@@ -218,7 +272,7 @@ async def check(tmp):
     assert observation['edges'] == [['30',0,'33','image','1x128x72x3','1x128x72x3',None]], observation
     assert 'photo.png' not in json.dumps(observation)
     broken = json.loads(original)
-    broken['1010']['inputs']['model'] = ['40',0]
+    broken['e_context']['inputs']['model'] = ['40',0]
     ok, err, _, details = await execution.validate_prompt('invalid-port', broken, None)
     assert not ok and details
     observer.graph = broken
@@ -226,16 +280,16 @@ async def check(tmp):
     from types import SimpleNamespace
     observer.validation(SimpleNamespace(json=lambda:dict(node_errors=details,error=err)), {})
     report = observer.snapshot(True)
-    assert (report['node'], report['port'], report['reason']) == ('1010','model','return_type_mismatch'), report
-    assert any(link[:4]==['40',0,'1010','model'] for link in report['edges'])
+    assert (report['node'], report['port'], report['reason']) == ('e_context','model','return_type_mismatch'), report
+    assert any(link[:4]==['40',0,'e_context','model'] for link in report['edges'])
     observer.close()
-    print('PASS E #259 executor captured real image ports and a rejected SAMPLER to MODEL connection')
+    print('PASS E v5 executor captured real image ports and a rejected SAMPLER to MODEL connection')
     candidate = json.loads(json.dumps(graph))
-    candidate['e_context'] = dict(class_type='VantaEContext124', inputs=dict(model=['8',0], frames=720))
-    candidate['1010']['inputs']['model'] = ['e_context',0]
-    ok, err, outputs, details = await execution.validate_prompt('context-124', candidate, None)
+    candidate['1010']['inputs']['model'] = candidate.pop('e_context')['inputs']['model']
+    ok, err, outputs, details = await execution.validate_prompt('archived-v4', candidate, None)
     assert ok and not err and not details and outputs == ['490'], (err, outputs, details)
     check_context(catalog)
+    check_packed_schedule(import_module(catalog['VantaEContext124'].__module__))
     # Exercise actual VHS and the three CPU padding nodes without invoking H3.
     def read(key, **edges):
         node = graph[str(key)]

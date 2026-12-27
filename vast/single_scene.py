@@ -1,6 +1,7 @@
 """Build the original single-segment scene inside the workflow."""
 from contextlib import ExitStack
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -12,7 +13,6 @@ import numpy as np
 # native code aborts before Python can report a traceback. These writes
 # touch only a fixed shared memory slot, with no I/O or locks per frame.
 def _guide_slot():
-    import os
     if os.environ.get('VANTA_E_TRACE'):
         try:
             import mmap
@@ -77,6 +77,9 @@ def person_models(stack, root, *, photo_only=False):
         str(root / 'selfie_multiclass_256x256.tflite')))
     if list(parts.labels) != ['background', 'hair', 'body-skin', 'face-skin', 'clothes', 'others']:
         raise ValueError('wrong_labels')
+    # Keep the isolated reader and row alignment for all revisions. Only
+    # v5 uses #256's identical silhouette for camera and composition again.
+    original_mask = os.environ.get('VANTA_E_SINGLE_V5') == '1'
     body = None if photo_only else stack.enter_context(vision.PoseLandmarker.create_from_options(vision.PoseLandmarkerOptions(
         base_options=BaseOptions(model_asset_path=str(root / 'pose_landmarker_full.task')),
         running_mode=vision.RunningMode.VIDEO, output_segmentation_masks=True)))
@@ -139,7 +142,9 @@ def person_models(stack, root, *, photo_only=False):
             fg, detail = semantic()
             near = cv.dilate(binary | missing, kernel)
             repair = (near != 0) & (detail > .6)
-            return repair_masks(prob, binary, missing, repair, fg, points, radius, pose_width)
+            if not original_mask:
+                return repair_masks(prob, binary, missing, repair, fg, points, radius, pose_width)
+            prob[repair] = np.maximum(prob[repair], fg[repair])
         return prob
     return mask
 

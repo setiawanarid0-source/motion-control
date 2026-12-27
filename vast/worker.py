@@ -945,7 +945,7 @@ def prepare_tools(manifest):
         install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest))
     start_stage('source')
     spec = manifest.get('spec', {})
-    if (spec.get('revision') == _TRACE_REVISION and spec.get('eProfile') == 'e-single-1'
+    if (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
             and spec.get('h3Segments') == 1):
         clone('ComfyUI', zip_backup=True)
     else:
@@ -1328,9 +1328,10 @@ def oom_snapshot():
 
 
 
-# One lease runs one prompt. Only revision 4 opts into graph diagnostics.
+# One lease runs one prompt. Both v4 and v5 keep tracing and the verified ZIP fallback.
 # Keep the same HTTP calls, retry policy, graph, scheduler and memory flags.
-_TRACE_REVISION = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
+_TRACE_REVISION = 'akatz-v1.5-texture-e-single.5+vast-rife60.1'
+_TRACE_REVISIONS = (_TRACE_REVISION, 'akatz-v1.5-texture-e-single.4+vast-rife60.1')
 _trace = None
 
 
@@ -1393,7 +1394,7 @@ def _expected_image(key, graph, spec):
 
 
 class GraphTrace:
-    """Only numeric IDs, port names, types, dimensions and fixed categories."""
+    """Only graph IDs, port names, types, dimensions and fixed categories."""
     def __init__(self, manifest):
         self.spec = manifest['spec']
         self.graph = manifest['graph']
@@ -1902,6 +1903,7 @@ def visual_counts(graph):
 def render_env(manifest):
     env = os.environ.copy()
     env.pop('VANTA_E_TRACE', None)
+    env.pop('VANTA_E_SINGLE_V5', None)
     env.pop('VANTA_JOB_TOKEN', None)
     env.pop('VANTA_JOB_URL', None)
     env.pop('VANTA_RELAY_EXPORT', None)
@@ -1911,6 +1913,8 @@ def render_env(manifest):
     env.pop('VANTA_WORKFLOW_GUIDE', None)
     env.pop('VANTA_NODE_INPUTS', None)
     mode = guide_mode(manifest)
+    if mode == 'single' and manifest['spec'].get('revision') == _TRACE_REVISION:
+        env['VANTA_E_SINGLE_V5'] = '1'
     if original_e(manifest) or fl2va(manifest) or akatz_single(manifest):
         spec = manifest['spec']
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight',
@@ -1962,7 +1966,7 @@ def render_env(manifest):
 def render(manifest):
     global _trace
     spec = manifest.get('spec', {})
-    if (spec.get('revision') == _TRACE_REVISION and spec.get('eProfile') == 'e-single-1'
+    if (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
             and spec.get('h3Segments') == 1):
         _trace = GraphTrace(manifest)
     start_stage('comfy')

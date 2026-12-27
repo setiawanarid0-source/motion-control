@@ -96,7 +96,7 @@ app.post('/api/vast/quotes',express.json(),async(req,res)=>{
       req.body.photoMotion?{eProfile:req.body.photoMotion==='shape'?'e-shape-motion-1':'e-photo-motion-1'}:{}),
     sourceWidth:1080,sourceHeight:1920,driverWidth:1080,driverHeight:1920,frames:src.duration*24,peakFrames:124,
     h3Segments:Math.ceil(src.duration*24/120),motionBytes:6571835378,duration:src.duration,fps:60,photoName:src.photoName,videoName:src.videoName};
-  if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.4+vast-rife60.1',
+  if(req.body.photoMotion==='single')Object.assign(spec,{revision:'akatz-v1.5-texture-e-single.5+vast-rife60.1',
     visualProfile:'e-visual-1',eProfile:'e-single-1',sceneGuide:'photo-scene-workflow-v1',originalE:true,h3Segments:1,
     h3ModelFrames:5+17*Math.ceil((spec.frames-5)/17),h3Padding:(17-(spec.frames-5)%17)%17});
   spec.requirements=photoRequirements(spec);
@@ -1008,8 +1008,11 @@ try{
     diagnostics:{phase:'Validasi graf',at:Date.now(),terminal:true,node:'1010',kind:'CFGGuider',port:'model',
       finished:[],nodeCount:2,edgeCount:1,observed:0,message:'Tipe tidak cocok.',actualType:'SAMPLER',
       expectedType:'MODEL',edges:[['40',0,'1010','model',null,null,null]],plan:{40:'KSamplerSelect',1010:'CFGGuider'}}};
+  const failedContext={...failedE,id:'trace-single5',spec:{...failedE.spec,revision:'akatz-v1.5-texture-e-single.5+vast-rife60.1'},
+    diagnostics:{...failedE.diagnostics,node:'e_context',kind:'VantaEContext124',
+      edges:[['40',0,'e_context','model',null,null,null]],plan:{40:'KSamplerSelect',e_context:'VantaEContext124'}}};
   await history.addInitScript(()=>Object.defineProperty(navigator,'clipboard',{value:{writeText:async s=>{window.copiedReport=s;}}}));
-  await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,...oldNative,jobs[0],failedE]}}));
+  await history.route('**/api/vast/jobs',r=>r.fulfill({json:{jobs:[finished,...oldNative,jobs[0],failedE,failedContext]}}));
   await history.goto(base+'/?view=history');
   const card=history.locator('#motionGalleryGrid [data-gallery-open="native-complete"]');
   await card.waitFor();
@@ -1032,6 +1035,11 @@ try{
   assert.match(report,/MODEL/);
   assert.doesNotMatch(report,/PRIVATE_PHOTO|PRIVATE_VIDEO/);
   assert.ok(await history.locator('.vast-view .nora-viewer-layout').evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+  await history.locator('#noraViewerClose').click();
+  await history.locator('[data-gallery-open="trace-single5"]').first().click();
+  assert.match(await diagnosisBlock.innerText(),/40\[0\] → e_context\.model/);
+  await history.locator('[data-nora-action="copy-diagnosis"]').click();
+  assert.match(await history.evaluate(()=>window.copiedReport),/VantaEContext124/);
   assert.equal(generationRequests,previousRequests);
   assert.deepEqual(errors,[]);
   await history.close();

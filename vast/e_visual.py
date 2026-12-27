@@ -296,7 +296,39 @@ def _key_bias(scope, size, device):
     return bias
 
 
-def _packed_context(packed, runs, sage):
+def _context_tiles(first, stop, aligned):
+    # INT8 Q scales are shared over 128 rows. Align internal boundaries:
+    # #256 restarted a partial group on every 8192-row cut, even within
+    # one identical mask. A change of scope still needs its own prefix.
+    # Do not introduce another launch when a partial leading block
+    # would push an otherwise exact run past its last tile.
+    if aligned and (stop - first + 8191) // 8192 < (stop - first // 128 * 128 + 8191) // 8192:
+        aligned = False
+    while first < stop:
+        lo = first // 128
+        end = min(stop, (lo * 128 if aligned else first) + 8192)
+        yield first, end, lo, (end + 127) // 128
+        first = end
+
+
+def _advance_bias(row, previous, scope, size, device):
+    # _context_runs moves one contiguous window forward. Keep one row
+    # local to this invocation. No model outputs or masks survive a layer.
+    # Fall back to full initialization on a reset or a discontinuity.
+    if row is None or previous is None or scope is None:
+        return _key_bias(scope, size, device)
+    start, left, right, stop = scope
+    a, old_left, old_right, b = previous
+    if a != start or b != stop or not old_left <= left <= old_right <= right:
+        return _key_bias(scope, size, device)
+    if old_left != left:
+        row[..., old_left:left] = -float('inf')
+    if old_right != right:
+        row[..., old_right:right] = 0.
+    return row
+
+
+def _packed_context(packed, runs, sage, *, aligned=False):
     """Comfy Kitchen 0.2.43 CUDA. Share K/V and their scales over all reads."""
     import torch
     from dataclasses import replace
@@ -305,31 +337,35 @@ def _packed_context(packed, runs, sage):
             packed.q_scale.shape != (batch, heads, ((size + 127) // 128) * 32)):
         raise ValueError('Format INT8 MiniMax H3 berbeda dari versi terkunci.')
     out = torch.empty((batch, size, heads, dim), device=packed.q.device, dtype=packed.input_dtype)
+    row = previous = None
     for first, stop, scope in runs:
-        bias = _key_bias(scope, size, out.device)
+        if aligned:
+            row = _advance_bias(row, previous, scope, size, out.device)
+            previous = scope
+            bias = row
+        else:
+            bias = _key_bias(scope, size, out.device)
         if bias is not None:
             # The pinned CUDA API packs a zero-stride query dimension into a
             # 3D key bias. The expand is a view, not a materialized matrix.
             bias = sage._prepare_attn_mask(bias.expand(batch, heads, 2, size), packed.attention_scale)
             if bias.ndim != 3:
                 raise ValueError('Mask konteks H3 tidak terkemas.')
-        for a in range(first, stop, 8192):
-            b = min(a + 8192, stop)
-            # Q is quantized in 128-row blocks with 32 scales per block.
-            # Include any partial leading block, then discard its prefix.
-            lo = a // 128
-            hi = (b + 127) // 128
+        # Packing reads the row on the same CUDA stream before any update.
+        for a, b, lo, hi in _context_tiles(first, stop, aligned):
             tile = replace(packed, q=packed.q[:, :, lo*128:b].contiguous(),
                            q_scale=packed.q_scale[:, :, lo*32:hi*32].contiguous(),
                            attn_mask=bias)
             value = sage.int8_attention_from_prequantized(tile)
             out[:, a:b].copy_(value[:, :, a-lo*128:].transpose(1, 2))
             del value, tile
+        del bias
     return out.flatten(2)
 
 
 class _EContextAttention:
-    def __init__(self, base, frames):
+    def __init__(self, base, frames, *, aligned=False):
+        self.aligned = aligned
         self.base = base
         self.frames = frames
         self.signature = self.runs = None
@@ -361,7 +397,7 @@ class _EContextAttention:
         # As in the native container path, release all three float views
         # before allocating the output. Quantize the full sequence just once.
         packed = sage.prequantize_int8_attention(q.take(), k.take(), v.take(), scale=kwargs.get('scale'))
-        return _packed_context(packed, runs, sage)
+        return _packed_context(packed, runs, sage, aligned=self.aligned)
 
     def __call__(self, q, k, v, heads, mask=None, **kwargs):
         # Retain node 9's selected backend, including its native PyTorch
@@ -395,5 +431,7 @@ class VantaEContext124:
     def apply(self, model, frames):
         clone = model.clone()
         base = clone.model_options['transformer_options']['optimized_attention_override']
-        clone.set_model_optimized_attention(_EContextAttention(base, frames))
+        import os
+        aligned = os.environ.get('VANTA_E_SINGLE_V5') == '1'
+        clone.set_model_optimized_attention(_EContextAttention(base, frames, aligned=aligned))
         return (clone,)

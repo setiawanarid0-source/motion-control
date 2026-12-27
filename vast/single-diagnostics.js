@@ -1,12 +1,12 @@
-// Owner-only evidence from one E #259 lease. Never store raw messages,
+// Owner-only evidence from one traced E lease. Never store raw messages,
 // prompts, tensors, paths, URLs or arbitrary fields supplied by a worker.
-import {singleProfile, singleRevision} from './single-e.js';
+import {singleProfile, singleRevision, fullSingleRevision} from './single-e.js';
 
-export const tracedE=job=>job.spec?.revision===singleRevision &&
+export const tracedE=job=>[singleRevision,fullSingleRevision].includes(job.spec?.revision) &&
   job.spec.eProfile===singleProfile && job.spec.h3Segments===1;
 
 const set=s=>new Set(s.split(/\s+/));
-const kinds=set('BasicScheduler CFGGuider CLIPLoader ImageBatch ImageCrop ImageFromBatch ImagePadForOutpaint ImageScale KSamplerSelect LTXVSeparateAVLatent LoadImage LoraLoader MathExpression|pysssss MiniMaxH3AddGuide MiniMaxH3ReferenceToVideo MiniMaxH3SigmaShift ModelAttentionBackend RandomNoise RepeatImageBatch SamplerCustomAdvanced StringConcatenate TextGenerate UNETLoader VAEDecode VAELoader VHS_LoadAudioUpload VantaEGuide VantaEPhoto VantaRifeEncode VantaStoreSegment');
+const kinds=set('BasicScheduler CFGGuider CLIPLoader ImageBatch ImageCrop ImageFromBatch ImagePadForOutpaint ImageScale KSamplerSelect LTXVSeparateAVLatent LoadImage LoraLoader MathExpression|pysssss MiniMaxH3AddGuide MiniMaxH3ReferenceToVideo MiniMaxH3SigmaShift ModelAttentionBackend RandomNoise RepeatImageBatch SamplerCustomAdvanced StringConcatenate TextGenerate UNETLoader VAEDecode VAELoader VHS_LoadAudioUpload VantaEContext124 VantaEGuide VantaEPhoto VantaRifeEncode VantaStoreSegment');
 const ports=set('amount attention audio audio_vae av_latent batch_index batch_size bottom cfg clip clip_name crf crop custom_height custom_width delimiter denoise device duration expression feathering force_rate format frame_count frame_idx frame_load_cap frames guider height image image1 image2 images latent latent_image left length lora_name max_length model model_name mtp negative next_start noise noise_seed output_frames positive prompt ref_image_size ref_images.ref_image_1 ref_video_audios.ref_video_audio_1 ref_videos.ref_video_1 right sampler sampler_name samples sampling_mode scheduler segments select_every_nth shift_audio shift_video sigmas single_segment skip_first_frames start_frame start_time steps strength_clip strength_model string_a string_b thinking top type unet_name upscale_method use_default_template vae vae_name video weight_dtype width x y');
 const types=set('INT FLOAT STRING COMBO BOOLEAN IMAGE MODEL VAE CLIP AUDIO NOISE LATENT CONDITIONING GUIDER SAMPLER SIGMAS MASK VANTA_PARTS');
 const sources=set('workflow_inputs.py workflow_guide.py e_visual.py compact_nodes.py nodes.py execution.py nodes_custom_sampler.py nodes_minimax.py single_scene.py');
@@ -46,7 +46,7 @@ const reasons={
 };
 
 const bounded=(n,max=1e7,min=0)=>Number.isSafeInteger(n)&&n>=min&&n<=max;
-const id=x=>typeof x==='string'&&/^(?:\d{1,8}|vast_part_0|e_photo_\d{1,8})$/.test(x)?x:null;
+const id=x=>typeof x==='string'&&/^(?:\d{1,8}|vast_part_0|e_context|e_photo_\d{1,8})$/.test(x)?x:null;
 const label=(table,key)=>typeof key==='string'&&Object.hasOwn(table,key)?table[key]:null;
 const pick=(list,key)=>list.has(key)?key:null;
 const shape=x=>typeof x==='string' && /^(?:\+|empty|missing|\d{1,10}(?:x\d{1,10}){0,5})$/.test(x)?x:null;

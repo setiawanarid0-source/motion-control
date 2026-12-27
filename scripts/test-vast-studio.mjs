@@ -1181,7 +1181,7 @@ for(const photoMotion of [false,true,'shape','motion','fl2va','single'])test('ca
     if(single){
       const current=old.spec;
       assert.equal(current.revision,singleRevision);
-      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision]){
+      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision,fullSingleRevision]){
         studio.jobs.save(old,{spec:{...current,revision}});
         for(const refreshOnly of [true,false])assert.equal((await order({refreshOnly})).status,410);
       }
@@ -3466,7 +3466,7 @@ test('a truncated market is reported, time-limited hosts need an explicit remain
   assert.equal(found.offer.comparison.eligible,100);
 });
 
-import {singleProfile,singleRevision,singleQuote,singleDelivery,contextSingleQuote,contextSingleDelivery,contextSingleRevision,relaySingleQuote,relaySingleDelivery,relaySingleRevision,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
+import {singleProfile,singleRevision,singleQuote,singleDelivery,fullSingleRevision,fullSingleDelivery,contextSingleQuote,contextSingleDelivery,contextSingleRevision,relaySingleQuote,relaySingleDelivery,relaySingleRevision,priorSingleQuote,priorSingleDelivery,priorSingleRevision} from '../vast/single-e.js';
 import {motionQuote,motionDelivery} from '../vast/e-motion.js';
 import {fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaWindows} from '../vast/fl2va.js';
 import {texturePlan,textureDelivery,textureModels,textureQuote} from '../vast/original-e.js';
@@ -4469,8 +4469,9 @@ test('Archived E Single v3 keeps #246, scoping only the reference-video keys for
   }
 });
 
-test('Single E v4 restores the full #246 graph on every duration and rejects old manifests',()=>{
-  assert.equal(singleRevision,'akatz-v1.5-texture-e-single.4+vast-rife60.1');
+test('Single E v5 delivers #256 exactly and keeps v4 pinned to #246',()=>{
+  assert.equal(fullSingleRevision,'akatz-v1.5-texture-e-single.4+vast-rife60.1');
+  assert.equal(singleRevision,'akatz-v1.5-texture-e-single.5+vast-rife60.1');
   for(const frames of [6,123,124,125,135,175,176,243,244,360,361,362,363,480,504,719,720,721,1128,3592]){
     for(const hasAudio of [true,false]){
       const source=texturePlan({photoWidth:1429,photoHeight:2560,sourceWidth:478,sourceHeight:854,frames,hasAudio});
@@ -4478,23 +4479,32 @@ test('Single E v4 restores the full #246 graph on every duration and rejects old
       const v3=contextSingleQuote(source);
       const {graph,spec}=singleQuote(source);
       assert.deepEqual(spec,{...baseline.spec,revision:singleRevision});
-      assert.deepEqual(graph,baseline.graph);
-      assert.deepEqual(graph[1010].inputs.model,['8',0]);
-      assert.ok(!Object.values(graph).some(node=>node.class_type==='VantaEContext124'));
-      for(const small of [false,true])
-        assert.deepEqual(singleDelivery(graph,spec,small),priorSingleDelivery(baseline.graph,baseline.spec,small));
-      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision])
+      assert.deepEqual(graph,v3.graph);
+      assert.deepEqual(graph[1010].inputs.model,[frames>124?'e_context':'8',0]);
+      const v4={...spec,revision:fullSingleRevision};
+      for(const small of [false,true]){
+        assert.deepEqual(singleDelivery(graph,spec,small),contextSingleDelivery(v3.graph,v3.spec,small));
+        assert.deepEqual(fullSingleDelivery(baseline.graph,v4,small),priorSingleDelivery(baseline.graph,baseline.spec,small));
+      }
+      for(const revision of [priorSingleRevision,relaySingleRevision,contextSingleRevision,fullSingleRevision])
         assert.throws(()=>singleDelivery(graph,{...spec,revision}));
       assert.throws(()=>contextSingleDelivery(graph,spec));
-      if(frames>124)assert.throws(()=>singleDelivery(v3.graph,spec));
-      assert.deepEqual(graph,baseline.graph);
+      assert.throws(()=>fullSingleDelivery(graph,spec));
+      if(frames>124){
+        assert.throws(()=>singleDelivery(baseline.graph,spec));
+        assert.throws(()=>fullSingleDelivery(graph,v4));
+        const changed=structuredClone(graph);
+        changed.e_context.inputs.frames--;
+        assert.throws(()=>singleDelivery(changed,spec));
+      }
+      assert.deepEqual(graph,v3.graph);
     }
   }
 });
 
-test('v3 and v4 leases read their original video and reject stale prepared guides',()=>{
+test('v3 through v5 leases read their original video and reject stale prepared guides',()=>{
   const source=texturePlan({photoWidth:1152,photoHeight:2048,sourceWidth:640,sourceHeight:360,frames:480,hasAudio:false});
-  for(const quote of [contextSingleQuote,singleQuote]){
+  for(const quote of [contextSingleQuote,s=>({spec:{...priorSingleQuote(s).spec,revision:fullSingleRevision}}),singleQuote]){
     const {spec}=quote(source),video={key:'raw'};
     assert.equal(renderVideo({spec,video,started:1}),video);
     assert.throws(()=>renderVideo({spec,video,started:1,motionClip:{key:'prepared'}}));
@@ -4552,3 +4562,29 @@ test('E #259 retains validated link evidence across release and restart, without
   assert.equal(c.nodeTrace,undefined);
 });
 
+
+test('Single E v5 retains both edges of e_context on validation failure and restart',t=>{
+  const opts={dir:root(t),provider:{},watch:false}, now=Date.now();
+  let api=createVastJobs(opts);
+  for(const [node,kind,src] of [['e_context','VantaEContext124','8'],['1010','CFGGuider','e_context']]){
+    const j={id:randomUUID(),created:now,started:now-1000,deadline:now+1800000,offer,
+      state:'render',instance:42,phaseStarted:now-1000,progressAt:now-500,
+      spec:{...spec,revision:singleRevision,eProfile:singleProfile,h3Segments:1}};
+    api.save(j);
+    const trace={v:1,seq:1,phase:'validation',node,kind,last:'8',finished:['8','e_context','e_context_private'],
+      nodeCount:3,edgeCount:2,observed:0,port:'model',reason:'return_type_mismatch',
+      edges:[['8',0,'e_context','model',null,null,null],['e_context',0,'1010','model',null,null,null],
+        ['e_context_private',0,'1010','model',null,null,null]],
+      plan:{8:'MiniMaxH3SigmaShift',e_context:'VantaEContext124',1010:'CFGGuider'}};
+    api.event(j,'failed','private',{trace});
+    api.save(j,{state:'failed',releasedAt:now});
+    api=createVastJobs(opts);
+    const failed=api.publicJob(api.get(j.id));
+    assert.equal(failed.diagnostics.kind,kind);
+    assert.equal(failed.diagnostics.node,node);
+    assert.equal(failed.diagnostics.plan.e_context,'VantaEContext124');
+    assert.deepEqual(failed.diagnostics.edges,trace.edges.slice(0,2));
+    assert.ok(failed.error.includes(src+'[0] → model'));
+    assert.doesNotMatch(JSON.stringify(failed.diagnostics),/private/);
+  }
+});

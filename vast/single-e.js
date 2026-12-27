@@ -109,7 +109,7 @@ export function relaySingleDelivery(graph,spec,smallGpu=false){
   return expected.graph;
 }
 
-// #256 is retained only for previously pinned jobs. Never reuse its model patch.
+// The #256 compiler is shared. Receipts distinguish old leases from the new worker.
 export const contextSingleRevision='akatz-v1.5-texture-e-single.3+vast-rife60.1';
 
 // #246 owns the entire graph, including both photo paths and the one sampler.
@@ -135,17 +135,22 @@ export function contextSingleDelivery(graph,spec,smallGpu=false){
   return expected.graph;
 }
 
-export const singleRevision='akatz-v1.5-texture-e-single.4+vast-rife60.1';
-export const singleRevisions=Object.freeze([singleRevision,contextSingleRevision,relaySingleRevision,priorSingleRevision]);
+// Preserve #259 receipts for running jobs. Do not relabel open offers.
+export const fullSingleRevision='akatz-v1.5-texture-e-single.4+vast-rife60.1';
+export function fullSingleDelivery(graph,spec,smallGpu=false){
+  if(spec.revision!==fullSingleRevision)throw invalid();
+  return priorSingleDelivery(graph,{...spec,revision:priorSingleRevision},smallGpu);
+}
 
-// Use #246 for every duration. A distinct receipt keeps old offers invalid,
-// even on short inputs where the #256 graph happened to be identical.
+export const singleRevision='akatz-v1.5-texture-e-single.5+vast-rife60.1';
+export const singleRevisions=Object.freeze([singleRevision,fullSingleRevision,contextSingleRevision,relaySingleRevision,priorSingleRevision]);
+
 export function singleQuote(staged){
-  const {graph,spec}=priorSingleQuote(staged);
+  const {graph,spec}=contextSingleQuote(staged);
   return {graph,spec:{...spec,revision:singleRevision}};
 }
 
 export function singleDelivery(graph,spec,smallGpu=false){
   if(spec.revision!==singleRevision)throw invalid();
-  return priorSingleDelivery(graph,{...spec,revision:priorSingleRevision},smallGpu);
+  return contextSingleDelivery(graph,{...spec,revision:contextSingleRevision},smallGpu);
 }
