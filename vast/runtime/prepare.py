@@ -457,6 +457,7 @@ print('CPU lookahead matches native VHS, including reordered reads and fallback'
 
 # Same original E installation, separate graph and full-length guide.
 single = json.loads(Path('single-check.json').read_text())
+single['spec']['revision'] = worker._TRACE_REVISION
 single_env = worker.render_env(single)
 single_env['PYTHONPATH'] = str(worker.COMFY)
 subprocess.run([sys.executable, str(Path('check_single.py').resolve()), '--cpu', *worker.memory_flags(single)],

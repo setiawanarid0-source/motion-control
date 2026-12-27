@@ -385,7 +385,7 @@ class WorkflowGuideTest(unittest.TestCase):
                     job = json.loads((ROOT / 'vast/runtime' / (mode+'-check.json')).read_text())
                     job['memoryProfile'] = True
                     if mode == 'single':
-                        job['spec']['revision'] = 'akatz-v1.5-texture-e-single.4+vast-rife60.1'
+                        job['spec']['revision'] = worker._TRACE_REVISION
                     job['spec'].update(driverContentWidth=width, driverContentHeight=height,
                                        driverWidth=(width+31)//32*32, driverHeight=(height+31)//32*32)
                     self.assertEqual(worker.guide_mode(job), mode)
@@ -1172,6 +1172,8 @@ class NodeDiagnosticsTest(unittest.TestCase):
         self.addCleanup(self.dir.cleanup)
         job = json.loads((ROOT/'vast/runtime/single-check.json').read_text())
         job['spec']['revision'] = worker._TRACE_REVISION
+        job['graph']['e_context'] = dict(class_type='VantaEContext124', inputs=dict(model=['8',0], frames=720))
+        job['graph']['1010']['inputs']['model'] = ['e_context', 0]
         self.trace = worker.GraphTrace(job)
         self.trace.graph = worker.visual_graph(job, job['graph'], dict(VantaEPhoto={}, VantaEGuide={}))
         self.env = {}
@@ -1180,6 +1182,16 @@ class NodeDiagnosticsTest(unittest.TestCase):
         self.addCleanup(self.trace.close)
         self.assertIsNotNone(self.trace.journal)
         self.trace.phase = 'run'
+
+    def test_only_new_single_gets_v5_visual_and_both_versions_keep_trace(self):
+        job = json.loads((ROOT/'vast/runtime/single-check.json').read_text())
+        with patch.dict(os.environ, VANTA_E_SINGLE_V5='1'):
+            for rev in (3,4,5):
+                name = f'akatz-v1.5-texture-e-single.{rev}+vast-rife60.1'
+                job['spec']['revision'] = name
+                self.assertEqual(name in worker._TRACE_REVISIONS, rev >= 4)
+                self.assertEqual(worker.render_env(job).get('VANTA_E_SINGLE_V5'), '1' if rev == 5 else None)
+            self.assertNotIn('VANTA_E_SINGLE_V5', worker.render_env(manifest()))
 
     def test_every_effective_node_output_input_and_edge_without_evaluating_values(self):
         import asyncio
@@ -1214,7 +1226,7 @@ class NodeDiagnosticsTest(unittest.TestCase):
         self.assertEqual(expected, {tuple(row[:4]) for row in report['edges']})
         self.assertEqual(len(expected), report['observed'])
         self.assertTrue(all(row[4:6] == ['+', '+'] for row in report['edges']))
-        self.assertTrue({'e_photo_31','e_photo_32','vast_part_0','490'} <= set(report['finished']))
+        self.assertTrue({'e_context','e_photo_31','e_photo_32','vast_part_0','490'} <= set(report['finished']))
         self.assertNotRegex(json.dumps(report), 'SECRET|PRIVATE_INPUT|photo.png|guide.mp4')
         self.assertEqual(graph, self.trace.graph)
 

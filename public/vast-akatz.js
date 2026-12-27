@@ -12,8 +12,9 @@
   const nativeVersion='akatz-alissonerdx-swap-v1.1-native.1+vast-rife60.1';
   const usesNative=job=>[nativeVersion,'akatz-alissonerdx-native.2+vast-rife60.1','akatz-alissonerdx-native.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='alissonerdx-native-v1' && job.spec.h3Segments===1;
-  const singleVersion='akatz-v1.5-texture-e-single.4+vast-rife60.1';
-  const usesSingle=job=>[singleVersion,'akatz-v1.5-texture-e-single.3+vast-rife60.1','akatz-v1.5-relay-e-single.2+vast-rife60.1','akatz-v1.5-texture-e-single.1+vast-rife60.1'].includes(job?.spec?.revision) &&
+  const singleVersion='akatz-v1.5-texture-e-single.5+vast-rife60.1';
+  const tracedVersions=[singleVersion,'akatz-v1.5-texture-e-single.4+vast-rife60.1'];
+  const usesSingle=job=>[...tracedVersions,'akatz-v1.5-texture-e-single.3+vast-rife60.1','akatz-v1.5-relay-e-single.2+vast-rife60.1','akatz-v1.5-texture-e-single.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
@@ -1181,7 +1182,7 @@
   // Unobserved ports are never labelled successful or blamed for a crash.
   function diagnosis(job){
     const d=job.diagnostics;
-    if(!d || job.spec.revision!==singleVersion || !job.error)return null;
+    if(!d || !tracedVersions.includes(job.spec.revision) || !job.error)return null;
     const rows=[],edges=[],other=[],notes=[];
     const nodeName=n=>[n,d.plan?.[n] || (n===d.node && d.kind)].filter(Boolean).join(' · ');
     const path=([a,slot,b,port])=>a+'['+slot+'] → '+b+'.'+port;
@@ -1296,7 +1297,7 @@
   }
   function historyItems(){
     return jobs.map(j=>({provider:'vast',taskId:j.id,workflow:workflow(j),
-      ...(j.diagnostics && j.error && j.spec.revision===singleVersion?{copyDiagnosis:()=>diagnosis(j)?.report}:{}),
+      ...(j.diagnostics && j.error && tracedVersions.includes(j.spec.revision)?{copyDiagnosis:()=>diagnosis(j)?.report}:{}),
       historyView:()=>historyView(j),canCheckBill:Boolean(j.releasedAt && j.instance),
       historyTitle:usesNative(j)?nativeTitle(j):usesSingle(j)?'E Satu Segmen · Akatz V1.5 (uji coba)':usesFl2va(j)?'E FL2VA · Akatz V1.5 (uji coba)':usesMotionTrial(j)?'Akatz V1.5 · E Gerak (uji coba)':
         usesShape(j)?'Akatz V1.5 · Gerak dan bentuk':usesPhotoMotion(j)?'Akatz V1.5 · Prioritaskan foto':currentMotion(j)?'Akatz V1.5 · E asli':null,startedAt:new Date(j.started).toISOString(),

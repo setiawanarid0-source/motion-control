@@ -18,7 +18,7 @@ import { photoRequirements } from './photo-grid.js';
 import {textureDelivery,textureModels,textureQuote,texturePlan,visualProfile,photoMotionProfile,shapeMotionProfile} from './original-e.js';
 import {motionQuote,motionDelivery,motionTrialProfile} from './e-motion.js';
 import {renderVideo} from './fl2va-guide.js';
-import {singleProfile,singleRevisions,singleRevision,singleQuote,singleDelivery,contextSingleRevision,contextSingleDelivery,relaySingleRevision,relaySingleDelivery,priorSingleRevision,priorSingleDelivery,sceneVersion} from './single-e.js';
+import {singleProfile,singleRevisions,singleRevision,singleQuote,singleDelivery,fullSingleRevision,fullSingleDelivery,contextSingleRevision,contextSingleDelivery,relaySingleRevision,relaySingleDelivery,priorSingleRevision,priorSingleDelivery,sceneVersion} from './single-e.js';
 import {fl2vaMotion,fl2vaQuote,fl2vaDelivery,fl2vaModels,fl2vaRevision,fl2vaProfile} from './fl2va.js';
 import {textureDelivery as legacyTextureDelivery,revision as legacyRevision} from './texture-e.js';
 import { revision as poseRevision,relayDelivery,priorMotionRevision,photoRelayRevision,fixedRelayRevision } from './relay.js';
@@ -41,6 +41,7 @@ function deliverE(graph,spec,smallGpu){
   if(spec.revision===priorSingleRevision)return priorSingleDelivery(graph,spec,smallGpu);
   if(spec.revision===relaySingleRevision)return relaySingleDelivery(graph,spec,smallGpu);
   if(spec.revision===contextSingleRevision)return contextSingleDelivery(graph,spec,smallGpu);
+  if(spec.revision===fullSingleRevision)return fullSingleDelivery(graph,spec,smallGpu);
   if(spec.revision===singleRevision)return singleDelivery(graph,spec,smallGpu);
   if(spec.revision===fl2vaRevision)return fl2vaDelivery(graph,spec,smallGpu);
   return (spec.eProfile===motionTrialProfile?motionDelivery:textureDelivery)(graph,spec,smallGpu);
