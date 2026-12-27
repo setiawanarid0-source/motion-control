@@ -1,5 +1,7 @@
 """Run one authorized Vanta video job. ComfyUI is only reachable on this machine's loopback."""
 import concurrent.futures
+import errno
+import gzip
 import hashlib
 import importlib.metadata
 import json
@@ -9,6 +11,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -17,6 +20,7 @@ import threading
 import time
 import uuid
 import zipfile
+import zlib
 from urllib.parse import urlsplit
 
 import requests
@@ -72,7 +76,7 @@ def event(stage, detail='', strict=False, progress=None):
             response = requests.post(REMOTE + '/event', json=payload, headers=HEADERS,
                                      timeout=3 if progress else 18, allow_redirects=False)
             response.raise_for_status()
-            return
+            return response.status_code in (200, 204)
         except requests.RequestException:
             # A missing progress sample must never pause inference. A terminal
             # event can be repeated safely because a closing lease ignores it.
@@ -87,6 +91,14 @@ def event(stage, detail='', strict=False, progress=None):
 # One process owns a single job. Report only aggregate public model traffic.
 _stats_lock = threading.Lock()
 _stats = {}
+# A worker process runs exactly one job. Only the setup coordinator sets
+# this signal, after it has selected the original failure to report.
+_setup_cancel = threading.Event()
+
+
+def check_setup():
+    if _setup_cancel.is_set():
+        raise concurrent.futures.CancelledError()
 
 
 def stats():
@@ -95,6 +107,7 @@ def stats():
 
 
 def start_stage(code):
+    check_setup()
     try:
         requests.post(REMOTE + '/startup/' + code, headers=HEADERS, timeout=(3, 5), allow_redirects=False)
     except requests.RequestException:
@@ -218,6 +231,7 @@ def hash_file(path):
     digest = hashlib.sha256()
     with path.open('rb') as source:
         for chunk in iter(lambda: source.read(2**20), b''):
+            check_setup()
             digest.update(chunk)
     return digest
 
@@ -265,6 +279,7 @@ MIN_PARALLEL = 512 * 1024**2
 def ranged_weight(url, partial, digest):
     """Leave only a contiguous prefix on failure for the resumable downloader."""
     def request(start, end):
+        check_setup()
         return requests.get(url, headers={'Accept-Encoding': 'identity', 'Range': f'bytes={start}-{end}'},
                             stream=True, timeout=(8, 30))
 
@@ -278,6 +293,7 @@ def ranged_weight(url, partial, digest):
                 return False
             with partial.open('wb') as output:
                 for data in r.iter_content(2**20):
+                    check_setup()
                     if output.tell() + len(data) > PROBE:
                         raise ValueError('Invalid prefix')
                     output.write(data)
@@ -306,6 +322,7 @@ def ranged_weight(url, partial, digest):
                     with partial.open('r+b') as out:
                         out.seek(start)
                         for data in r.iter_content(2**20):
+                            check_setup()
                             if cancel.is_set():
                                 return
                             if out.tell() + len(data) > end+1:
@@ -337,6 +354,7 @@ def ranged_weight(url, partial, digest):
 
 
 def download(url, dest, digest=None, private=False, track=False):
+    check_setup()
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file() and digest and hash_file(dest).hexdigest() == digest:
         return True
@@ -363,6 +381,7 @@ def download(url, dest, digest=None, private=False, track=False):
         return False
     started = time.monotonic()
     for attempt in range(len(_RECONNECT) + 1 if private else 3):
+        check_setup()
         try:
             headers = dict(HEADERS) if private else {}
             headers['Accept-Encoding'] = 'identity'
@@ -388,15 +407,18 @@ def download(url, dest, digest=None, private=False, track=False):
                     checksum = hashlib.sha256()
                 with partial.open('ab' if append else 'wb') as out:
                     for chunk in r.iter_content(2**20):
+                        check_setup()
                         out.write(chunk)
                         checksum.update(chunk)
                         if track:
                             record_transfer(len(chunk))
+            check_setup()
             if not partial.stat().st_size or (digest and checksum.hexdigest() != digest):
                 raise ValueError('Checksum unduhan tidak cocok untuk ' + dest.name)
             partial.replace(dest)
             return
         except (OSError, ValueError, requests.RequestException) as error:
+            check_setup()
             if isinstance(error, ValueError):
                 partial.unlink(missing_ok=True)
             if private and isinstance(error, requests.RequestException):
@@ -420,9 +442,16 @@ ARCHIVES = {
 
 class InstallError(RuntimeError):
     """Only fixed stage names and bounded error categories may be sent to Vanta."""
+    reported = False
+
+
+class SourceError(ValueError):
+    """Only locally generated categories. Never include network or path text."""
 
 
 def install_reason(exc):
+    if isinstance(exc, SourceError):
+        return str(exc)
     if isinstance(exc, subprocess.TimeoutExpired):
         return 'batas waktu terlampaui'
     if isinstance(exc, subprocess.CalledProcessError):
@@ -431,69 +460,198 @@ def install_reason(exc):
         for term, reason in ((b'no space left', 'disk penuh'), (b'could not resolve', 'DNS gagal'),
                              (b'connection reset', 'koneksi terputus'), (b'timed out', 'koneksi habis waktu'),
                              (b'early eof', 'unduhan terputus'), (b'tls', 'gangguan TLS'),
-                             (b'error: 429', 'terlalu banyak permintaan'), (b'not our ref', 'revisi tidak tersedia')):
+                             (b'error: 429', 'terlalu banyak permintaan'), (b'not our ref', 'revisi tidak tersedia'),
+                             (b'failed to connect', 'koneksi gagal'), (b'operation too slow', 'koneksi lambat'),
+                             (b'ssl certificate', 'sertifikat TLS'), (b'invalid index-pack', 'paket Git tidak lengkap')):
             if term in log:
                 return why + ', ' + reason
+        status = re.search(rb'(?:error: |http )([45][0-9]{2})\b', log)
+        if status:
+            return why + ', HTTP ' + status[1].decode('ascii')
         return why
-    if isinstance(exc, (ValueError, tarfile.TarError, EOFError)):
-        return 'verifikasi arsip gagal'
+    if isinstance(exc, (tarfile.TarError, gzip.BadGzipFile, zipfile.BadZipFile, zlib.error)):
+        return 'format arsip rusak atau tidak terbaca'
+    if isinstance(exc, EOFError):
+        return 'arsip terpotong'
+    if isinstance(exc, ValueError):
+        return 'metadata arsip tidak valid'
+    if isinstance(exc, TimeoutError):
+        return 'koneksi habis waktu'
     if isinstance(exc, requests.RequestException):
+        # A timeout inside requests.iter_content can be wrapped in ConnectionError.
+        if any(type(e).__name__ in ('ReadTimeout', 'ReadTimeoutError', 'ConnectTimeout', 'Timeout')
+               for e in (exc, exc.__context__, exc.__cause__, *exc.args[:1])):
+            return 'koneksi habis waktu'
+        if type(exc).__name__ == 'SSLError':
+            return 'gangguan TLS'
+        if type(exc).__name__ in ('ChunkedEncodingError', 'ContentDecodingError'):
+            return 'unduhan terputus'
         return 'koneksi gagal'
+    if isinstance(exc, OSError):
+        return {errno.ENOSPC: 'disk penuh', errno.EROFS: 'disk hanya baca',
+                errno.EACCES: 'akses berkas ditolak', errno.EIO: 'kesalahan I/O disk'
+                }.get(exc.errno, 'alat atau berkas tidak tersedia')
     return 'alat atau berkas tidak tersedia'
 
 
 def install_command(label, args, timeout):
+    check_setup()
     try:
         return run(args, timeout=timeout, stderr=subprocess.PIPE)
     except (OSError, subprocess.SubprocessError) as exc:
         raise InstallError(f'{label} gagal ({install_reason(exc)}).') from None
 
 
-def archive_source(name, path):
-    # Only fixed public repos and revisions. No job headers, redirects or unverified extraction.
+# The backup ZIP is compared file by file with the pinned tarball in CPU CI.
+SOURCE_ZIP = {'c21722a1c0b596629d055ac5f55490f42859ecdb': 'ae6bac6d2355ddeca029b2976dcd248c0898bc025b47eae9b4093252ab530375'}
+SOURCE_SECONDS = 75
+SOURCE_HEDGE = 5
+SOURCE_LIMIT = 128 * 2**20
+
+
+def source_timeout():
+    return f'batas waktu unduhan {SOURCE_SECONDS} dtk'
+
+
+def fetch_source(name, kind, deadline, stop):
+    # Private temporary file per transport. No media, job headers or redirects.
     repo, ref = REPOS[name]
-    root = repo.split('/')[1] + '-' + ref
-    url = f'https://codeload.github.com/{repo}/tar.gz/{ref}'
-    with tempfile.TemporaryFile(dir=WORK) as data:
+    pin = (ARCHIVES if kind == 'tar.gz' else SOURCE_ZIP).get(ref)
+    if not pin:
+        raise SourceError('versi arsip belum dikunci')
+    data = tempfile.TemporaryFile(dir=WORK)
+    try:
         sha = hashlib.sha256()
-        end = time.monotonic() + 75
+        url = f'https://codeload.github.com/{repo}/{kind}/{ref}'
+        check_setup()
         with requests.get(url, stream=True, allow_redirects=False, timeout=(8, 20)) as r:
             if r.status_code != 200:
-                raise requests.RequestException('archive unavailable')
+                raise SourceError(f'HTTP {int(r.status_code)}')
             for chunk in r.iter_content(2**18):
-                if data.tell() + len(chunk) > 128 * 2**20 or time.monotonic() > end:
-                    raise ValueError('archive limit')
+                check_setup()
+                if stop.is_set():
+                    raise concurrent.futures.CancelledError()
+                if time.monotonic() >= deadline:
+                    raise SourceError(source_timeout())
+                if data.tell() + len(chunk) > SOURCE_LIMIT:
+                    raise SourceError('ukuran melebihi 128 MiB')
                 sha.update(chunk)
                 data.write(chunk)
-        if sha.hexdigest() != ARCHIVES.get(ref):
-            raise ValueError('archive checksum')
+        if time.monotonic() >= deadline:
+            raise SourceError(source_timeout())
+        if not data.tell():
+            raise SourceError('unduhan kosong')
+        if sha.hexdigest() != pin:
+            raise SourceError(f'SHA-256 tidak cocok ({data.tell()} byte)')
         data.seek(0)
-        with tarfile.open(fileobj=data, mode='r:gz') as tar:
-            if tar.pax_headers.get('comment') != ref:
-                raise ValueError('archive revision')
-            files = []
-            for item in tar:
-                parts = Path(item.name).parts
-                if (not parts or parts[0] != root or '..' in parts or '.git' in parts
-                        or not (item.isdir() or item.isreg())):
-                    raise ValueError('archive member')
-                if item.isreg():
-                    dest = path.joinpath(*parts[1:])
-                    if path.resolve() not in dest.resolve().parents or dest.is_symlink():
-                        raise ValueError('archive path')
-                    files.append((item, dest))
-            if not files:
-                raise ValueError('empty archive')
-            # Models and owner media may already be downloading in this directory.
-            # Write only verified source files, never replace their parent directories.
-            for item, dest in files:
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                with tar.extractfile(item) as src, dest.open('wb') as out:
-                    shutil.copyfileobj(src, out)
-                dest.chmod(0o755 if item.mode & 0o111 else 0o644)
+        return data
+    except BaseException:
+        data.close()
+        raise
 
 
-def clone(name):
+def unpack_source(name, path, data, kind):
+    # Only the coordinator can install files. Even a late, successful download
+    # never writes to the working tree. Check the whole member list first.
+    repo, ref = REPOS[name]
+    root = repo.split('/')[1] + '-' + ref
+    zipped = kind == 'zip'
+    with (zipfile.ZipFile(data) if zipped else tarfile.open(fileobj=data, mode='r:gz')) as archive:
+        if zipped:
+            if archive.comment != ref.encode('ascii'):
+                raise SourceError('revisi ZIP salah')
+            items = ((f, f.filename, f.is_dir(), f.external_attr >> 16) for f in archive.infolist())
+            reader = archive.open
+        else:
+            if archive.pax_headers.get('comment') != ref:
+                raise SourceError('revisi TAR salah')
+            items = ((f, f.name, f.isdir(), f.mode) for f in archive)
+            reader = archive.extractfile
+        files, seen = [], set()
+        base = path.resolve()
+        for item, entry, directory, mode in items:
+            parts = Path(entry).parts
+            if (not parts or parts[0] != root or '..' in parts or '.git' in parts
+                    or '\\' in entry or (len(parts) == 1 and not directory)):
+                raise SourceError('jalur arsip tidak aman')
+            if zipped:
+                if stat.S_IFMT(mode) not in (0, stat.S_IFDIR if directory else stat.S_IFREG):
+                    raise SourceError('jenis berkas ZIP ditolak')
+            elif not (directory or item.isreg()):
+                raise SourceError('jenis berkas TAR ditolak')
+            if directory:
+                continue
+            dest = path.joinpath(*parts[1:])
+            if dest.is_symlink() or dest.resolve() != base.joinpath(*parts[1:]):
+                raise SourceError('tujuan ekstraksi tidak aman')
+            if dest in seen:
+                raise SourceError('nama berkas ganda')
+            seen.add(dest)
+            files.append((item, dest, mode))
+        if not files:
+            raise SourceError('arsip tanpa berkas')
+        for item, dest, mode in files:
+            check_setup()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with reader(item) as src, dest.open('wb') as out:
+                shutil.copyfileobj(src, out)
+            dest.chmod(0o755 if mode & 0o111 else 0o644)
+
+
+def archive_source(name, path):
+    with fetch_source(name, 'tar.gz', time.monotonic() + SOURCE_SECONDS, threading.Event()) as data:
+        unpack_source(name, path, data, 'tar.gz')
+
+
+def recover_comfy(path):
+    # Both formats share the previous 75-second network window. Start the
+    # backup only on a failure or a slow primary, with no wait on the loser.
+    deadline = time.monotonic() + SOURCE_SECONDS
+    stop = threading.Event()
+    pool = concurrent.futures.ThreadPoolExecutor(max_workers=2)
+    pending, failures = {}, {}
+
+    def submit(kind):
+        pending[pool.submit(fetch_source, 'ComfyUI', kind, deadline, stop)] = kind
+
+    def discard(future):
+        if not future.cancelled() and future.exception() is None:
+            future.result().close()
+
+    try:
+        submit('tar.gz')
+        if not concurrent.futures.wait(pending, timeout=min(SOURCE_HEDGE, SOURCE_SECONDS)).done:
+            submit('zip')
+        while pending:
+            check_setup()
+            done = concurrent.futures.wait(pending, timeout=max(0, deadline - time.monotonic()),
+                                           return_when=concurrent.futures.FIRST_COMPLETED).done
+            if not done:
+                failures.update((kind, source_timeout()) for kind in pending.values())
+                break
+            for future in done:
+                kind = pending.pop(future)
+                try:
+                    with future.result() as data:
+                        unpack_source('ComfyUI', path, data, kind)
+                    return
+                except (requests.RequestException, ValueError, OSError, tarfile.TarError, EOFError,
+                        zipfile.BadZipFile, zlib.error) as error:
+                    if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EIO):
+                        raise
+                    failures[kind] = install_reason(error)
+                    if kind == 'tar.gz' and not pending and 'zip' not in failures and time.monotonic() < deadline:
+                        submit('zip')
+        raise SourceError(', '.join(f'{k} {failures[k]}' for k in ('tar.gz', 'zip') if k in failures))
+    finally:
+        stop.set()
+        for future in pending:
+            future.add_done_callback(discard)
+        pool.shutdown(wait=False, cancel_futures=True)
+
+
+def clone(name, *, zip_backup=False):
+    check_setup()
     repo, ref = REPOS[name]
     label = Path(name).name
     path = WORK / name
@@ -504,6 +662,7 @@ def clone(name):
             return
     install_command(f'Inisialisasi Git {label}', ['git', 'init', '-q', path], 20)
     for attempt in range(2):
+        check_setup()
         try:
             run(['git', '-C', path, '-c', 'http.version=HTTP/1.1', '-c', 'http.lowSpeedLimit=1024',
                  '-c', 'http.lowSpeedTime=15', 'fetch', '--quiet', '--depth=1', '--no-tags',
@@ -515,9 +674,12 @@ def clone(name):
                 continue
             start_stage('archive')
             try:
-                archive_source(name, path)
+                if zip_backup and name == 'ComfyUI':
+                    recover_comfy(path)
+                else:
+                    archive_source(name, path)
                 return
-            except (requests.RequestException, ValueError, OSError, tarfile.TarError, EOFError) as error:
+            except (requests.RequestException, ValueError, OSError, tarfile.TarError, EOFError, zlib.error) as error:
                 raise InstallError(f'Pengambilan {label} gagal melalui Git ({install_reason(git_error)}) '
                                    f'dan arsip ({install_reason(error)}).') from None
     install_command(f'Checkout {label}', ['git', '-C', path, 'checkout', '--quiet', '--detach', ref], 60)
@@ -782,7 +944,12 @@ def prepare_tools(manifest):
     if not all(shutil.which(p) for p in SYSTEM_TOOLS):
         install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest))
     start_stage('source')
-    clone('ComfyUI')
+    spec = manifest.get('spec', {})
+    if (spec.get('revision') == _TRACE_REVISION and spec.get('eProfile') == 'e-single-1'
+            and spec.get('h3Segments') == 1):
+        clone('ComfyUI', zip_backup=True)
+    else:
+        clone('ComfyUI')
     start_stage('nodes')
     # Prompt dependency puts this after the last H3 frame and before RIFE allocates its own model.
     handoff = COMFY / 'custom_nodes' / 'vanta_handoff'
@@ -841,7 +1008,7 @@ def prepared_wheels(lock):
     stopped = threading.Event()
 
     def fetch(item):
-        if stopped.is_set():
+        if stopped.is_set() or _setup_cancel.is_set():
             return None
         try:
             url, digest = item
@@ -859,7 +1026,7 @@ def prepared_wheels(lock):
                 sha = hashlib.sha256()
                 with path.open('wb') as f:
                     for chunk in r.iter_content(2**20):
-                        if stopped.is_set():
+                        if stopped.is_set() or _setup_cancel.is_set():
                             return None
                         sha.update(chunk)
                         f.write(chunk)
@@ -975,6 +1142,14 @@ def prepare_inputs(manifest):
 
 
 def setup(manifest):
+    try:
+        _setup(manifest)
+    finally:
+        # All setup pools have drained here, including cancelled readers.
+        _setup_cancel.clear()
+
+
+def _setup(manifest):
     event('setup')
     start_stage('packages')
     started = time.monotonic()
@@ -986,16 +1161,21 @@ def setup(manifest):
         _stats.clear()
         _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
 
-    def install():
+    def install(sources):
         lock = manifest.get('packages')
-        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-            packages = pool.submit(prepared_wheels, lock)
-            prepare_tools(manifest)
-            list(pool.map(clone, node_repos(manifest)))
-            try:
-                paths = packages.result()
-            except (OSError, ValueError, TypeError, KeyError):
-                paths = None
+        # The coordinator owns the pool. An exception must reach it before
+        # waiting on optional wheels or an unrelated custom node checkout.
+        packages = sources.submit(prepared_wheels, lock)
+        prepare_tools(manifest)
+        check_setup()
+        for checkout in concurrent.futures.as_completed(
+                [sources.submit(clone, name) for name in node_repos(manifest)]):
+            checkout.result()
+        try:
+            paths = packages.result()
+        except (OSError, ValueError, TypeError, KeyError):
+            paths = None
+        check_setup()
         try:
             kind = install_packages(lock, paths)
         except (OSError, subprocess.SubprocessError) as exc:
@@ -1013,7 +1193,9 @@ def setup(manifest):
         start_stage('models')
 
     def weight(url, path, checksum):
+        check_setup()
         reused = download(url, path, checksum, track=True)
+        check_setup()
         with _stats_lock:
             _stats['done'] += 1
             _stats['cached'] += int(bool(reused))
@@ -1029,8 +1211,10 @@ def setup(manifest):
                 shutil.copyfileobj(f, out)
 
     # Small authenticated inputs need not queue behind multi-GB weight files.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
-        jobs = [pool.submit(install), pool.submit(rife_weights)]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as sources, \
+            concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool, \
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as inputs:
+        jobs = [pool.submit(install, sources), pool.submit(rife_weights)]
         for m in manifest['models']:
             jobs.append(pool.submit(weight, m['url'], COMFY / 'models' / m['path'], m['sha256']))
         models_pending = set(jobs[1:])
@@ -1045,6 +1229,7 @@ def setup(manifest):
                             _stats['modelMs'] = elapsed()
             except Exception as exc:
                 # Inform the owner before other downloads finish draining.
+                _setup_cancel.set()
                 for pending in jobs:
                     pending.cancel()
                 stage = ('instalasi dan pemeriksaan GPU' if j is jobs[0] else
@@ -1053,9 +1238,10 @@ def setup(manifest):
                 message = (str(exc) if isinstance(exc, (GuideError, InstallError))
                            else f'Gagal saat {stage} ({type(exc).__name__}).')
                 message += ' Vanta meminta pelepasan GPU.'
-                event('failed', message)
+                failure = InstallError(message)
+                failure.reported = event('failed', message) is True
                 # If the notification was lost, __main__ must retry only the safe message.
-                raise InstallError(message) from None
+                raise failure from None
 
 
 def local(path):
@@ -2036,7 +2222,7 @@ if __name__ == '__main__':
         if _trace is not None:
             _trace.fail(_diagnostic_reason(str(exc), type(exc).__name__), exception=type(exc).__name__)
             event('failed', 'E Satu Segmen terhenti. Periksa catatan diagnosis di History.')
-        else:
+        elif not (isinstance(exc, InstallError) and exc.reported):
             event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
         sys.exit(1)
     finally:

@@ -1,5 +1,6 @@
 """Exercise the production downloader without network or third-party dependencies."""
 import hashlib
+import io
 import os
 import sys
 import tarfile
@@ -226,6 +227,200 @@ class DispatchTest(unittest.TestCase):
                 self.assertNotIn('VANTA_RIFE_GPU', worker.render_env({}))
         with patch.dict(os.environ, {'CUDA_VISIBLE_DEVICES': '3'}):
             self.assertRaises(RuntimeError, worker.render_env, manifest)
+
+
+class SourceRecoveryTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.path = Path(root.name) / 'ComfyUI'
+        self.path.mkdir()
+        self.rev = worker.REPOS['ComfyUI'][1]
+        self.enter(patch.object(worker, 'WORK', self.path.parent))
+        self.enter(patch.object(worker, 'COMFY', self.path))
+        self.enter(patch.object(worker, 'start_stage'))
+        self.enter(patch.object(worker.time, 'sleep'))
+        self.enter(patch.dict(worker.SOURCE_ZIP, {}))
+        self.enter(patch.dict(worker.ARCHIVES, {}))
+
+    def enter(self, context):
+        result = context.start()
+        self.addCleanup(context.stop)
+        return result
+
+    def make_zip(self, name='main.py', revision=None, mode=0o100755):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w', compression=zipfile.ZIP_DEFLATED) as z:
+            z.comment = (revision or self.rev).encode()
+            f = zipfile.ZipInfo('ComfyUI-' + self.rev + '/' + name)
+            f.external_attr = mode << 16
+            z.writestr(f, b'verified')
+        body = data.getvalue()
+        worker.SOURCE_ZIP[self.rev] = hashlib.sha256(body).hexdigest()
+        return body
+
+    def github(self, responses):
+        fail = worker.subprocess.CalledProcessError(128, 'PRIVATE_COMMAND', stderr=b'PRIVATE early EOF')
+        self.run_git = self.enter(patch.object(worker, 'run', side_effect=[None, fail, fail]))
+        return self.enter(patch.object(http, 'get', side_effect=responses))
+
+    def test_single_uses_zip_after_git_128_and_tar_mismatch(self):
+        job = {'spec': {'revision': worker._TRACE_REVISION, 'eProfile': 'e-single-1', 'h3Segments': 1}}
+        original = self.path / 'input' / 'photo.png'
+        original.parent.mkdir()
+        original.write_bytes(b'owner data')
+        body = self.make_zip()
+        get = self.github([Reply(200, [b'truncated']), Reply(200, [body[:41], body[41:]])])
+        with patch.object(worker.shutil, 'which', return_value='/bin/tool'):
+            worker.prepare_tools(job)
+        self.assertEqual([c.args[0] for c in get.call_args_list],
+                         [f'https://codeload.github.com/Comfy-Org/ComfyUI/{x}/{self.rev}' for x in ('tar.gz', 'zip')])
+        for call in get.call_args_list:
+            self.assertFalse(call.kwargs['allow_redirects'])
+            self.assertNotIn('headers', call.kwargs)
+        self.assertEqual(self.run_git.call_count, 3)
+        self.assertEqual(original.read_bytes(), b'owner data')
+        self.assertEqual((self.path / 'main.py').read_bytes(), b'verified')
+        self.assertEqual((self.path / 'main.py').stat().st_mode & 0o777, 0o755)
+
+    def test_fast_valid_tar_does_not_request_zip(self):
+        data = io.BytesIO()
+        with tarfile.open(fileobj=data, mode='w:gz', pax_headers={'comment': self.rev}) as tar:
+            member = tarfile.TarInfo('ComfyUI-' + self.rev + '/main.py')
+            member.size = 4
+            tar.addfile(member, io.BytesIO(b'good'))
+        body = data.getvalue()
+        worker.ARCHIVES[self.rev] = hashlib.sha256(body).hexdigest()
+        get = self.github([Reply(200, [body])])
+        worker.clone('ComfyUI', zip_backup=True)
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual((self.path / 'main.py').read_bytes(), b'good')
+
+    def test_untrusted_zip_members_and_revisions_never_installed(self):
+        for body, reason in [(self.make_zip('../escape'), 'jalur'), (self.make_zip('.git/config'), 'jalur'),
+                             (self.make_zip(mode=0o120777), 'jenis'), (self.make_zip(revision='x'), 'revisi')]:
+            worker.SOURCE_ZIP[self.rev] = hashlib.sha256(body).hexdigest()
+            with self.subTest(reason), patch.object(http, 'get', side_effect=[Reply(502, []), Reply(200, [body])]):
+                with self.assertRaisesRegex(worker.SourceError, 'HTTP 502.*' + reason):
+                    worker.recover_comfy(self.path)
+            self.assertEqual(list(self.path.iterdir()), [])
+            self.assertFalse((worker.WORK / 'escape').exists())
+
+    def test_two_bad_archives_have_separate_safe_reasons(self):
+        worker.ARCHIVES[self.rev] = hashlib.sha256(b'bad tar').hexdigest()
+        self.github([Reply(200, [b'bad tar']), Reply(200, [b'PRIVATE_ARCHIVE'])])
+        with self.assertRaises(worker.InstallError) as error:
+            worker.clone('ComfyUI', zip_backup=True)
+        detail = str(error.exception)
+        self.assertRegex(detail, 'Git .*128, unduhan terputus.*tar.gz format arsip.*zip SHA-256 tidak cocok')
+        self.assertNotIn('PRIVATE', detail)
+        self.assertLess(len(detail), 320)
+        self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_bad_http_empty_size_digest_and_transport_are_distinct(self):
+        cases = [(Reply(302, []), 'HTTP 302'), (Reply(200, []), 'kosong'),
+                 (Reply(200, [b'abcd']), 'ukuran'), (Reply(200, [b'x']), 'SHA-256'),
+                 (ConnectionError('PRIVATE'), 'koneksi gagal')]
+        for response, reason in cases:
+            with self.subTest(reason), patch.object(worker, 'SOURCE_LIMIT', 3), \
+                    patch.object(http, 'get', side_effect=[response, Reply(403, [])]):
+                with self.assertRaisesRegex(worker.SourceError, reason+'.*zip HTTP 403'):
+                    worker.recover_comfy(self.path)
+                self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_hung_primary_cannot_overwrite_winner_or_hold_up_recovery(self):
+        waiting, release, finished = threading.Event(), threading.Event(), threading.Event()
+        body = self.make_zip()
+
+        def fetch(url, **kw):
+            if '/tar.gz/' in url:
+                waiting.set()
+                release.wait(3)
+                finished.set()
+                return Reply(200, [b'late'])
+            self.assertTrue(waiting.wait(2))
+            return Reply(200, [body])
+        with patch.object(worker, 'SOURCE_HEDGE', 0.02), patch.object(http, 'get', side_effect=fetch):
+            try:
+                worker.recover_comfy(self.path)
+                self.assertFalse(finished.is_set())
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(2))
+        self.assertEqual((self.path / 'main.py').read_bytes(), b'verified')
+
+    def test_stalled_readers_share_one_deadline(self):
+        release = threading.Event()
+        started = threading.Barrier(2)
+        done = [threading.Event(), threading.Event()]
+
+        def slow(url, **kw):
+            started.wait(2)
+            release.wait(3)
+            done[int('/zip/' in url)].set()
+            return Reply(200, [b'late'])
+        with patch.object(worker, 'SOURCE_SECONDS', 0.35), patch.object(worker, 'SOURCE_HEDGE', 0), \
+                patch.object(http, 'get', side_effect=slow):
+            try:
+                with self.assertRaisesRegex(worker.SourceError, 'tar.gz batas waktu.*zip batas waktu'):
+                    worker.recover_comfy(self.path)
+                self.assertFalse(any(x.is_set() for x in done))
+            finally:
+                release.set()
+                self.assertTrue(all(x.wait(2) for x in done))
+        self.assertEqual(list(self.path.iterdir()), [])
+
+    def test_critical_source_failure_interrupts_packages_and_inflight_model(self):
+        for stage in ('ComfyUI', 'node'):
+            with self.subTest(stage):
+                sent, pending, model = threading.Event(), threading.Event(), threading.Event()
+                order = []
+
+                def wheels(lock):
+                    pending.set()
+                    sent.wait(3)
+                    order.append('wheels ended')
+
+                def fail(*args):
+                    self.assertTrue(pending.wait(2))
+                    self.assertTrue(model.wait(2))
+                    raise worker.InstallError('Gagal memasang ' + stage)
+
+                def stream():
+                    model.set()
+                    sent.wait(3)
+                    yield b'model bytes'
+                    order.append('kept downloading')
+
+                def report(name, *args):
+                    if name == 'failed':
+                        order.append(name)
+                        sent.set()
+                        return True
+
+                def checkout(name):
+                    if name == 'slow':
+                        sent.wait(3)
+                        order.append('other node ended')
+                    else:
+                        fail()
+
+                with patch.object(worker, 'event', side_effect=report) as events, \
+                        patch.object(worker, 'prepared_wheels', wheels), patch.object(worker, 'clone', checkout), \
+                        patch.object(worker, 'node_repos', return_value=['slow', 'fault']), \
+                        patch.object(worker, 'prepare_tools', fail if stage == 'ComfyUI' else Mock()), \
+                        patch.object(worker, 'prepare_inputs'), patch.object(worker, 'install_packages') as pip, \
+                        patch.object(http, 'get', side_effect=lambda *a, **k: Reply(200, stream())):
+                    job = {'models': [dict(url='fixture', path='w'+str(i), sha256='x') for i in range(6)]}
+                    with self.assertRaisesRegex(worker.InstallError, 'Gagal memasang '+stage) as caught:
+                        worker.setup(job)
+                    self.assertTrue(caught.exception.reported)
+                    self.assertEqual(order[0], 'failed')
+                    self.assertNotIn('kept downloading', order)
+                    self.assertEqual([c.args[0] for c in events.call_args_list], ['setup', 'failed'])
+                    self.assertFalse(worker._setup_cancel.is_set())
+                    pip.assert_not_called()
+                    self.assertFalse((self.path / 'models' / 'w0').exists())
 
 
 class RenderProcessTest(unittest.TestCase):

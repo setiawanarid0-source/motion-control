@@ -1,13 +1,10 @@
 """Install the exact E3 wheel lock and smoke-test ComfyUI without any GPU or owner data."""
 import json
-import hashlib
-import tempfile
-import tarfile
-import zipfile
 import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -21,44 +18,6 @@ from unittest.mock import patch
 real_run = worker.run
 real_apt = worker.apt_command
 apt_steps = []
-
-
-def check_source_zip():
-    # Only trust an additional format when every file (including executable
-    # bits) matches the original tarball pinned in the production worker.
-    repo, revision = worker.REPOS['ComfyUI']
-    with tempfile.TemporaryDirectory() as tmp:
-        def fetch(kind):
-            dest = Path(tmp) / kind
-            with worker.requests.get(f'https://codeload.github.com/{repo}/{kind}/{revision}',
-                                     stream=True, allow_redirects=False, timeout=(8, 20)) as response:
-                assert response.status_code == 200
-                with dest.open('wb') as out:
-                    for chunk in response.iter_content(2**18):
-                        assert out.tell() + len(chunk) <= 128 * 2**20
-                        out.write(chunk)
-            return dest
-        tar_path = fetch('tar.gz')
-        assert worker.hash_file(tar_path).hexdigest() == worker.ARCHIVES[revision]
-        with tarfile.open(tar_path, 'r:gz') as src:
-            assert src.pax_headers['comment'] == revision
-            expected = {f.name: (bool(f.mode & 0o111), hashlib.sha256(src.extractfile(f).read()).digest())
-                        for f in src if f.isreg()}
-        zip_path = fetch('zip')
-        with zipfile.ZipFile(zip_path) as src:
-            assert src.comment == revision.encode()
-            members = [f for f in src.infolist() if not f.is_dir()]
-            assert len(members) == len(expected) > 0
-            for f in members:
-                mode, digest = expected.pop(f.filename)
-                assert mode == bool((f.external_attr >> 16) & 0o111)
-                assert hashlib.sha256(src.read(f)).digest() == digest
-        assert not expected
-        print('Verified identical ComfyUI sources', len(members), 'ZIP SHA256',
-              worker.hash_file(zip_path).hexdigest(), flush=True)
-
-
-check_source_zip()
 
 
 def fail_first_download(args, timeout):
@@ -105,10 +64,45 @@ def unavailable_git(args, **kwargs):
     return real_run(args, **kwargs)
 
 
-def load_sources(profile, tools=False):
+def check_comfy_recovery():
+    # Reproduce the double failure with no GPU or owner data. All subsequent
+    # smoke tests actually run using the pinned ZIP installed by the worker.
+    def inventory(root):
+        return {str(p.relative_to(root)): (p.stat().st_mode & 0o111, worker.hash_file(p).digest())
+                for p in root.rglob('*') if p.is_file() and '.git' not in p.relative_to(root).parts}
+
+    real_get = worker.requests.get
+    requested = []
+    repo, revision = worker.REPOS['ComfyUI']
+
+    def bad_primary(url, **kw):
+        requested.append(url)
+        if url == f'https://codeload.github.com/{repo}/tar.gz/{revision}':
+            response = worker.requests.Response()
+            response.status_code = 200
+            response._content = b'truncated'
+            response._content_consumed = True
+            return response
+        return real_get(url, **kw)
+
+    worker.WORK.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory() as tmp:
+        worker.archive_source('ComfyUI', Path(tmp))
+        expected = inventory(Path(tmp))
+    with patch.object(worker, 'run', unavailable_git), patch.object(worker.requests, 'get', bad_primary):
+        worker.prepare_tools({'spec': {'revision': worker._TRACE_REVISION, 'eProfile': 'e-single-1', 'h3Segments': 1}})
+    assert requested == [f'https://codeload.github.com/{repo}/{kind}/{revision}' for kind in ('tar.gz', 'zip')]
+    actual = inventory(worker.COMFY)
+    actual.pop('custom_nodes/vanta_handoff/__init__.py')
+    assert expected and actual == expected
+    print('PASS Git 128 and truncated TAR recovered via pinned ZIP. Identical ComfyUI files:', len(actual))
+
+
+check_comfy_recovery()
+
+
+def load_sources(profile):
     with patch.object(worker, 'run', unavailable_git):
-        if tools:
-            worker.prepare_tools(profile)
         for repo in worker.node_repos(profile):
             worker.clone(repo)
     print('Verified archive recovery after Git failure:', worker.node_repos(profile))
@@ -116,7 +110,7 @@ def load_sources(profile, tools=False):
 # Keep the template index loaded. Its optional media and web documentation aren't needed for API rendering.
 graph = json.loads(Path('H3-Character-Swap-Relay-V2.api.json').read_text())
 manifest = {'graph': graph}
-load_sources(manifest, tools=True)
+load_sources(manifest)
 node = worker.COMFY / 'custom_nodes' / 'vanta_compact'
 node.mkdir(exist_ok=True)
 shutil.copy('compact_nodes.py', node / '__init__.py')
