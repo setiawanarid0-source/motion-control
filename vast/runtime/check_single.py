@@ -139,6 +139,153 @@ def check_packed_schedule(visual):
     print('PASS packed Q rows, scale alignment, scope resets and both sides of tile boundaries')
 
 
+def check_qkv_rows(visual):
+    """Check tiling/scale assembly against a full-sequence CPU oracle.
+    The substitute is sensitive to every key sample, tile, tail and channel.
+    It does not model CUDA rounding or benchmark GPU speed.
+    """
+    from types import SimpleNamespace as Obj
+    from torch.nn.functional import pad
+
+    class Kitchen:
+        def qk(self, q, qi, qs, k, ki, ks):
+            # Position-sensitive centering; different heads use different rows.
+            indices = [i * (k.shape[2]-1) // 8 for i in range(9)]
+            samples = k[:, :, indices]
+            if hasattr(self, 'samples'):
+                assert torch.equal(samples, self.samples)
+            center = (samples * torch.arange(1, 10).view(1,1,9,1)).sum(2, keepdim=True) / 45
+            for src, dest, scales, groups in ((q, qi, qs, 32), (k-center, ki, ks, 4)):
+                assert dest.is_contiguous() and scales.is_contiguous()
+                length = src.shape[2]
+                data = pad(src, (0,0,0,-length % 128)).unflatten(2, (-1, 128//groups, groups))
+                peak = data.abs().amax((3,5), keepdim=True).clamp_min_(1e-6)
+                scales.copy_(peak.reshape_as(scales))
+                coded = (data * (127 / peak)).round().flatten(2,4)
+                dest.copy_(coded[:, :, :length])
+        def v(self, v, vi, vs):
+            self.calls = getattr(self, 'calls', 0) + 1
+            rows = v.transpose(2,3).reshape(len(vs), -1)
+            vs.copy_(rows.abs().amax(1).clamp_min_(1e-6))
+            vi.zero_()
+            vi[:, :rows.shape[1]].copy_((rows * (127 / vs[:, None])).round())
+
+    torch.manual_seed(224)
+    for count in (4097, 4223, 8192, 8193, 33647, 54319):
+        heads = 2
+        x = torch.randn(count, 4)
+        weights = torch.randint(-3, 4, (3*heads*128, 4)).float()
+        x = (x * 8).round()
+        angles = (torch.arange(count) % 113).float().view(1, count, 1, 1, 1, 1)
+        attn = Obj(heads=heads, q_norm=Obj(eps=1e-6))
+        def normalize(q, k, rope, qw, kw, *, epsilon, rot_dim):
+            assert epsilon == 1e-6 and rot_dim == 2
+            q.add_(rope[..., 0, 0])
+            k.sub_(rope[..., 0, 0])
+        # Independent full projection in input order.
+        q,k,v = (x @ weights.T).view(1,count,3,heads,128).unbind(2)
+        normalize(q,k,angles,None,None,epsilon=1e-6,rot_dim=2)
+        q,k,v = [t.transpose(1,2) for t in (q,k,v)]
+        tiles = (count+127)//128
+        qi,ki = [torch.empty(q.shape, dtype=torch.int8) for _ in range(2)]
+        qs,ks = [torch.empty(1,heads,tiles*n) for n in (32,4)]
+        vi = torch.empty(heads*128, tiles*128, dtype=torch.int8)
+        vs = torch.empty(heads*128)
+        full = Kitchen()
+        full.qk(q,qi,qs,k,ki,ks)
+        full.v(v,vi,vs)
+        seen = torch.zeros(count, dtype=torch.int32)
+        sizes = []
+        def project(ranges):
+            for start, stop in ranges:
+                seen[start:stop] += 1
+            def linear(rows):
+                sizes.append(len(rows))
+                return torch.nn.functional.linear(rows, weights)
+            return visual._project_rows(attn,x,angles,linear,ranges,normalize,None,None)
+        chunks = Kitchen()
+        chunks.samples = k[:, :, [i*(count-1)//8 for i in range(9)]]
+        result = visual._pack_rows(x,heads,project,chunks,Obj)
+        assert sum(sizes) == count and max(sizes) <= 4096 and seen.eq(1).all()
+        assert chunks.calls == 1 and result.cta_k == 128 and result.attention_scale == 128**-0.5
+        for name, reference in zip(('q','k','v','q_scale','k_scale','v_scale'), (qi,ki,vi,qs,ks,vs)):
+            assert torch.equal(getattr(result, name), reference), (name, count)
+    print('PASS QKV bounded projection, position, global anchors, tail, scales and single V reduction')
+
+
+def check_qkv_patch(visual):
+    """Exercise the actual Comfy patch dispatcher and cast lifecycle without CUDA."""
+    import copy
+    from types import SimpleNamespace as Obj
+    import comfy.ops as ops
+    from comfy.model_patcher import ModelPatcher
+    from comfy.ldm.modules.attention import attention_comfy_kitchen_int8
+    from comfy.ldm.minimax.model import MiniMaxH3Model
+    class Clone:
+        set_model_optimized_attention = ModelPatcher.set_model_optimized_attention
+        set_model_patch_replace = ModelPatcher.set_model_patch_replace
+        def __init__(self):
+            self.model_options = {'transformer_options': {}}
+        def clone(self):
+            return copy.deepcopy(self)
+        def get_model_object(self, name):
+            assert name == 'diffusion_model'
+            return model
+
+    model = Obj(blocks=[Obj(attn=object()), Obj(attn=object())])
+    src = Clone()
+    src.set_model_optimized_attention(attention_comfy_kitchen_int8)
+    node = visual.VantaEContext124()
+    with patch.dict(os.environ, VANTA_E_SINGLE_V5='1'):
+        target, = node.apply(src,361)
+    assert 'patches_replace' not in src.model_options['transformer_options']
+    with patch.dict(os.environ, VANTA_E_SINGLE_V5='0'):
+        archived, = node.apply(src,361)
+    assert 'patches_replace' not in archived.model_options['transformer_options']
+    replacements = target.model_options['transformer_options']['patches_replace']['dit']
+    assert set(replacements) == {('double_block', i) for i in range(2)}
+    assert 'attention' in __import__('inspect').getsource(MiniMaxH3Model._run_blocks)
+    for i, b in enumerate(model.blocks):
+        injected = replacements['double_block',i]({}, {'original_block': lambda a: a['attention']})
+        class Rows:
+            is_cuda = True
+            dtype = torch.float16
+            def __len__(self):
+                return 8193
+        with patch.object(visual, '_bounded_attention', return_value='bounded') as bounded, \
+             patch.object(visual, '_context_runs', return_value=['scope']):
+            layout = Obj(seq_len=8193, signature=(1,2), segments=[])
+            rows, rope = Rows(), object()
+            assert injected(rows, rope, {'minimax_h3_layout':layout}) == 'bounded'
+            bounded.assert_called_once_with(b.attn,rows,rope,['scope'])
+    with patch.dict(os.environ, VANTA_E_SINGLE_V5='1'):
+        occupied = src.clone()
+        occupied.set_model_patch_replace(object(), 'dit', 'double_block', 1)
+        try:
+            node.apply(occupied,361)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError('overwrote an existing block patch')
+    # Use a real Comfy mixed precision layer and an observable weight patch.
+    linear = ops.mixed_precision_ops(compute_dtype=torch.float32).Linear(4, 6, bias=False, device='cpu')
+    linear.weight = torch.nn.Parameter(torch.randn(6,4), requires_grad=False)
+    linear.quant_format = 'int8_tensorwise'
+    seen = []
+    def adjust(w):
+        seen.append(True)
+        return w + 1
+    linear.weight_function = [adjust]
+    x = torch.randint(-2, 3, (12,4)).float()
+    ref = linear(x)
+    seen.clear()
+    with visual._projection_weight(linear,x) as project:
+        actual = torch.cat([project(t) for t in x.split(4)])
+    torch.testing.assert_close(actual,ref)
+    assert seen == [True]
+    print('PASS v5 clone isolation, pre-projection dispatch, single patched weight load')
+
+
 def check_mask_geometry(scene):
     """Use the production mask reader with synthetic detector responses."""
     from contextlib import ExitStack, nullcontext
@@ -289,7 +436,10 @@ async def check(tmp):
     ok, err, outputs, details = await execution.validate_prompt('archived-v4', candidate, None)
     assert ok and not err and not details and outputs == ['490'], (err, outputs, details)
     check_context(catalog)
-    check_packed_schedule(import_module(catalog['VantaEContext124'].__module__))
+    visual = import_module(catalog['VantaEContext124'].__module__)
+    check_packed_schedule(visual)
+    check_qkv_rows(visual)
+    check_qkv_patch(visual)
     # Exercise actual VHS and the three CPU padding nodes without invoking H3.
     def read(key, **edges):
         node = graph[str(key)]

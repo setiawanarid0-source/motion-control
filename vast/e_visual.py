@@ -1,6 +1,9 @@
 """Photo, guide and model conditioning for E. No output postprocessing."""
 
 
+from contextlib import contextmanager
+
+
 def photo_detail(rgb):
     """Gently boost existing middle-frequency luminance only, at the H3 input size."""
     import numpy as np
@@ -376,6 +379,9 @@ class _EContextAttention:
             return None  # unrelated calls and the text token refiner
         if q.ndim != 4 or q.shape[2] != layout.seq_len:
             raise ValueError('Jumlah baris H3 tidak sesuai dengan susunan E.')
+        return self.ranges(layout)
+
+    def ranges(self, layout):
         signature = (layout.signature, tuple(layout.segments))
         if self.signature != signature:
             self.runs = _context_runs(layout, self.frames)
@@ -419,6 +425,229 @@ class _EContextAttention:
         return out
 
 
+# E v5 only. The old override ran after H3 had already allocated the entire
+# floating QKV projection. Intercept the attention argument on the clone's
+# double blocks, before that allocation. No global model or module mutation.
+_QKV_ROWS = 4096
+
+
+def _projection_ranges(size):
+    """First gather the 9 tiles sampled by Kitchen, then visit each gap once."""
+    samples = [i * (size - 1) // 8 for i in range(9)]
+    starts = [s // 128 * 128 for s in samples]
+    if size <= _QKV_ROWS or len(set(starts)) != 9:
+        raise ValueError('Panjang proyeksi H3 tidak sesuai.')
+    yield tuple((a, min(a + 128, size)) for a in starts)
+    for left, right in zip(starts, starts[1:]):
+        for a in range(left + 128, right, _QKV_ROWS):
+            yield ((a, min(a + _QKV_ROWS, right)),)
+
+
+@contextmanager
+def _projection_weight(linear, x):
+    """Mirror the pinned Comfy mixed-precision inference path, once per block."""
+    import comfy.ops as ops
+    import torch
+
+    if not isinstance(linear, ops.MixedPrecisionOp):
+        yield linear
+        return
+    # The H3 ConvRot checkpoint dynamically quantizes each activation row.
+    # Other input formats / custom hooks must retain their own forward.
+    if (getattr(linear, 'quant_format', None) != 'int8_tensorwise' or
+            getattr(linear, 'pre_quant_scale', None) is not None or
+            linear._forward_hooks or linear._forward_pre_hooks):
+        yield linear
+        return
+    ops.run_every_op()
+    native = (getattr(linear, 'layout_type', None) is not None and
+              not linear._full_precision_mm and not getattr(linear, 'comfy_force_cast_weights', False)
+              and not linear.weight_function and not linear.bias_function
+              and isinstance(linear.weight, ops.QuantizedTensor))
+    # Keep the same offload handle and the same patched LoRA weights until
+    # the last slab. Never materialize or recast a weight for each slice.
+    with ops.CastBiasWeightContext(
+            linear, input=None if native else x,
+            dtype=linear.weight.dtype if native else x.dtype,
+            device=x.device, bias_dtype=x.dtype, compute_dtype=x.dtype,
+            want_requant=native, offloadable=True) as (weight, bias):
+        if native:
+            weight = weight.to(dtype=x.dtype)
+        elif linear._full_precision_mm and isinstance(weight, ops.QuantizedTensor):
+            weight = weight.dequantize()
+        yield lambda rows: torch.nn.functional.linear(rows, weight, bias)
+
+
+def _project_rows(attn, x, rope, linear, ranges, normalize, qw, kw):
+    """Use absolute H3 positions even for the gathered anchor tiles."""
+    import torch
+    if len(ranges) == 1:
+        a, b = ranges[0]
+        rows, angles = x[a:b], rope[:, a:b]
+    else:
+        rows = torch.cat([x[a:b] for a, b in ranges])
+        angles = torch.cat([rope[:, a:b] for a, b in ranges], dim=1)
+    raw = linear(rows)
+    if raw.dtype != x.dtype or raw.device != x.device or raw.shape != (len(rows), 3 * attn.heads * 128):
+        raise ValueError('Format proyeksi H3 tidak sesuai.')
+    q, k, v = raw.view(1, len(rows), 3, attn.heads, 128).unbind(2)
+    normalize(q, k, angles, qw, kw, epsilon=attn.q_norm.eps, rot_dim=angles.shape[-3] * 2)
+    return q.transpose(1, 2), k[0], v.transpose(1, 2)
+
+
+class _Kitchen128:
+    """Pinned Kitchen 0.2.43 CUDA split operations used by sage_sdpa_quantize."""
+    def __init__(self, sage, x, heads):
+        import torch
+        backend = sage._cuda_backend
+        self.wrap = backend._wrap_for_dlpack
+        self.quant_qk = backend._C._quant_qk_per_thread_int8
+        self.quant_v = backend._C._quant_v_int8
+        self.stream = torch.cuda.current_stream(x.device).cuda_stream
+        self.code = sage.DTYPE_TO_CODE[x.dtype]
+        self.anchor = torch.empty((1, heads), dtype=torch.int32, device=x.device)
+
+    def qk(self, q, qi, qs, k, ki, ks):
+        wrap = self.wrap
+        self.quant_qk(wrap(q), wrap(qi), wrap(qs), wrap(k), wrap(ki), wrap(ks),
+                      128, 32, 128, 128, self.code, self.stream, self.anchor.data_ptr())
+
+    def v(self, v, vi, vs):
+        self.quant_v(self.wrap(v), self.wrap(vi), self.wrap(vs), vi.shape[1], self.code, self.stream)
+
+
+def _pack_rows(x, heads, project, kitchen, carrier):
+    """Quantize bounded Q/K. V alone needs a full per-channel reduction."""
+    import torch
+    size = len(x)
+    tiles = (size + 127) // 128
+    tail = size - (tiles - 1) * 128
+
+    def buf(*shape, dtype=torch.int8):
+        return torch.empty(shape, dtype=dtype, device=x.device)
+
+    qi = buf(1, heads, size, 128)
+    ki = torch.empty_like(qi)
+    qs = buf(1, heads, tiles * 32, dtype=torch.float32)
+    ks = buf(1, heads, tiles * 4, dtype=torch.float32)
+    values = buf(1, heads, size, 128, dtype=x.dtype)
+
+    # Kitchen samples K[i*(n-1)//8] before quantizing independent 128-row
+    # tiles. Keep the SAME nine absolute keys in scratch at those locations.
+    # Each of eight lanes starts with a private 128-row guard, then 512 real
+    # rows. The last original tile stays at the true tail length (no padding
+    # before centering). Guards and unused tiles NEVER enter attention.
+    width = _QKV_ROWS // 8
+    pitch = width + 128
+    end = 8 * pitch
+    staging = x.new_zeros((end + tail, heads, 128))
+    lanes = staging[:end].view(8, pitch, heads, 128)[:, 128:]
+    key = staging.transpose(0, 1).unsqueeze(0)
+    coded = buf(1, heads, len(staging), 128)
+    scales = buf(1, heads, (end // 128 + 1) * 4, dtype=torch.float32)
+    real = coded[:, :, :end].unflatten(2, (8, pitch))[:, :, :, 128:]
+    gains = scales[:, :, :-4].unflatten(2, (8, pitch // 32))[:, :, :, 4:]
+
+    for ranges in _projection_ranges(size):
+        q, k, v = project(ranges)
+        count = len(k)
+        if q.shape != (1, heads, count, 128) or k.shape[1:] != (heads, 128) or v.shape != q.shape:
+            raise ValueError('Ukuran data QKV tidak sesuai.')
+        first = len(ranges) == 9
+        full = count - tail if first else count
+        if first:
+            for i in range(8):
+                offset = (i * (size - 1) // 8) % 128
+                staging[i * pitch + i * (tail - 1) // 8].copy_(k[i * 128 + offset])
+            staging[end:].copy_(k[full:])
+        groups, extra = divmod(full, width)
+        if groups:
+            lanes[:groups].copy_(k[:groups * width].view(groups, width, heads, 128))
+        if extra:
+            lanes[groups, :extra].copy_(k[groups * width:full])
+        # Kitchen writes contiguous [head, local row, channel] tensors.
+        local_q = buf(1, heads, count, 128)
+        local_scale = buf(1, heads, ((count + 127) // 128) * 32, dtype=torch.float32)
+        kitchen.qk(q, local_q, local_scale, key, coded, scales)
+        for i, (a, b) in enumerate(ranges):
+            n, start = b - a, i * 128
+            values[:, :, a:b].copy_(v[:, :, start:start+n])
+            qi[:, :, a:b].copy_(local_q[:, :, start:start+n])
+            lo, hi = a // 128, (b + 127) // 128
+            qs[:, :, lo*32:hi*32].copy_(local_scale[:, :, i*32:(i + hi - lo)*32])
+            if first:
+                pos = end if i == 8 else (start // width) * pitch + 128 + start % width
+                ki[:, :, a:b].copy_(coded[:, :, pos:pos+n])
+                ks[:, :, lo*4:hi*4].copy_(scales[:, :, pos//32:pos//32+4])
+            else:
+                mid = a + groups * width
+                if groups:
+                    ki[:, :, a:mid].unflatten(2, (groups, width)).copy_(real[:, :, :groups])
+                    ks[:, :, a//32:mid//32].unflatten(2, (groups, width//32)).copy_(gains[:, :, :groups])
+                if extra:
+                    ki[:, :, mid:b].copy_(real[:, :, groups, :extra])
+                    ks[:, :, mid//32:b//32].copy_(gains[:, :, groups, :extra//32])
+        del q, k, v, local_q, local_scale
+
+    del staging, lanes, key, coded, scales, real, gains
+    vi = buf(heads * 128, tiles * 128)
+    vs = buf(heads * 128, dtype=torch.float32)
+    kitchen.v(values, vi, vs)
+    del values
+    return carrier(q=qi, k=ki, v=vi, q_scale=qs, k_scale=ks, v_scale=vs,
+                   original_head_dim=128, input_dtype=x.dtype, attention_scale=128**-0.5,
+                   cta_k=128, attn_mask=None)
+
+
+def _bounded_attention(attn, x, rope, runs):
+    import comfy.model_management as mm
+    import comfy.quant_ops
+    import comfy_kitchen.sage_attention as sage
+    if (attn.head_dim != 128 or x.ndim != 2 or rope.shape[1] != len(x) or
+            sage._select_cta_k(128, len(x), has_mask=False) != 128):
+        raise ValueError('Format attention H3 tidak sesuai dengan Comfy Kitchen.')
+    qw = mm.cast_to(attn.q_norm.weight, device=x.device)
+    kw = mm.cast_to(attn.k_norm.weight, device=x.device)
+    native = _Kitchen128(sage, x, attn.heads)
+    with _projection_weight(attn.qkv_proj, x) as linear:
+        def project(ranges):
+            return _project_rows(attn, x, rope, linear, ranges,
+                                 comfy.quant_ops.ck.rms_rope_split_half_, qw, kw)
+        packed = _pack_rows(x, attn.heads, project, native, sage.PrequantizedInt8Attention)
+    del project, linear
+    out = _packed_context(packed, runs, sage, aligned=True)
+    del packed
+    return attn.out_proj(out.squeeze(0))
+
+
+def _projection_patch(attn, context):
+    def attention(x, rope_freqs, transformer_options):
+        import torch
+        if not x.is_cuda or len(x) <= _QKV_ROWS or rope_freqs is None:
+            return attn(x, rope_freqs=rope_freqs, transformer_options=transformer_options)
+        layout = transformer_options['minimax_h3_layout']
+        if len(x) != layout.seq_len or x.dtype not in (torch.float16, torch.bfloat16, torch.float32):
+            raise ValueError('Panjang atau tipe masukan attention H3 tidak sesuai.')
+        return _bounded_attention(attn, x, rope_freqs, context.ranges(layout))
+
+    def block(args, extra):
+        return extra['original_block']({**args, 'attention': attention})
+    return block
+
+
+def _install_projection(clone, context):
+    from comfy.ldm.modules.attention import attention_comfy_kitchen_int8
+    kernel = getattr(context.base, 'container_function', None)
+    if kernel is None or kernel is not attention_comfy_kitchen_int8.container_function:
+        return
+    blocks = clone.get_model_object('diffusion_model').blocks
+    other = clone.model_options['transformer_options'].get('patches_replace', {}).get('dit', {})
+    if any(('double_block', i) in other for i in range(len(blocks))):
+        raise ValueError('Attention H3 sudah diganti oleh patch lain.')
+    for i, block in enumerate(blocks):
+        clone.set_model_patch_replace(_projection_patch(block.attn, context), 'dit', 'double_block', i)
+
+
 class VantaEContext124:
     RETURN_TYPES = ('MODEL',)
     FUNCTION = 'apply'
@@ -433,5 +662,8 @@ class VantaEContext124:
         base = clone.model_options['transformer_options']['optimized_attention_override']
         import os
         aligned = os.environ.get('VANTA_E_SINGLE_V5') == '1'
-        clone.set_model_optimized_attention(_EContextAttention(base, frames, aligned=aligned))
+        context = _EContextAttention(base, frames, aligned=aligned)
+        if aligned:
+            _install_projection(clone, context)
+        clone.set_model_optimized_attention(context)
         return (clone,)
