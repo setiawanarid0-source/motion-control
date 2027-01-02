@@ -1,4 +1,5 @@
 import {optimizedProfile,optimizedRevision,optimizedMdmz,optimizedQuote,optimizedDelivery,anyMdmz} from './mdmz-469.js';
+import {sourcePack,SourcePackError} from './mdmz-469-sources.mjs';
 import {mdmzProfile,mdmzRevision,mdmzPromptMode,mdmzQuote,mdmzDelivery,mdmzModels} from './mdmz.js';
 import {nativeProfile,nativeRevisions} from './alissonerdx-history.js';
 import express from 'express';
@@ -68,7 +69,7 @@ async function streamMedia(object, req, res) {
   await pipeline(object.body,res);
 }
 
-export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,
+export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=process.env,provider:override,mdmzPack=sourcePack(),
   prepare=prepareMedia,verify=verifyOutput,watch=true,request=fetch,callbackRequest=fetch}) {
   const dir=path.join(dataDir,'vast-e3'),vault=path.join(dir,'credential.enc');
   const savedKey=()=>{try {return decrypt(fs.readFileSync(vault,'utf8'));}catch{return null;}};
@@ -107,6 +108,13 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   }
   async function preflight(j) {
     ready();
+    if(optimizedMdmz(j.spec)){
+      try { await mdmzPack.verify(); }
+      catch(err) {
+        const reason=err instanceof SourcePackError?err.message:'sumber gagal diperiksa';
+        throw bad('GPU belum disewa. Paket '+reason+' untuk MDMZ Optimasi 469.',503);
+      }
+    }
     if(!canReceiveOutput(dir,j.spec))
       throw bad('GPU belum disewa. Ruang penerimaan MP4 di Vanta tidak cukup untuk estimasi video ini.',409);
     // Check both object receipts again without downloading the user's media.
@@ -141,6 +149,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     return {revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
       memoryProfile:(compact||relay||direct)?MEMORY_PROFILE:null,compact16:(compact || direct) && j.offer.compact16===true,
+      ...(optimizedMdmz(j.spec)?{mdmz469Sources:mdmzPack.digests}:{}),
       graph:toRun,models:mdmz?mdmzModels:j.spec.revision===relaySingleRevision?relayModels:j.spec.revision===fl2vaRevision?fl2vaModels:texture?textureModels(toRun):
         [poseRevision,priorMotionRevision].includes(j.spec.revision)?motionModels:relay?relayModels:models,spec:j.spec,
       photo:{sha256:j.photo.sha256,...(j.photo.convertToSrgb?{convertToSrgb:true}:{})},video:{sha256:renderVideo(j).sha256}};
@@ -440,6 +449,12 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // A worker can reach the deadline just ahead of the existing lease timer.
     jobs.renewDue(j);
     req.vastJob=j;next();
+  });
+  worker.get('/:id/source-469/:sha',(req,res)=>{
+    const j=req.vastJob, sha=req.params.sha, file=mdmzPack.file(sha);
+    if(!file || !optimizedMdmz(j.spec) || !j.runtimeHash ||
+       !runtime.get(j).mdmz469Sources?.includes(sha))return res.sendStatus(404);
+    res.type('application/gzip').sendFile(file,{cacheControl:false,acceptRanges:false});
   });
   for(const name of runtimeScripts)worker.get('/:id/'+name,(req,res)=>{
     const j=req.vastJob;

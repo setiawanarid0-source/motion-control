@@ -296,6 +296,75 @@ class SourceRecoveryTest(unittest.TestCase):
         self.assertEqual(get.call_count, 1)
         self.assertEqual((self.path / 'main.py').read_bytes(), b'good')
 
+    def test_mdmz469_installs_all_three_sources_without_git_or_codeload(self):
+        job = {'spec': {'revision': 'mdmz-h3-469-v1+vast-rife60.1',
+                        'eProfile': 'mdmz-469-v1', 'h3Segments': 1}}
+        origin = 'https://vanta.invalid/job'
+        sources = ['ComfyUI', *worker.node_repos(job)]
+        self.assertEqual(len(sources), 3)
+        responses = {}
+        for name in sources:
+            repo, rev = worker.REPOS[name]
+            data = io.BytesIO()
+            root = repo.split('/')[-1] + '-' + rev
+            with tarfile.open(fileobj=data, mode='w:gz', pax_headers={'comment': rev}) as tar:
+                member = tarfile.TarInfo(root + '/source.txt')
+                member.size = len(rev)
+                tar.addfile(member, io.BytesIO(rev.encode()))
+            body = data.getvalue()
+            sha = hashlib.sha256(body).hexdigest()
+            worker.ARCHIVES[rev] = sha
+            responses[origin + '/source-469/' + sha] = Reply(200, [body])
+
+        def private_only(url, **kw):
+            self.assertFalse(kw['allow_redirects'])
+            self.assertEqual(kw['headers']['Authorization'], 'Bearer fixture')
+            return responses.pop(url)
+
+        with patch.object(worker, 'REMOTE', origin), patch.object(worker, 'HEADERS', {'Authorization':'Bearer fixture'}), \
+                patch.object(http, 'get', side_effect=private_only), \
+                patch.object(worker, 'run', side_effect=AssertionError('unexpected Git')), \
+                patch.object(worker, 'clone', side_effect=AssertionError('unexpected clone')):
+            worker.prepare_tools(job, tools_verified=True)
+            for name in sources[1:]:
+                worker.install_469_source(name)
+        self.assertFalse(responses)
+        for name in sources:
+            self.assertEqual((worker.WORK / name / 'source.txt').read_text(), worker.REPOS[name][1])
+
+    def test_mdmz469_corrupt_transfer_uses_verified_zip_without_private_headers(self):
+        body = self.make_zip()
+        with patch.object(http, 'get', side_effect=[Reply(200, [b'wrong']), Reply(502, []),
+                                                   Reply(200, [body])]) as get:
+            worker.install_469_source('ComfyUI')
+        private, tar, zipped = get.call_args_list
+        self.assertIn('/source-469/', private.args[0])
+        self.assertIn('headers', private.kwargs)
+        for request in (tar, zipped):
+            self.assertNotIn('headers', request.kwargs)
+            self.assertFalse(request.kwargs['allow_redirects'])
+        self.assertEqual((self.path / 'main.py').read_bytes(), b'verified')
+
+    def test_mdmz469_revocation_and_all_sources_down(self):
+        for code in (401,403,410):
+            with patch.object(http, 'get', return_value=Reply(code, [])) as get:
+                with self.assertRaisesRegex(worker.InstallError, 'HTTP '+str(code)):
+                    worker.install_469_source('ComfyUI')
+                self.assertEqual(get.call_count, 1)
+        with patch.object(http, 'get', side_effect=[Reply(503, []), TimeoutError('SECRET'), TimeoutError('SECRET')]):
+            with self.assertRaises(worker.InstallError) as error:
+                worker.install_469_source('ComfyUI')
+        self.assertRegex(str(error.exception), 'ComfyUI.*Vanta.*503.*tar.gz.*habis waktu.*zip.*habis waktu')
+        self.assertNotIn('SECRET', str(error.exception))
+        self.assertFalse(list(self.path.iterdir()))
+
+    def test_v1_does_not_request_469_archives(self):
+        job = {'spec': {'revision': 'mdmz-h3-v1.2+vast-rife60.1','eProfile':'mdmz-v1','h3Segments':1}}
+        with patch.object(worker, 'clone') as clone, patch.object(worker, 'install_469_source') as pack:
+            worker.prepare_tools(job, tools_verified=True)
+        clone.assert_called_once_with('ComfyUI', zip_backup=True)
+        pack.assert_not_called()
+
     def test_untrusted_zip_members_and_revisions_never_installed(self):
         for body, reason in [(self.make_zip('../escape'), 'jalur'), (self.make_zip('.git/config'), 'jalur'),
                              (self.make_zip(mode=0o120777), 'jenis'), (self.make_zip(revision='x'), 'revisi')]:
