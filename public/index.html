@@ -204,12 +204,7 @@
                     <option value="1080" selected>1080p · RIFE 60 FPS</option>
                   </select>
                 </label>
-                <p id="vastMdmzHint">MDMZ · Normal 20 langkah · Latar foto · SAM3. Rasio mengikuti foto. Maksimal 362 frame pada 24 FPS sebelum RIFE.</p>
-                <details id="vastMdmzText">
-                  <summary>Prompt H3 (opsional)</summary>
-                  <p id="vastMdmzHelp">Kosongkan untuk memakai prompt bawaan MDMZ. Untuk prompt khusus, tempel teks lengkap yang memuat bagian subject_definitions dan retention_analysis. Gemini berbayar tidak digunakan.</p>
-                  <textarea id="vastMdmzPrompt" class="kie-textarea" maxlength="16000" rows="6" aria-label="Prompt H3" aria-describedby="vastMdmzHelp" placeholder="Gunakan prompt bawaan MDMZ" spellcheck="false"></textarea>
-                </details>
+                <p id="vastMdmzHint">Qwen 3.5 9B membaca foto dan membuat prompt otomatis. Latar dan rasio mengikuti foto. Video memandu gerak dan mimik. Normal 20 langkah · SAM3 · hingga 362 frame pada 24 FPS sebelum RIFE.</p>
               </div>
               <label for="vastGuide" id="vastGuideLabel">Panduan gerak
                 <select id="vastGuide" aria-describedby="vastGuideHint">
@@ -528,7 +523,7 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20270102-mdmz-v1" defer></script>
+  <script src="/vast-akatz.js?v=20270102-mdmz-qwen" defer></script>
   <script src="/app.js?v=20270102-mdmz-v1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261227-node-trace" defer></script>

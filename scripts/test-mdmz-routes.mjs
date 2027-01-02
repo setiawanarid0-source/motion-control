@@ -8,7 +8,8 @@ import express from 'express';
 import {createVastStudio} from '../vast/routes.js';
 import {offerInfo} from '../vast/provider.js';
 import {texturePlan} from '../vast/original-e.js';
-import {mdmzQuote,mdmzModels,mdmzDelivery} from '../vast/mdmz.js';
+import {mdmzQuote,mdmzModels,mdmzDelivery,mdmzPromptMode,previousMdmzRevision} from '../vast/mdmz.js';
+import {currentMarket} from '../vast/jobs.js';
 import {checkpoint,failureSummary} from '../vast/single-diagnostics.js';
 
 test('Comfy CPU fixture is the production 720p graph, with unmodified handoff to RIFE',()=>{
@@ -47,21 +48,29 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
   const source=studio.jobs.createSource({...staged,id:randomUUID(),photo:{key:'p',size:5,sha256:'f'.repeat(64)},
     video:{key:'v',size:5,sha256:'c'.repeat(64)}});
   const terms={workflow:'akatz',classMarket:true,autoExtend:true,photoMotion:'mdmz',mdmzResolution:res,
-    mdmzPrompt:res===1080?'subject_definitions:\n<Subject 1> from <Picture 1>\nretention_analysis:\nkeep appearance':''};
+    mdmzPromptMode};
   const post=(route,data)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...data})});
   const quote=(patch={})=>post('quotes',{sourceId:source.id,...patch});
-  for(const patch of [{mdmzResolution:768},{mdmzResolution:'720'},{mdmzResolution:undefined},{mdmzPrompt:[]},
-      {mdmzPrompt:'unformatted'},{anchorFrame:0},{photoMotion:'single'},{photoMotion:false}]){
+  for(const patch of [{mdmzResolution:768},{mdmzResolution:'720'},{mdmzResolution:undefined},
+      {anchorFrame:0},{photoMotion:'single'},{photoMotion:false}]){
     assert.equal((await quote(patch)).status,400,JSON.stringify(patch));
+  }
+  for(const patch of [{mdmzPromptMode:undefined},{mdmzPromptMode:'manual'},{mdmzPrompt:''},
+      {mdmzPrompt:'subject_definitions:\nA\nretention_analysis:\nB'},{mdmzPrompt:[]}]){
+    assert.equal((await quote(patch)).status,409,JSON.stringify(patch));
   }
   assert.equal(searches,0);
   const response=await quote(), q=await response.json();
   assert.equal(response.status,201,JSON.stringify(q));
   assert.deepEqual([q.spec.width,q.spec.height,q.spec.fps,q.spec.outputFrames],[res,res*16/9,60,900]);
-  assert.equal(q.spec.mdmzPrompt,terms.mdmzPrompt);
+  assert.equal(q.spec.mdmzPromptMode,'qwen-photo-v1');
+  assert(!('mdmzPrompt' in q.spec));
+  assert(currentMarket(q.spec));
+  assert(!currentMarket({...q.spec,revision:previousMdmzRevision}));
+  assert(!currentMarket({...q.spec,mdmzPromptMode:undefined}));
   const order=patch=>post('jobs/'+q.id+'/generate',{quoteVersion:q.quoteVersion,offerId:42,...patch});
-  for(const patch of [{mdmzResolution:res===720?1080:720},{mdmzPrompt:'different'},{anchorFrame:0},
+  for(const patch of [{mdmzResolution:res===720?1080:720},{mdmzPrompt:'different'},{mdmzPromptMode:undefined},{mdmzPromptMode:'manual'},{anchorFrame:0},
       {mdmzResolution:undefined},{photoMotion:'single'},{photoMotion:undefined}]){
     for(const refreshOnly of [true,false])assert.ok([400,409].includes((await order({...patch,refreshOnly})).status));
   }
@@ -72,13 +81,21 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
   const read=name=>fetch(base+'/w/'+q.id+'/'+name,{headers:{Authorization:'Bearer '+token}});
   const m=await (await read('manifest')).json();
   assert.deepEqual(m.models,mdmzModels);
-  assert.deepEqual(m.graph,mdmzDelivery(mdmzQuote(staged,res,terms.mdmzPrompt).graph,q.spec));
+  assert.deepEqual(m.graph,mdmzDelivery(mdmzQuote(staged,res).graph,q.spec));
   assert.deepEqual(studio.jobs.graph(source),staged.graph);
   for(const name of ['mdmz_nodes.py','workflow_inputs.py','compact_nodes.py','worker.py'])
     assert.equal(await (await read(name)).text(),fs.readFileSync('vast/'+name,'utf8'));
   assert.equal((await read('single_scene.py')).status,404);
+  const nodeCount=Object.keys(m.graph).length;
+  const edgeCount=Object.values(m.graph).flatMap(n=>Object.values(n.inputs)).filter(Array.isArray).length;
+  const trace=checkpoint(q,{v:1,phase:'execute',seq:2,node:'86',kind:'TextGenerate',port:'image',
+    reason:'tensor',nodeCount,edgeCount,observed:1,finished:['496'],edges:[['496',0,'86','image',null,null,null]],
+    plan:{'85':'CLIPLoader','86':'TextGenerate','87':'StringConcatenate'},prompt:'PRIVATE'},1,true).nodeTrace;
+  assert.match(failureSummary(trace),/496\[0\] → image/);
+  assert.equal(trace.kind,'TextGenerate');
+  assert(!JSON.stringify(trace).includes('PRIVATE'));
   const {nodeTrace}=checkpoint(q,{v:1,phase:'execute',seq:4,node:'464',kind:'MiniMaxH3ReferenceToVideo',
-    port:'ref_videos.ref_video_0',reason:'tensor',nodeCount:36,edgeCount:45,observed:1,
+    port:'ref_videos.ref_video_0',reason:'tensor',nodeCount,edgeCount,observed:1,
     finished:['970'],edges:[['1103',0,'464','ref_videos.ref_video_0',null,null,null]],
     plan:{'970':'VantaMdmzVideo','503':'SAM3_Detect','1021':'UnloadAllModels'},extra:'private'},1,true);
   assert.equal(nodeTrace.plan['503'],'SAM3_Detect');

@@ -1,10 +1,11 @@
 // MDMZ H3 Character Swap v1, https://www.patreon.com/MDMZ/posts/h3-character-172119619
 // Source SHA256 8140c43d6743e366e53a3be7d40166e3a9e8ec61ec4ef797f974c5b03701c5fa.
-// Resolve the editor's switches to Image background / Free Prompt / Normal.
+// Resolve the editor's switches to Image background / Normal with automatic photo captioning.
 // Keep the source IDs for diagnosis. Vanta owns input timing, output geometry
-// and MP4 delivery. Never splice nodes from an E or Relay generation graph.
+// and MP4 delivery. The only shared E logic is the photo captioner.
 import {isDeepStrictEqual as equal} from 'node:util';
 import {readFileSync} from 'node:fs';
+import {turbo8PhotoIdentityNodes} from '../h3-akatz-turbo8.js';
 import {h3ModelFrames} from '../minimax-h3-motion.js';
 import {photoLayout} from './photo-grid.js';
 import {models} from './workflow.js';
@@ -13,14 +14,19 @@ import {textureDelivery} from './original-e.js';
 import {connected} from './texture-e.js';
 
 export const mdmzProfile='mdmz-v1';
-export const mdmzRevision='mdmz-h3-v1.1+vast-rife60.1';
-export const mdmzModels=[...models.slice(0,4),samModel];
+export const previousMdmzRevision='mdmz-h3-v1.1+vast-rife60.1';
+export const mdmzRevision='mdmz-h3-v1.2+vast-rife60.1';
+export const mdmzPromptMode='qwen-photo-v1';
+export const mdmzSpec=spec=>spec?.eProfile===mdmzProfile &&
+  [mdmzRevision,previousMdmzRevision].includes(spec.revision);
+const caption=turbo8PhotoIdentityNodes();
+const photoEncoder=models.find(m=>m.path==='text_encoders/'+caption[85].inputs.clip_name);
+export const mdmzModels=[...models.slice(0,4),samModel,photoEncoder];
 const file=i=>mdmzModels[i].path.split('/').at(-1);
 const rife=JSON.parse(readFileSync(new URL('../workflows/rife60-api.json',import.meta.url)))['2'].inputs;
 
 // Node 910 and the six RegexReplace operations in their original order.
-// The regular expressions and replacements are constants. User text can
-// only enter as a literal string at node 910.
+// Keep the MDMZ sections fixed. Only the description within Subject 1 varies.
 const defaultPrompt=`subject_definitions:
 <Subject 1> is the adult person shown in <Picture 1>, with the exact face, skin tone, hairstyle, body proportions and complete outfit from that image.
 <Video 1> is the source clip; use its performer's motion, timing and camera movement.
@@ -53,20 +59,24 @@ const rules=[
 ];
 
 const invalid=message=>Object.assign(Error(message),{status:400});
-function checkPrompt(prompt){
-  if(typeof prompt!=='string'||prompt.length>16000||/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(prompt))
-    throw invalid('Gunakan teks prompt MDMZ biasa hingga 16.000 karakter.');
-  if(!prompt.trim())return;
-  const subject=prompt.search(/^[ \t>*_`#]*subject[ _]definitions[ \t*_`]*:/im);
-  const retention=prompt.search(/^[ \t>*_`#]*retention[ _]analysis[ \t*_`]*:/im);
-  if(subject<0||retention<=subject)
-    throw invalid('Tempel prompt H3 lengkap dengan subject_definitions: lalu retention_analysis: atau kosongkan untuk memakai prompt MDMZ.');
+function photoPrompt(node,photo,hasAudio){
+  // Use E's exact model, decoding settings and visible-appearance instructions.
+  // The same original photo is also passed directly to H3. Never caption the video.
+  const clip=node(85,caption[85].class_type,{...caption[85].inputs});
+  const description=node(86,caption[86].class_type,{...caption[86].inputs,clip,image:photo});
+  // Flatten model prose so it cannot supply new H3 sections or reference tags.
+  const line=node(88,'RegexReplace',{string:description,regex_pattern:'[\\s<>]+',
+    replace:' ',case_insensitive:false,multiline:false,dotall:false,count:0});
+  const split=defaultPrompt.indexOf('\n<Video 1>');
+  const subject=node(87,'StringConcatenate',{string_a:defaultPrompt.slice(0,split),
+    string_b:line,delimiter:' '});
+  const rest=defaultPrompt.slice(split);
+  return node(910,'StringConcatenate',{string_a:subject,delimiter:'',
+    string_b:hasAudio?rest:rest.replace(/^<Audio 1>.*\n/gm,'')});
 }
 
-function compile(source,mdmzResolution,mdmzPrompt){
+function compile(source,mdmzResolution){
   if(![720,1080].includes(mdmzResolution))throw invalid('Pilih 720p atau 1080p untuk MDMZ.');
-  checkPrompt(mdmzPrompt);
-  mdmzPrompt=mdmzPrompt.trim();
   const {photoWidth,photoHeight,sourceWidth,sourceHeight,frames,hasAudio}=source;
   if(!Number.isSafeInteger(frames)||frames<6||frames>362)
     throw invalid('MDMZ menerima 6–362 frame pada 24 FPS (sekitar 0,25–15 detik). Video tidak dipotong otomatis.');
@@ -79,13 +89,13 @@ function compile(source,mdmzResolution,mdmzPrompt){
   const size=n=>2*Math.round(n*mdmzResolution/(2*Math.min(photoWidth,photoHeight)));
   const grid=photoLayout(size(photoWidth),size(photoHeight));
   const length=h3ModelFrames(frames);
-  const spec={revision:mdmzRevision,eProfile:mdmzProfile,mdmzResolution,mdmzPrompt,
+  const spec={revision:mdmzRevision,eProfile:mdmzProfile,mdmzResolution,mdmzPromptMode,
     classMarket:true,directE:true,photoGrid:true,native1080:mdmzResolution===1080,...grid,
     photoWidth,photoHeight,sourceWidth,sourceHeight,
     driverWidth:Math.max(1,Math.round(sourceWidth)),driverHeight:Math.max(1,Math.round(sourceHeight)),
     frames,hasAudio,duration:frames/24,outputFrames:Math.floor(frames*5/2),fps:60,
     h3Segments:1,peakFrames:length,h3ModelFrames:length,h3Padding:length-frames,
-    motionBytes:samModel.bytes,photoEncoderBytes:0};
+    motionBytes:samModel.bytes+photoEncoder.bytes,photoEncoderBytes:photoEncoder.bytes};
   const graph={};
   const node=(id,class_type,inputs)=>{
     graph[id]={class_type,inputs};
@@ -114,7 +124,7 @@ function compile(source,mdmzResolution,mdmzPrompt){
     const fill=node(1102,'RepeatImageBatch',{image:last,amount:spec.h3Padding});
     guide=node(1103,'ImageBatch',{image1:guide,image2:fill});
   }
-  let prompt=node(910,'PrimitiveStringMultiline',{value:mdmzPrompt||defaultPrompt});
+  let prompt=photoPrompt(node,photo,hasAudio);
   for(const [id,regex_pattern,replace,case_insensitive,multiline,dotall,count] of rules){
     prompt=node(id,'RegexReplace',{string:prompt,regex_pattern,replace,case_insensitive,multiline,dotall,count});
   }
@@ -142,18 +152,19 @@ function compile(source,mdmzResolution,mdmzPrompt){
   return {spec,graph};
 }
 
-export function mdmzQuote(staged,mdmzResolution,mdmzPrompt=''){
+export function mdmzQuote(staged,mdmzResolution,manualPrompt){
+  if(manualPrompt!==undefined)throw invalid('MDMZ membuat prompt otomatis dari foto. Muat ulang halaman.');
   // Verify the shared upload plan against its compiler. Only source metadata is used.
   textureDelivery(staged.graph,staged.spec);
-  const plan=compile(staged.spec,mdmzResolution,mdmzPrompt);
+  const plan=compile(staged.spec,mdmzResolution);
   for(const key of ['inputBytes','photoName','videoName'])
     if(staged.spec[key]!==undefined)plan.spec[key]=staged.spec[key];
   return plan;
 }
 
 export function mdmzDelivery(graph,spec,smallGpu=false){
-  const expected=compile(spec,spec.mdmzResolution,spec.mdmzPrompt);
-  if(['originalE','visualProfile','sceneGuide','motionGuide','anchorFrame','samBytes','nativeResolution']
+  const expected=compile(spec,spec.mdmzResolution);
+  if(['mdmzPrompt','originalE','visualProfile','sceneGuide','motionGuide','anchorFrame','samBytes','nativeResolution']
       .some(key=>spec[key]!==undefined)||
       Object.entries(expected.spec).some(([key,v])=>!equal(spec[key],v))||!equal(graph,expected.graph))
     throw invalid('Graf atau pengaturan MDMZ berubah. Cari GPU lagi.');

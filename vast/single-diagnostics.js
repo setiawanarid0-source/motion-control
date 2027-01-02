@@ -1,12 +1,12 @@
 // Owner-only evidence from one traced E lease. Never store raw messages,
 // prompts, tensors, paths, URLs or arbitrary fields supplied by a worker.
-import {mdmzProfile,mdmzRevision} from './mdmz.js';
+import {mdmzSpec} from './mdmz.js';
 import {singleProfile, singleRevision, fullSingleRevision} from './single-e.js';
 
 export const tracedE=job=>[singleRevision,fullSingleRevision].includes(job.spec?.revision) &&
   job.spec.eProfile===singleProfile && job.spec.h3Segments===1;
 
-const tracedMdmz=job=>job.spec?.revision===mdmzRevision && job.spec.eProfile===mdmzProfile && job.spec.h3Segments===1;
+const tracedMdmz=job=>mdmzSpec(job.spec) && job.spec.h3Segments===1;
 const set=s=>new Set(s.split(/\s+/));
 const kinds=set('BasicGuider CheckpointLoaderSimple CLIPTextEncode EmptyImage GetImageSize ImageCompositeMasked ImageInvert ImageScaleToTotalPixels PrimitiveFloat PrimitiveStringMultiline RegexReplace SAM3_Detect UnloadAllModels VantaMdmzVideo BasicScheduler CFGGuider CLIPLoader ImageBatch ImageCrop ImageFromBatch ImagePadForOutpaint ImageScale KSamplerSelect LTXVSeparateAVLatent LoadImage LoraLoader MathExpression|pysssss MiniMaxH3AddGuide MiniMaxH3ReferenceToVideo MiniMaxH3SigmaShift ModelAttentionBackend RandomNoise RepeatImageBatch SamplerCustomAdvanced StringConcatenate TextGenerate UNETLoader VAEDecode VAELoader VHS_LoadAudioUpload VantaEContext124 VantaEGuide VantaEPhoto VantaRifeEncode VantaStoreSegment');
 const ports=set('case_insensitive ckpt_name color conditioning count destination dotall individual_masks mask megapixels multiline ref_images.ref_image_0 ref_videos.ref_video_0 ref_audios.ref_audio_0 refine_iterations regex_pattern replace resize_source resolution_steps source string text threshold value amount attention audio audio_vae av_latent batch_index batch_size bottom cfg clip clip_name crf crop custom_height custom_width delimiter denoise device duration expression feathering force_rate format frame_count frame_idx frame_load_cap frames guider height image image1 image2 images latent latent_image left length lora_name max_length model model_name mtp negative next_start noise noise_seed output_frames positive prompt ref_image_size ref_images.ref_image_1 ref_video_audios.ref_video_audio_1 ref_videos.ref_video_1 right sampler sampler_name samples sampling_mode scheduler segments select_every_nth shift_audio shift_video sigmas single_segment skip_first_frames start_frame start_time steps strength_clip strength_model string_a string_b thinking top type unet_name upscale_method use_default_template vae vae_name video weight_dtype width x y');

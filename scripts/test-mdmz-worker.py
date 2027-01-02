@@ -19,7 +19,7 @@ with patch.dict(sys.modules, requests=Mock()):
 
 
 def manifest():
-    return {'spec': {'revision': 'mdmz-h3-v1.1+vast-rife60.1', 'eProfile': 'mdmz-v1',
+    return {'spec': {'revision': 'mdmz-h3-v1.2+vast-rife60.1', 'eProfile': 'mdmz-v1',
                      'directE': True, 'h3Segments': 1, 'frames': 360, 'hasAudio': True,
                      'photoWidth': 720, 'photoHeight': 1280},
             'memoryProfile': True, 'graph': {}, 'photo': {'convertToSrgb': True}}

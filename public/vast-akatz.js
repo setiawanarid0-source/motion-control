@@ -17,21 +17,19 @@
   const usesSingle=job=>[...tracedVersions,'akatz-v1.5-texture-e-single.3+vast-rife60.1','akatz-v1.5-relay-e-single.2+vast-rife60.1','akatz-v1.5-texture-e-single.1+vast-rife60.1'].includes(job?.spec?.revision) &&
     job.spec.eProfile==='e-single-1' && job.spec.h3Segments===1;
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
-  const mdmzVersion='mdmz-h3-v1.1+vast-rife60.1';
-  const usesMdmz=job=>job?.spec?.revision===mdmzVersion && job.spec.eProfile==='mdmz-v1' &&
+  const mdmzVersion='mdmz-h3-v1.2+vast-rife60.1';
+  const mdmzPromptMode='qwen-photo-v1';
+  const usesMdmz=job=>[mdmzVersion,'mdmz-h3-v1.1+vast-rife60.1'].includes(job?.spec?.revision) && job.spec.eProfile==='mdmz-v1' &&
     job.spec.h3Segments===1 && [720,1080].includes(job.spec.mdmzResolution);
   const hasTrace=job=>tracedVersions.includes(job.spec.revision) || usesMdmz(job);
   const mdmzTitle='MDMZ · H3 Character Swap v1';
   let mdmz=false;
   const resolution=()=>Number(el('MdmzResolution').value);
-  const promptText=()=>el('MdmzPrompt').value.trim();
   function restoreMdmz(settings){
     el('MdmzResolution').value=settings.mdmzResolution===720?'720':'1080';
-    el('MdmzPrompt').value=settings.mdmzPrompt || '';
-    el('MdmzText').open=!!settings.mdmzPrompt;
   }
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
-  const currentMotion=job=>usesMdmz(job)||Boolean(job.started && usesNative(job))||(usesSingle(job)&&(job.started||job.spec.revision===singleVersion))||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const currentMotion=job=>(usesMdmz(job) && (job.started || job.spec.revision===mdmzVersion))||Boolean(job.started && usesNative(job))||(usesSingle(job)&&(job.started||job.spec.revision===singleVersion))||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
@@ -48,10 +46,10 @@
     const seconds=el('PoseTime').valueAsNumber;
     return seconds>=0?Math.floor(seconds*24):null;
   }
-  const guideTerms=()=>mdmz?{mdmzResolution:resolution(),mdmzPrompt:promptText()}:photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
+  const guideTerms=()=>mdmz?{mdmzResolution:resolution(),mdmzPromptMode}:photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
   const guideMatches=job=>mdmz || usesMdmz(job)?
-    mdmz && usesMdmz(job) && job.spec.mdmzResolution===resolution() &&
-      Math.min(job.spec.width,job.spec.height)===resolution() && (job.spec.mdmzPrompt??'')===promptText():
+    mdmz && usesMdmz(job) && job.spec.revision===mdmzVersion && job.spec.mdmzResolution===resolution() &&
+      Math.min(job.spec.width,job.spec.height)===resolution() && job.spec.mdmzPromptMode===mdmzPromptMode && job.spec.mdmzPrompt===undefined:
     usesSingle(job)?photoMotion()==='single':usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
     usesMotionTrial(job)
     ?photoMotion()==='motion' && job.spec.visualProfile==='e-visual-1'
@@ -269,7 +267,6 @@
     el('Minutes').disabled=busy;
     el('Guide').disabled=busy || mdmz;
     el('MdmzResolution').disabled=busy || !mdmz;
-    el('MdmzPrompt').disabled=busy || !mdmz;
     el('PoseTime').disabled=busy;
   }
   function pairs(list,rows) {
@@ -422,7 +419,7 @@
         ...(job.spec.nativeWidth?[['Kanvas H3',job.spec.nativeWidth+' × '+job.spec.nativeHeight+' · 24 FPS']]:[]),
         ['Subjek',motionClip(job)?'Tampilan dari foto · panduan gerak tanpa gambar asli video':usesMotionTrial(job)?'Tampilan dari foto · bentuk dan gerak dari video':'Foto · gerak, mimik dan kamera langsung dari video'],
         ...(usesMdmz(job)?[['Proses H3','1 segmen · 20 langkah · '+job.spec.frames+' frame gerakan'],
-          ['Latar dan cahaya','Foto referensi'],['Prompt H3',job.spec.mdmzPrompt?'Teks khusus':'Bawaan MDMZ']]:
+          ['Latar dan cahaya','Foto referensi'],['Prompt H3',job.spec.mdmzPromptMode===mdmzPromptMode?'Otomatis dari foto · Qwen 3.5 9B':job.spec.mdmzPrompt?'Teks khusus':'Bawaan MDMZ']]:
         usesSingle(job)?[['Proses H3','1 segmen · 8 langkah · '+job.spec.frames+' frame gerakan'],
           ['Patokan pose','Foto pada frame pertama'],
           ...(['photo-scene-v2','photo-scene-workflow-v1'].includes(job.spec.sceneGuide)?[['Latar panduan','Foto referensi di seluruh durasi']]:[]),
@@ -647,7 +644,6 @@
     rememberLease();
     clearQuote();
   });
-  el('MdmzPrompt').addEventListener('input',()=>{if(mdmz)clearQuote();});
   el('Minutes').addEventListener('input',()=>{
     rememberLease();
     clearQuote();
@@ -657,14 +653,6 @@
     if((!mdmz && !el('Guide').value) || !selected || busy || !ready || (!savedSource && (!photo || !video)))return;
     if(mdmz){
       if(![720,1080].includes(resolution()))return message('Feedback','Pilih resolusi 720p atau 1080p.',true);
-      const prompt=promptText();
-      const subject=prompt.search(/^[ \t>*_`#]*subject[ _]definitions[ \t*_`]*:/im);
-      const retention=prompt.search(/^[ \t>*_`#]*retention[ _]analysis[ \t*_`]*:/im);
-      if(prompt && (prompt.length>16000 || subject<0 || retention<=subject)){
-        el('MdmzText').open=true;
-        el('MdmzPrompt').focus();
-        return message('Feedback','Gunakan prompt H3 lengkap dengan subject_definitions dan retention_analysis, maksimal 16.000 karakter. Kosongkan untuk memakai prompt bawaan.',true);
-      }
     }
     if(photoMotion()==='fl2va' && (!Number.isSafeInteger(poseFrame()) ||
         (savedSource?.durationFromFrames && poseFrame()>=Math.round(videoDuration*24)))){
@@ -1208,7 +1196,6 @@
           return showQuote(null,'Waktu sewa atau referensi berubah. Cari GPU lagi.');
         useMeasuredDuration(found.spec.duration);
         if(mdmz && usesMdmz(found)){
-          // Restore prompt text from an authenticated quote only, never from sessionStorage.
           restoreMdmz(found.spec);
           rememberLease();
         }

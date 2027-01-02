@@ -3,7 +3,7 @@ import path from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {bad} from './jobs.js';
 
-import {mdmzRevision} from './mdmz.js';
+import {mdmzSpec} from './mdmz.js';
 import {sceneVersion} from './single-e.js';
 import {fl2vaMotion} from './fl2va.js';
 
@@ -14,7 +14,7 @@ function required(manifest,version){
   const names=[...core];
   // Version 1 leases continue to serve exactly the files frozen at rent.
   if(version===2 && (manifest.spec?.originalE || manifest.spec?.eProfile==='e-fl2va-1'))names.push('workflow_inputs.py');
-  if(manifest.spec?.revision===mdmzRevision)names.push('mdmz_nodes.py','workflow_inputs.py');
+  if(mdmzSpec(manifest.spec))names.push('mdmz_nodes.py','workflow_inputs.py');
   if(manifest.spec?.sceneGuide===sceneVersion)names.push('workflow_guide.py','single_scene.py');
   if(manifest.spec?.motionGuide===fl2vaMotion)names.push('workflow_guide.py','fl2va_guide.py');
   if(manifest.photo?.convertToSrgb)names.push('h3-reference-color.py');
