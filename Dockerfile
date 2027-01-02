@@ -9,6 +9,10 @@ RUN /opt/vanta-face/bin/python /opt/vanta-face/install-e60-models.py
 WORKDIR /app
 COPY package*.json ./
 RUN npm install --omit=dev --no-audit --no-fund
+# Resolve pinned MDMZ 469 sources at build time, before any GPU rental.
+COPY vast/runtime/deps.json ./vast/runtime/deps.json
+COPY vast/mdmz-469-sources.mjs ./vast/
+RUN node --input-type=module -e "import {stageSources} from './vast/mdmz-469-sources.mjs'; await stageSources()"
 COPY . .
 RUN gzip -dk camera-engine/camera_motion.py.gz
 ENV PYTHONUNBUFFERED=1

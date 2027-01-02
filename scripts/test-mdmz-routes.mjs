@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {randomUUID} from 'node:crypto';
+import {randomUUID,createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -11,11 +11,26 @@ import {offerInfo} from '../vast/provider.js';
 import {texturePlan} from '../vast/original-e.js';
 import {mdmzQuote,mdmzModels,mdmzDelivery,mdmzPromptMode,previousMdmzRevision} from '../vast/mdmz.js';
 import {optimizedQuote,optimizedDelivery,optimizedMdmz} from '../vast/mdmz-469.js';
+import {pins,sourcePack} from '../vast/mdmz-469-sources.mjs';
 import {currentMarket,createVastJobs} from '../vast/jobs.js';
 import {checkpoint,failureSummary} from '../vast/single-diagnostics.js';
 
 test('MDMZ pre-render supervisor and system tool isolation',()=>{
   execFileSync('python3',['-B','scripts/test-mdmz-setup.py'],{timeout:30000});
+});
+
+test('MDMZ 469 release archives match all worker repositories, revisions and checksums',()=>{
+  const {repos}=JSON.parse(fs.readFileSync('vast/runtime/deps.json'));
+  const workerPins=execFileSync('python3',['-B','-c',`
+import json, sys
+from unittest.mock import Mock
+sys.modules['requests'] = Mock()
+from vast import worker
+job = {'spec': {'revision': 'mdmz-h3-469-v1+vast-rife60.1', 'eProfile': 'mdmz-469-v1', 'h3Segments': 1}}
+names = ['ComfyUI', *worker.node_repos(job)]
+print(json.dumps([[name, *worker.REPOS[name], worker.ARCHIVES[worker.REPOS[name][1]]] for name in names]))
+`],{encoding:'utf8'});
+  assert.deepEqual(pins.map(([name,,sha])=>[name,...repos[name],sha]),JSON.parse(workerPins));
 });
 
 test('Comfy CPU fixture is the production 720p graph, with unmodified handoff to RIFE',()=>{
@@ -152,7 +167,9 @@ for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+r
     rent:async (_o,_l,_url,bearer)=>{orders++;token=bearer;return 123;}
   };
   const storage={ready:true,verify:async f=>f};
-  const start=()=>createVastStudio({dataDir:root,env:{VANTA_VAST_ORIGIN:'https://example.org'},
+  const bodies=pins.map(([name])=>Buffer.from(name));
+  const mdmzPack=sourcePack(root,bodies.map((b,i)=>[pins[i][0],b.length,createHash('sha256').update(b).digest('hex')]));
+  const start=()=>createVastStudio({dataDir:root,mdmzPack,env:{VANTA_VAST_ORIGIN:'https://example.org'},
     provider,media:storage,results:storage,watch:false,encrypt:String,decrypt:String,
     callbackRequest:(url,opts)=>fetch(base+'/w/'+new URL(url).pathname.split('/').slice(-2).join('/'),opts)});
   let studio=start();
@@ -196,13 +213,44 @@ for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+r
     for(const refreshOnly of [true,false])assert.ok([400,409].includes((await order({...patch,refreshOnly})).status));
   }
   assert.equal(orders,0);
+  const optimized=mode==='mdmz469';
+  if(optimized){
+    const blocked=async reason=>{
+      const r=await order({});
+      assert.equal(r.status,503);
+      assert.equal((await r.json()).error,'GPU belum disewa. Paket '+reason+' untuk MDMZ Optimasi 469.');
+      assert.equal(orders,0);
+      assert.equal(studio.jobs.get(q.id).state,'quoted');
+    };
+    for(const [i,sha] of mdmzPack.digests.entries()){
+      const file=mdmzPack.file(sha);
+      const label=pins[i][0].split('/').at(-1);
+      await blocked(label+' tidak ditemukan');
+      fs.writeFileSync(file,Buffer.alloc(0));
+      await blocked(label+' tidak lengkap');
+      fs.writeFileSync(file,Buffer.alloc(bodies[i].length));
+      await blocked(label+' gagal verifikasi isi');
+      fs.writeFileSync(file,bodies[i]);
+    }
+  }
   const accepted=await order({});
   assert.equal(accepted.status,202,await accepted.text());
   assert.equal(orders,1);
   const read=name=>fetch(base+'/w/'+q.id+'/'+name,{headers:{Authorization:'Bearer '+token}});
   const m=await (await read('manifest')).json();
   assert.deepEqual(m.models,mdmzModels);
-  const optimized=mode==='mdmz469';
+  assert.deepEqual(m.mdmz469Sources,optimized?mdmzPack.digests:undefined);
+  const resource='source-469/'+mdmzPack.digests[0];
+  assert.equal((await fetch(base+'/w/'+q.id+'/'+resource)).status,403);
+  assert.equal((await read('source-469/'+'f'.repeat(64))).status,404);
+  for(const [i,sha] of mdmzPack.digests.entries()){
+    const response=await read('source-469/'+sha);
+    assert.equal(response.status,optimized?200:404);
+    if(optimized){
+      assert.match(response.headers.get('cache-control'),/no-store/);
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()),bodies[i]);
+    }
+  }
   const expected=optimized?optimizedDelivery(optimizedQuote(staged,res).graph,q.spec):
     mdmzDelivery(mdmzQuote(staged,res).graph,q.spec);
   assert.deepEqual(m.graph,expected);
@@ -224,6 +272,7 @@ for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+r
   assert.equal(resumed.deadline,before.deadline);
   assert.equal(resumed.instance,before.instance);
   assert.deepEqual(await (await read('manifest')).json(),m);
+  assert.equal((await read(resource)).status,optimized?200:404);
   assert.equal((await read('mdmz_469.py')).status,optimized?200:404);
   studio.jobs.event(resumed,'render','',{value:4,max:20,segment:1,segments:1});
   assert.equal(resumed.progress.value,4);

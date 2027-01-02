@@ -518,8 +518,8 @@ def source_timeout():
     return f'batas waktu unduhan {SOURCE_SECONDS} dtk'
 
 
-def fetch_source(name, kind, deadline, stop):
-    # Private temporary file per transport. No media, job headers or redirects.
+def fetch_source(name, kind, deadline, stop, *, packaged=False):
+    # One temporary file per transport. Never send job headers to a public host.
     repo, ref = REPOS[name]
     pin = (ARCHIVES if kind == 'tar.gz' else SOURCE_ZIP).get(ref)
     if not pin:
@@ -527,9 +527,18 @@ def fetch_source(name, kind, deadline, stop):
     data = tempfile.TemporaryFile(dir=WORK)
     try:
         sha = hashlib.sha256()
-        url = f'https://codeload.github.com/{repo}/{kind}/{ref}'
+        options = {}
+        timeout = (8, 20)
+        if packaged:
+            # Only the fixed, authenticated job origin may receive this header.
+            # Never follow redirects, including to a different archive host.
+            url = REMOTE + '/source-469/' + pin
+            options['headers'] = {**HEADERS, 'Accept-Encoding': 'identity'}
+            timeout = (6, 12)
+        else:
+            url = f'https://codeload.github.com/{repo}/{kind}/{ref}'
         check_setup()
-        with requests.get(url, stream=True, allow_redirects=False, timeout=(8, 20)) as r:
+        with requests.get(url, stream=True, allow_redirects=False, timeout=timeout, **options) as r:
             if r.status_code != 200:
                 raise SourceError(f'HTTP {int(r.status_code)}')
             for chunk in r.iter_content(2**18):
@@ -537,13 +546,13 @@ def fetch_source(name, kind, deadline, stop):
                 if stop.is_set():
                     raise concurrent.futures.CancelledError()
                 if time.monotonic() >= deadline:
-                    raise SourceError(source_timeout())
+                    raise SourceError('batas waktu paket Vanta' if packaged else source_timeout())
                 if data.tell() + len(chunk) > SOURCE_LIMIT:
                     raise SourceError('ukuran melebihi 128 MiB')
                 sha.update(chunk)
                 data.write(chunk)
         if time.monotonic() >= deadline:
-            raise SourceError(source_timeout())
+            raise SourceError('batas waktu paket Vanta' if packaged else source_timeout())
         if not data.tell():
             raise SourceError('unduhan kosong')
         if sha.hexdigest() != pin:
@@ -653,6 +662,40 @@ def recover_comfy(path):
         for future in pending:
             future.add_done_callback(discard)
         pool.shutdown(wait=False, cancel_futures=True)
+
+
+def install_469_source(name):
+    """Only MDMZ 469. The release already contains these exact source trees."""
+    check_setup()
+    path = WORK / name
+    label = path.name
+    errors = (requests.RequestException, ValueError, OSError, tarfile.TarError, EOFError, zlib.error)
+    try:
+        data = fetch_source(name, 'tar.gz', time.monotonic() + 25, threading.Event(), packaged=True)
+    except errors as primary:
+        check_setup()
+        reason = install_reason(primary)
+        if ((isinstance(primary, OSError) and primary.errno in (errno.ENOSPC, errno.EACCES, errno.EROFS, errno.EIO))
+                or reason in ('HTTP 401', 'HTTP 403', 'HTTP 410')):
+            raise InstallError(f'Paket Vanta {label} tidak tersedia ({reason}).') from None
+        # The public fallback sees neither the worker token nor the job URL.
+        # Use the existing verified archives directly, without two Git stalls.
+        start_stage('archive')
+        try:
+            if name == 'ComfyUI':
+                recover_comfy(path)
+            else:
+                archive_source(name, path)
+        except errors as backup:
+            raise InstallError(f'Pengambilan {label} gagal dari paket Vanta ({reason}) '
+                               f'dan arsip resmi ({install_reason(backup)}).') from None
+        return
+    # Do not overlay another archive after an extraction or disk error.
+    with data:
+        try:
+            unpack_source(name, path, data, 'tar.gz')
+        except errors as error:
+            raise InstallError(f'Ekstraksi paket Vanta {label} gagal ({install_reason(error)}).') from None
 
 
 def clone(name, *, zip_backup=False):
@@ -970,7 +1013,9 @@ def prepare_tools(manifest, *, tools_verified=False):
         install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest) or mdmz(manifest))
     start_stage('source')
     spec = manifest.get('spec', {})
-    if mdmz(manifest) or (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
+    if mdmz469(manifest):
+        install_469_source('ComfyUI')
+    elif mdmz(manifest) or (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
                           and spec.get('h3Segments') == 1):
         clone('ComfyUI', zip_backup=True)
     else:
@@ -1325,8 +1370,9 @@ def _setup(manifest):
         else:
             prepare_tools(manifest)
         check_setup()
+        loader = install_469_source if mdmz469(manifest) else clone
         for checkout in concurrent.futures.as_completed(
-                [sources.submit(clone, name) for name in node_repos(manifest)]):
+                [sources.submit(loader, name) for name in node_repos(manifest)]):
             checkout.result()
         install_part = 'packages'
         try:
