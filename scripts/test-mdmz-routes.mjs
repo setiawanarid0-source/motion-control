@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID} from 'node:crypto';
+import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,13 +10,128 @@ import {createVastStudio} from '../vast/routes.js';
 import {offerInfo} from '../vast/provider.js';
 import {texturePlan} from '../vast/original-e.js';
 import {mdmzQuote,mdmzModels,mdmzDelivery,mdmzPromptMode,previousMdmzRevision} from '../vast/mdmz.js';
-import {currentMarket} from '../vast/jobs.js';
+import {currentMarket,createVastJobs} from '../vast/jobs.js';
 import {checkpoint,failureSummary} from '../vast/single-diagnostics.js';
+
+test('MDMZ pre-render supervisor and system tool isolation',()=>{
+  execFileSync('python3',['-B','scripts/test-mdmz-setup.py'],{timeout:30000});
+});
 
 test('Comfy CPU fixture is the production 720p graph, with unmodified handoff to RIFE',()=>{
   const staged=texturePlan({photoWidth:72,photoHeight:128,sourceWidth:96,sourceHeight:128,frames:24,hasAudio:true});
   const fixture=JSON.parse(fs.readFileSync('vast/runtime/mdmz-check.json'));
   assert.deepEqual({...mdmzQuote(staged,720),models:mdmzModels.map(m=>m.path),memoryProfile:'e3-disk-rife-v1'},fixture);
+});
+
+// Replay the pre-render protocol only. A fake clock and a closed provider
+// mean no account, instance, model or external endpoint is needed.
+function setupLease(t,res=720) {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mdmz-prep-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const staged=texturePlan({photoWidth:720,photoHeight:1280,sourceWidth:478,sourceHeight:854,frames:175,hasAudio:true});
+  const {spec,graph}=res?mdmzQuote(staged,res):staged;
+  let now=2_000_000,releases=0;
+  const instance={id:7,actual_status:'exited',status_msg:'PRIVATE https://private.invalid/secret'};
+  const config={dir,clock:()=>now,provider:{listLabel:async()=>[instance],
+    destroy:async id=>{assert.equal(id,7);releases++;}}};
+  const jobs=createVastJobs(config);
+  const j=jobs.createQuote({spec,graph,offer:{gpuCount:1},maxMinutes:60});
+  instance.label=j.label;
+  jobs.save(j,{started:now,deadline:now+3600000,state:'boot',monitorWorker:true,instance:7});
+  const advance=ms=>{now+=ms;};
+  jobs.startup(j,'fetch');
+  jobs.event(j,'setup');
+  for(const code of ['packages','apt-index','apt-download','apt-install'])jobs.startup(j,code);
+  advance(5800);
+  jobs.heartbeat(j,{bytes:123,done:0,cached:0,total:7,resources:{ramMiB:1200,freeDiskMiB:90000}});
+  return {j,jobs,advance,instance,releases:()=>releases,restore:()=>{
+    const restored=createVastJobs(config);
+    return restored.publicJob(restored.get(j.id));
+  }};
+}
+
+for(const res of [720,1080])test('MDMZ '+res+'p persists last setup evidence across an abrupt container exit',async t=>{
+  const {jobs,j,advance,restore,releases}=setupLease(t,res);
+  advance(115938);
+  await jobs.reconcile(j);
+  await jobs.reconcile(j);
+  const result=restore();
+  assert.equal(releases(),1);
+  assert.equal(result.state,'failed');
+  assert.equal(result.startup.failure.stage,'apt-install');
+  assert.equal(result.startup.failure.reason,'exited');
+  assert.equal(result.startup.failure.silenceSec,115);
+  assert.equal(result.startup.failure.freeDiskMiB,90000);
+  assert.match(result.error,/Memasang alat sistem/);
+  assert.match(result.error,/exited/);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private\.invalid|out of memory|SIGKILL/i);
+  assert(!result.diagnostics);
+});
+
+test('MDMZ separates an exit code from a confirmed OOM, and tolerates a stale host status',async t=>{
+  for(const killed of [false,true]){
+    const {jobs,j,instance,advance,restore,releases}=setupLease(t);
+    instance.status_msg='exited with code 137 '+(killed?'OOMKilled: true':'OOMKilled: false')+' PRIVATE';
+    advance(55000);
+    await jobs.reconcile(j);
+    assert.equal(releases(),0);
+    advance(65000);
+    await jobs.reconcile(j);
+    const result=restore();
+    assert.equal(result.startup.failure.exitCode,137);
+    assert.equal(!!result.startup.failure.oomKilled,killed);
+    assert.equal(/OOM/.test(result.error),killed);
+    assert(!JSON.stringify(result).includes('PRIVATE'));
+  }
+});
+
+test('A known setup failure survives a late callback and precedes release',async t=>{
+  const {jobs,j,restore,releases}=setupLease(t);
+  jobs.event(j,'failed','Proses persiapan berhenti.',{setupFault:{kind:'process',signal:9,oomDelta:0,
+    secret:'PRIVATE',exitCode:9999}});
+  jobs.event(j,'failed','PRIVATE');
+  jobs.startup(j,'models');
+  jobs.cancel(j);
+  assert.equal(restore().startup.failure.signal,9);
+  assert.equal(releases(),0);
+  await jobs.reconcile(j);
+  assert.equal(releases(),1);
+  const result=restore();
+  assert.equal(result.startup.failure.stage,'apt-install');
+  assert.match(result.error,/SIGKILL/);
+  assert.doesNotMatch(JSON.stringify(result.startup.failure),/PRIVATE|exitCode|oomKilled/);
+});
+
+test('MDMZ owner receives an actionable model error without raw provider or worker fields',async t=>{
+  const {jobs,j,restore}=setupLease(t);
+  jobs.startup(j,'models');
+  jobs.event(j,'failed','Gagal saat unduhan model.',{setupFault:{kind:'model',model:6,problem:'http',http:503,
+    details:'PRIVATE',endpoint:'https://private.invalid'}});
+  await jobs.reconcile(j);
+  const result=restore();
+  assert.match(result.error,/Model ke-6.*HTTP 503/);
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|private\.invalid/);
+});
+
+test('MDMZ setup records silence without inventing a provider exit',async t=>{
+  const {jobs,j,advance,restore}=setupLease(t);
+  advance(300000);
+  await jobs.reconcile(j);
+  assert.equal(restore().startup.failure.reason,'silent');
+  assert.doesNotMatch(restore().error,/exited|SIGKILL/);
+});
+
+test('No setup diagnostics on cancellation, after execution starts or on E',async t=>{
+  for(const what of ['owner','render','E']){
+    const {jobs,j,advance,restore}=setupLease(t,what==='E'?0:720);
+    if(what==='owner')jobs.cancel(j);
+    if(what==='render')jobs.event(j,'render');
+    advance(115938);
+    await jobs.reconcile(j);
+    const result=restore();
+    assert(!result.startup.failure);
+    if(what!=='owner')assert.equal(result.error,'Program pada mesin Vast.ai berhenti. Vanta meminta pelepasan GPU.');
+  }
 });
 
 for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact approved mode and prompt',async t=>{

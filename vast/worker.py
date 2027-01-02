@@ -94,6 +94,8 @@ _stats = {}
 # A worker process runs exactly one job. Only the setup coordinator sets
 # this signal, after it has selected the original failure to report.
 _setup_cancel = threading.Event()
+# The MDMZ child owns the regular heartbeat only while it prepares the host.
+_mdmz_child_active = threading.Event()
 
 
 def check_setup():
@@ -207,6 +209,9 @@ def memory_samples():
 def report_connection(stop):
     # Keep slow model downloads and long GPU kernels distinct from a dead worker.
     while not stop.is_set():
+        if _mdmz_child_active.is_set():
+            stop.wait(1)
+            continue
         try:
             report = stats()
             if _memory_high:
@@ -940,6 +945,10 @@ def install_system_tools(recover):
                     continue
             raise InstallError(f'{phase} gagal ({reason}).') from None
 
+    verify_system_tools()
+
+
+def verify_system_tools():
     start_stage('apt-check')
     for tool in SYSTEM_TOOLS:
         if not shutil.which(tool):
@@ -948,9 +957,9 @@ def install_system_tools(recover):
         install_command(f'Pemeriksaan alat sistem {tool}', [tool, flag], 10)
 
 
-def prepare_tools(manifest):
+def prepare_tools(manifest, *, tools_verified=False):
     # Run alongside model downloads. Install tools only when absent.
-    if not all(shutil.which(p) for p in SYSTEM_TOOLS):
+    if not tools_verified and not all(shutil.which(p) for p in SYSTEM_TOOLS):
         install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest) or mdmz(manifest))
     start_stage('source')
     spec = manifest.get('spec', {})
@@ -1160,6 +1169,119 @@ def setup(manifest):
         _setup_cancel.clear()
 
 
+def mdmz_tools():
+    # Finish the single dpkg transaction before any multi-GB writes. A
+    # preinstalled executable can still lack a required shared library.
+    if all(shutil.which(p) for p in SYSTEM_TOOLS):
+        verify_system_tools()
+    else:
+        install_system_tools(True)
+
+
+def mdmz_fault(kind, exc):
+    """Send categories, never command lines, stderr, URLs or paths."""
+    fault = {'kind': kind}
+    cause = (exc.__cause__ or exc.__context__ or exc) if isinstance(exc, InstallError) else exc
+    if isinstance(cause, subprocess.CalledProcessError):
+        code = cause.returncode
+        fault['signal' if code < 0 else 'exitCode'] = abs(code)
+    http = getattr(getattr(cause, 'response', None), 'status_code', None)
+    if isinstance(http, int) and 400 <= http <= 599:
+        fault.update(http=http, problem='http')
+    elif isinstance(cause, (subprocess.TimeoutExpired, TimeoutError)):
+        fault['problem'] = 'timeout'
+    elif isinstance(cause, OSError) and cause.errno in (errno.ENOSPC, errno.EROFS, errno.EIO, errno.EACCES):
+        fault['problem'] = {errno.ENOSPC:'disk', errno.EROFS:'readonly',
+                            errno.EIO:'io', errno.EACCES:'denied'}[cause.errno]
+    elif isinstance(cause, ValueError) and 'checksum' in str(cause).lower():
+        fault['problem'] = 'checksum'
+    elif isinstance(exc, InstallError):
+        for term, problem in (('disk penuh','disk'), ('tidak dapat ditulis','readonly'), ('sedang dipakai','lock'),
+                              ('sebelumnya terputus','interrupted'), ('belum lengkap','missing'),
+                              ('batas waktu','timeout'), ('arsip','archive'), ('koneksi','network')):
+            if term in str(exc).lower():
+                fault['problem'] = problem
+                break
+    elif isinstance(cause, requests.RequestException):
+        fault['problem'] = 'network'
+    return fault
+
+
+def mdmz_fail(message, fault):
+    err = InstallError(message)
+    err.fault = fault
+    err.reported = event('failed', message, progress={'setupFault': fault}) is True
+    return err
+
+
+def mdmz_setup_child(reply):
+    # Manifest in stdin, never in process arguments. Only the parent can
+    # create the render marker, start ComfyUI or submit the prompt.
+    global _resources
+    manifest = json.load(sys.stdin)
+    if not mdmz(manifest):
+        raise ValueError('Mode persiapan tidak sesuai.')
+    _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
+    stop = threading.Event()
+
+    def report():
+        if not stop.wait(20):
+            report_connection(stop)
+
+    threading.Thread(target=report, daemon=True).start()
+    try:
+        setup(manifest)
+        result = {'ready': True, 'stats': stats()}
+    except InstallError as exc:
+        result = {'reported': exc.reported, 'message': str(exc)[:380],
+                  'fault': getattr(exc, 'fault', {'kind':'setup'})}
+    except Exception as exc:
+        result = {'reported': False, 'message': 'Persiapan MDMZ gagal.', 'fault': mdmz_fault('setup', exc)}
+    finally:
+        stop.set()
+    json.dump(result, reply)
+
+
+def supervise_mdmz(manifest):
+    # An exception handler in a killed interpreter cannot report its own
+    # exit. Retain one small supervisor. Never retry dpkg or replay a lease.
+    before = oom_snapshot()
+    _mdmz_child_active.set()
+    try:
+        with tempfile.TemporaryFile() as receipt:
+            fd = receipt.fileno()
+            proc = subprocess.run([sys.executable, __file__, '--mdmz-setup', str(fd)],
+                                  input=json.dumps(manifest).encode(), pass_fds=(fd,))
+            receipt.seek(0)
+            data = receipt.read(4096)
+    except OSError as exc:
+        raise mdmz_fail('Proses persiapan MDMZ tidak dapat dijalankan.', mdmz_fault('process', exc)) from None
+    finally:
+        _mdmz_child_active.clear()
+    code = proc.returncode
+    if code:
+        fault = {'kind':'process', 'signal' if code < 0 else 'exitCode':abs(code)}
+        after = oom_snapshot()
+        if before and after and before[0] == after[0] and after[1] > before[1]:
+            fault['oomDelta'] = after[1] - before[1]
+        raise mdmz_fail('Proses persiapan MDMZ berhenti.', fault)
+    try:
+        result = json.loads(data)
+    except ValueError:
+        result = None
+    if isinstance(result, dict) and 'reported' in result:
+        exc = InstallError(result['message'])
+        exc.reported, exc.fault = result['reported'], result['fault']
+        raise exc
+    final = result.get('stats') if isinstance(result, dict) and result.get('ready') is True else None
+    if not (isinstance(final, dict) and final.get('done') == final.get('total') == len(manifest['models'])+1
+            and final.get('installMs') and final.get('modelMs')):
+        raise mdmz_fail('Konfirmasi persiapan MDMZ tidak lengkap.', {'kind':'process', 'problem':'protocol'})
+    with _stats_lock:
+        _stats.clear()
+        _stats.update(final)
+
+
 def _setup(manifest):
     event('setup')
     start_stage('packages')
@@ -1172,16 +1294,32 @@ def _setup(manifest):
         _stats.clear()
         _stats.update(bytes=0, done=0, cached=0, total=len(manifest['models'])+1)
 
+    isolated = mdmz(manifest)
+    if isolated:
+        try:
+            mdmz_tools()
+        except Exception as exc:
+            msg = str(exc) if isinstance(exc, InstallError) else 'Persiapan alat sistem MDMZ gagal.'
+            raise mdmz_fail(msg, mdmz_fault('tools', exc)) from None
+    download_started = time.monotonic() if isolated else started
+
+    install_part = 'source'
+
     def install(sources):
+        nonlocal install_part
         lock = manifest.get('packages')
         # The coordinator owns the pool. An exception must reach it before
         # waiting on optional wheels or an unrelated custom node checkout.
         packages = sources.submit(prepared_wheels, lock)
-        prepare_tools(manifest)
+        if isolated:
+            prepare_tools(manifest, tools_verified=True)
+        else:
+            prepare_tools(manifest)
         check_setup()
         for checkout in concurrent.futures.as_completed(
                 [sources.submit(clone, name) for name in node_repos(manifest)]):
             checkout.result()
+        install_part = 'packages'
         try:
             paths = packages.result()
         except (OSError, ValueError, TypeError, KeyError):
@@ -1191,12 +1329,15 @@ def _setup(manifest):
             kind = install_packages(lock, paths)
         except (OSError, subprocess.SubprocessError) as exc:
             raise InstallError(f'Pemasangan paket Python gagal ({install_reason(exc)}).') from None
+        install_part = 'cuda'
         start_stage('cuda')
         count = manifest.get('gpuCount', 1)
         try:
             run([sys.executable, '-c', 'import torch, sys; assert torch.cuda.is_available() and '
                  'torch.cuda.device_count() >= int(sys.argv[1]), "Jumlah GPU CUDA tidak sesuai dengan pesanan"', str(count)])
-        except subprocess.CalledProcessError:
+        except subprocess.CalledProcessError as exc:
+            if isolated:
+                raise InstallError('Pemeriksaan GPU atau CUDA gagal.') from exc
             start_stage('hardware')
             raise
         with _stats_lock:
@@ -1237,7 +1378,8 @@ def _setup(manifest):
                     models_pending.remove(j)
                     if not models_pending:
                         with _stats_lock:
-                            _stats['modelMs'] = elapsed()
+                            _stats['modelMs'] = (max(1, round((time.monotonic() - download_started) * 1000))
+                                                 if isolated else elapsed())
             except Exception as exc:
                 # Inform the owner before other downloads finish draining.
                 _setup_cancel.set()
@@ -1248,6 +1390,13 @@ def _setup(manifest):
                          'persiapan referensi' if j is jobs[-1] else 'unduhan model')
                 message = (str(exc) if isinstance(exc, (GuideError, InstallError))
                            else f'Gagal saat {stage} ({type(exc).__name__}).')
+                if isolated:
+                    kind = (install_part if j is jobs[0] else 'rife' if j is jobs[1] else
+                            'inputs' if j is jobs[-1] else 'model')
+                    fault = mdmz_fault(kind, exc)
+                    if kind == 'model':
+                        fault['model'] = jobs.index(j) - 1  # one-based manifest position
+                    raise mdmz_fail(message, fault) from None
                 message += ' Vanta meminta pelepasan GPU.'
                 failure = InstallError(message)
                 failure.reported = event('failed', message) is True
@@ -2221,7 +2370,10 @@ def run_job():
             raise RuntimeError('Worker sempat terputus saat render. GPU akan dilepas.')
         manifest = fetch_manifest()
         _resources = (manifest.get('gpuCount', 1), cpu_limit(manifest))
-        setup(manifest)
+        if mdmz(manifest):
+            supervise_mdmz(manifest)
+        else:
+            setup(manifest)
         requests_stats = stats()
         if requests_stats:
             try:
@@ -2246,6 +2398,10 @@ def run_job():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) == 3 and sys.argv[1] == '--mdmz-setup':
+        with os.fdopen(int(sys.argv[2]), 'w') as reply:
+            mdmz_setup_child(reply)
+        sys.exit(0)
     try:
         main()
     except Exception as exc:
@@ -2253,6 +2409,9 @@ if __name__ == '__main__':
             _trace.fail(_diagnostic_reason(str(exc), type(exc).__name__), exception=type(exc).__name__)
             title = 'MDMZ' if _trace.spec.get('eProfile') == 'mdmz-v1' else 'E Satu Segmen'
             event('failed', title + ' terhenti. Periksa catatan diagnosis di History.')
+        elif isinstance(exc, InstallError) and hasattr(exc, 'fault'):
+            if not exc.reported:
+                event('failed', str(exc), progress={'setupFault': exc.fault})
         elif not (isinstance(exc, InstallError) and exc.reported):
             event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
         sys.exit(1)
