@@ -38,7 +38,7 @@ self.addEventListener('notificationclick',event=>{
         }
       } catch { /* Open Vanta to see the current decision when offline or signed out. */ }
     }
-    const workflow=d.workflow==='vastMdmz'?'vastMdmz':'vastAkatzE3';
+    const workflow=d.workflow==='vastMdmz469'?'vastMdmz469':d.workflow==='vastMdmz'?'vastMdmz':'vastAkatzE3';
     const url=new URL('/?workflow='+workflow+'&decision='+encodeURIComponent(d.jobId),self.location.origin);
     await self.clients.openWindow(url.href);
   })());

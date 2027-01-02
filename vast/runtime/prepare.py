@@ -478,3 +478,13 @@ mdmz_env = worker.render_env(mdmz)
 mdmz_env['PYTHONPATH'] = str(worker.COMFY)
 subprocess.run([sys.executable, str(Path('check_mdmz.py').resolve()), '--cpu', *worker.memory_flags(mdmz)],
                cwd=worker.COMFY, env=mdmz_env, check=True, timeout=120)
+
+# A second process exercises the isolated sampler. Never import it for v1.
+mdmz['spec'].update(eProfile='mdmz-469-v1', revision='mdmz-h3-469-v1+vast-rife60.1')
+opt_package = worker.COMFY / 'custom_nodes' / 'vanta_mdmz469'
+opt_package.mkdir(exist_ok=True)
+shutil.copy('mdmz_469.py', opt_package / '__init__.py')
+opt_env = worker.render_env(mdmz)
+opt_env['PYTHONPATH'] = str(worker.COMFY)
+subprocess.run([sys.executable, str(Path('check_mdmz.py').resolve()), '--cpu', *worker.memory_flags(mdmz)],
+               cwd=worker.COMFY, env=opt_env, check=True, timeout=160)

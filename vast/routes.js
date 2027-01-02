@@ -1,4 +1,5 @@
-import {mdmzProfile,mdmzRevision,mdmzSpec,mdmzPromptMode,mdmzQuote,mdmzDelivery,mdmzModels} from './mdmz.js';
+import {optimizedProfile,optimizedRevision,optimizedMdmz,optimizedQuote,optimizedDelivery,anyMdmz} from './mdmz-469.js';
+import {mdmzProfile,mdmzRevision,mdmzPromptMode,mdmzQuote,mdmzDelivery,mdmzModels} from './mdmz.js';
 import {nativeProfile,nativeRevisions} from './alissonerdx-history.js';
 import express from 'express';
 import multer from 'multer';
@@ -37,8 +38,10 @@ const errorHandler = (err,req,res,next) => {
 };
 // Keep false / true on the wire for the two existing choices. An older
 // server will reject the new literal instead of renting with the wrong graph.
-const guideFor=profile=>profile===mdmzProfile?'mdmz':profile===singleProfile?'single':profile===fl2vaProfile?'fl2va':profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
+const mdmzGuide=mode=>mode==='mdmz'||mode==='mdmz469';
+const guideFor=profile=>profile===optimizedProfile?'mdmz469':profile===mdmzProfile?'mdmz':profile===singleProfile?'single':profile===fl2vaProfile?'fl2va':profile===motionTrialProfile?'motion':profile===shapeMotionProfile?'shape':profile===photoMotionProfile;
 function deliverE(graph,spec,smallGpu){
+  if(spec.revision===optimizedRevision)return optimizedDelivery(graph,spec,smallGpu);
   if(spec.revision===mdmzRevision)return mdmzDelivery(graph,spec,smallGpu);
   if(spec.revision===priorSingleRevision)return priorSingleDelivery(graph,spec,smallGpu);
   if(spec.revision===relaySingleRevision)return relaySingleDelivery(graph,spec,smallGpu);
@@ -133,7 +136,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     const compact=j.offer.memoryProfile===MEMORY_PROFILE;
     const graph=jobs.graph(j), relay=[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision);
     const legacy=j.spec.revision===legacyRevision,texture=(j.spec.revision===revision || singleRevisions.includes(j.spec.revision));
-    const mdmz=j.spec.revision===mdmzRevision;
+    const mdmz=j.spec.revision===mdmzRevision || optimizedMdmz(j.spec);
     const direct=texture||j.spec.revision===fl2vaRevision||legacy||mdmz;
     const toRun=direct?(legacy?legacyTextureDelivery:deliverE)(graph,j.spec,j.offer.compact16):relay?relayDelivery(graph,j.spec,j.offer.compact16):compact?compactGraph(graph,j.spec,j.offer.compact16):graph;
     return {revision:j.spec.revision || 'akatz-native-1080-turbo8-baseline-motion-v3+vast-rife60.2.photo-identity.1',packages,gpuCount:j.offer.gpuCount ?? 1,hostRamGiB:j.offer.ram ?? null,cpuCores:j.offer.cores ?? null,
@@ -236,7 +239,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   }
   function akatzSource(id){
     const src=jobs.source(id);
-    if(!akatzSpec(src.spec) && !mdmzSpec(src.spec))
+    if(!akatzSpec(src.spec) && !anyMdmz(src.spec))
       throw bad('Referensi dari workflow lain. Pilih foto dan video untuk Akatz.',410);
     return src;
   }
@@ -294,9 +297,9 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(body.photoMotion==='alissonerdx' || body.nativeRevision!==undefined || body.nativeResolution!==undefined)
       requireAvailableGuide({eProfile:nativeProfile});
     requireAvailableGuide(body);
-    if(body.photoMotion==='mdmz' && (body.mdmzPrompt!==undefined || body.mdmzPromptMode!==mdmzPromptMode))
+    if(mdmzGuide(body.photoMotion) && (body.mdmzPrompt!==undefined || body.mdmzPromptMode!==mdmzPromptMode))
       throw bad('MDMZ kini membuat prompt otomatis dari foto. Muat ulang halaman dan cari GPU lagi.',409);
-    if(body.photoMotion!=='mdmz' && (body.mdmzResolution!==undefined || body.mdmzPrompt!==undefined || body.mdmzPromptMode!==undefined))
+    if(!mdmzGuide(body.photoMotion) && (body.mdmzResolution!==undefined || body.mdmzPrompt!==undefined || body.mdmzPromptMode!==undefined))
       throw bad('Pengaturan MDMZ hanya tersedia untuk workflow MDMZ.',400);
   }
   owner.post('/quotes',requireReady,async(req,res)=>{
@@ -309,11 +312,11 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     // The server binds this pricing policy to a validated Akatz graph. A quote
     // never mutates a cached source or a running lease for the same reference.
     const {photoMotion}=req.body;
-    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && !['shape','motion','fl2va','single','mdmz'].includes(photoMotion))
+    if(photoMotion!==undefined && typeof photoMotion!=='boolean' && !['shape','motion','fl2va','single','mdmz','mdmz469'].includes(photoMotion))
       throw bad('Pilih panduan gerak yang tersedia.',400);
     // Only the owner can opt in at quote time. Clients cannot supply a
     // profile name or change a committed graph during a rental.
-    const profile=photoMotion==='mdmz'?mdmzProfile:env.VANTA_E_PROFILE ?? (photoMotion==='single'?singleProfile:photoMotion==='fl2va'?fl2vaProfile:photoMotion==='motion'?motionTrialProfile:
+    const profile=photoMotion==='mdmz469'?optimizedProfile:photoMotion==='mdmz'?mdmzProfile:env.VANTA_E_PROFILE ?? (photoMotion==='single'?singleProfile:photoMotion==='fl2va'?fl2vaProfile:photoMotion==='motion'?motionTrialProfile:
       photoMotion==='shape'?shapeMotionProfile:photoMotion?photoMotionProfile:'original');
     if((photoMotion!==undefined || profile===singleProfile || profile===motionTrialProfile || profile===fl2vaProfile) && photoMotion!==guideFor(profile))
       throw bad('Pilihan panduan gerak sedang tidak tersedia. Pilih mode lain.',409);
@@ -322,7 +325,8 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
     if(anchorFrame!==undefined && (profile!==fl2vaProfile || !Number.isSafeInteger(anchorFrame) ||
         anchorFrame<0 || anchorFrame>=staged.spec.frames))
       throw bad('Pilih waktu pose di dalam durasi video untuk E FL2VA.',400);
-    const {spec,graph}=profile===mdmzProfile?mdmzQuote(staged,req.body.mdmzResolution):
+    const {spec,graph}=profile===optimizedProfile?optimizedQuote(staged,req.body.mdmzResolution):
+      profile===mdmzProfile?mdmzQuote(staged,req.body.mdmzResolution):
       profile===singleProfile?singleQuote(staged):profile===fl2vaProfile?fl2vaQuote(staged,anchorFrame):
       profile===motionTrialProfile?motionQuote(staged):textureQuote(staged,profile);
     // Quotes use the staged metadata only. The input node creates
@@ -359,7 +363,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
         throw bad('Penawaran lama sudah berakhir. Cari GPU lagi untuk Akatz.',410);
       requireMarket(req);
       const guide=guideFor(selected.spec.eProfile);
-      if(guide==='mdmz' && (req.body.anchorFrame!==undefined ||
+      if(mdmzGuide(guide) && (req.body.anchorFrame!==undefined ||
           req.body.mdmzResolution!==selected.spec.mdmzResolution ||
           req.body.mdmzPromptMode!==selected.spec.mdmzPromptMode))
         throw bad('Resolusi atau prompt MDMZ berubah. Cari GPU lagi.',409);
@@ -413,7 +417,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   owner.get('/jobs',(_req,res)=>res.json({jobs:jobs.list().filter(j=>j.started || (currentMarket(j.spec) && (j.state==='quoted' || j.state==='expired'))).filter((j,index)=>index<80 || (j.started && !j.releasedAt)).map(jobs.publicJob)}));
   owner.get('/jobs/:id/video',async(req,res)=>{
     const j=owned(req);if(!j.verified)throw bad('MP4 belum diterima Vanta.',404);
-    if(req.query.download==='1')res.attachment((mdmzSpec(j.spec)?'Vanta-MDMZ-'+j.spec.mdmzResolution+'p-60fps-':nativeRevisions.includes(j.spec.revision)?'Vanta-Alissonerdx-Native-60fps-':singleRevisions.includes(j.spec.revision)?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
+    if(req.query.download==='1')res.attachment((anyMdmz(j.spec)?(optimizedMdmz(j.spec)?'Vanta-MDMZ-469-':'Vanta-MDMZ-')+j.spec.mdmzResolution+'p-60fps-':nativeRevisions.includes(j.spec.revision)?'Vanta-Alissonerdx-Native-60fps-':singleRevisions.includes(j.spec.revision)?'Vanta-E-Satu-Segmen-60fps-':j.spec.revision===fl2vaRevision?'Vanta-E-FL2VA-60fps-':[poseRevision,priorMotionRevision,photoRelayRevision,fixedRelayRevision].includes(j.spec.revision)?'Vanta-Akatz-Relay-60fps-':[revision,legacyRevision,textureRevision].includes(j.spec.revision)?'Vanta-Tekstur-E-60fps-':'Vanta-60fps-')+j.taskId+'.mp4');
     const copy=delivery.local(j);
     if(copy)return res.type('video/mp4').sendFile(copy,{cacheControl:false});
     await streamMedia(await results.open(j,req.headers.range),req,res);
@@ -453,7 +457,7 @@ export function createVastStudio({dataDir,media,results,encrypt,decrypt,env=proc
   worker.get('/:id/manifest',(req,res)=>{
     const j=req.vastJob, manifest=runtime.get(j), toRun=manifest.graph;
     // Record what was actually served to the worker, without media or prompts.
-    if(watch && j.spec.revision===mdmzRevision)console.info('Vanta MDMZ manifest',JSON.stringify({
+    if(watch && (j.spec.revision===mdmzRevision || optimizedMdmz(j.spec)))console.info('Vanta MDMZ manifest',JSON.stringify({
       job:j.id.slice(0,8),revision:j.spec.revision,resolution:j.spec.mdmzResolution,width:j.spec.width,
       height:j.spec.height,frames:j.spec.frames,padding:j.spec.h3Padding,fps:j.spec.fps}));
     if(watch && j.spec.revision===fl2vaRevision)console.info('Vanta FL2VA manifest',JSON.stringify({

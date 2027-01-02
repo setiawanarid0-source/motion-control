@@ -1,4 +1,5 @@
-import {mdmzProfile,mdmzRevision,mdmzModels} from './mdmz.js';
+import {currentMdmz} from './mdmz-469.js';
+import {mdmzModels} from './mdmz.js';
 import {startupText,workerStages} from './startup.js';
 
 // Setup and the node trace are separate. Do not infer a failed node from the
@@ -15,7 +16,7 @@ const signals={6:'SIGABRT',9:'SIGKILL',11:'SIGSEGV',15:'SIGTERM'};
 const bounded=(value,max)=>Number.isSafeInteger(value) && value>0 && value<=max;
 
 export function setupFailure(j,now,reason,{fault,status}={}){
-  if(j.spec?.revision!==mdmzRevision || j.spec.eProfile!==mdmzProfile || j.spec.h3Segments!==1 ||
+  if(!currentMdmz(j.spec) || j.spec.h3Segments!==1 ||
       !['boot','setup','renting','reconcile'].includes(j.state) || j.nodeTrace || j.verified || j.releasedAt ||
       j.startup==='ready' || j.setupFailure)return;
   const stage=workerStages.has(j.startup) || ['fetch','setup'].includes(j.startup)?j.startup:'checking';

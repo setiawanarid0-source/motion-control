@@ -707,11 +707,18 @@ def fl2va(manifest):
             and spec.get('revision') == 'akatz-v1.5-pika-fl2va.1+vast-rife60.1')
 
 
+def mdmz469(manifest):
+    spec = manifest.get('spec', {})
+    return (spec.get('eProfile') == 'mdmz-469-v1'
+            and spec.get('revision') == 'mdmz-h3-469-v1+vast-rife60.1'
+            and spec.get('h3Segments') == 1)
+
+
 def mdmz(manifest):
     spec = manifest.get('spec', {})
-    return (spec.get('eProfile') == 'mdmz-v1'
-            and spec.get('revision') == 'mdmz-h3-v1.2+vast-rife60.1'
-            and spec.get('h3Segments') == 1)
+    return mdmz469(manifest) or (spec.get('eProfile') == 'mdmz-v1'
+                                and spec.get('revision') == 'mdmz-h3-v1.2+vast-rife60.1'
+                                and spec.get('h3Segments') == 1)
 
 
 def original_e(manifest):
@@ -994,6 +1001,8 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
         if mdmz(manifest):
             download(REMOTE + '/mdmz_nodes.py', COMFY / 'custom_nodes' / 'vanta_mdmz' / '__init__.py', private=True)
+            if mdmz469(manifest):
+                download(REMOTE + '/mdmz_469.py', COMFY / 'custom_nodes' / 'vanta_mdmz469' / '__init__.py', private=True)
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         mode = guide_mode(manifest)
@@ -1467,6 +1476,8 @@ def memory_flags(manifest):
                   *(Path(name).name for name in node_repos(manifest)), 'vanta_compact']
         if mdmz(manifest):
             flags.append('vanta_mdmz')
+            if mdmz469(manifest):
+                flags.append('vanta_mdmz469')
     limits = memory_limits(manifest)
     # Leave memory reclaimable on small hosts without changing sampler quality.
     if limits and min(limits) <= 40 * 1024**3:
@@ -1539,7 +1550,7 @@ def _expected_image(key, graph, spec):
     kind = node['class_type']
     # MDMZ pads a smaller motion guide after its own aspect-aware resize.
     # Never validate those batches against E's pre-resize driver dimensions.
-    if spec.get('eProfile') == 'mdmz-v1' and kind not in ('VAEDecode', 'ImageCrop'):
+    if spec.get('eProfile') in ('mdmz-v1', 'mdmz-469-v1') and kind not in ('VAEDecode', 'ImageCrop'):
         return None
     if kind == 'VantaEPhoto':
         return _expected_image(args['image'][0], graph, spec) if args['image'][0] in ('33', '34') else None
@@ -1850,7 +1861,7 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                     elif name == 'execution_interrupted':
                         _trace.fail('interrupted', failure.get('node_id'))
                 _trace.fail('execution', _trace.active)
-                raise RuntimeError('Eksekusi MDMZ berhenti.' if _trace.spec.get('eProfile') == 'mdmz-v1'
+                raise RuntimeError('Eksekusi MDMZ berhenti.' if _trace.spec.get('eProfile') in ('mdmz-v1', 'mdmz-469-v1')
                                    else 'Eksekusi E Satu Segmen berhenti.')
             failure = next((v for name, v in reversed(msgs) if name == 'execution_error'), {})
             raise RuntimeError('ComfyUI: ' + str(failure.get('node_type', 'eksekusi')) + ' · ' + str(failure.get('exception_message', 'gagal'))[:180])
@@ -2089,6 +2100,8 @@ def render_env(manifest):
         inputs = {k: spec.get(k) for k in keys}
         inputs.update(mode='mdmz' if mdmz(manifest) else mode or 'video',
                       convertToSrgb=bool(manifest.get('photo', {}).get('convertToSrgb')))
+        if mdmz469(manifest):
+            inputs['sampler469'] = True
         env['VANTA_NODE_INPUTS'] = json.dumps(inputs)
     if mode:
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight', 'driverWidth', 'driverHeight')
@@ -2162,7 +2175,10 @@ def render(manifest):
             raise RuntimeError('ComfyUI belum siap dalam enam menit.')
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
         if mdmz(manifest):
-            for dep, node in [('VHS_LoadVideo', '970'), ('RIFEInterpolation', '490')]:
+            if mdmz469(manifest) and graph.get('469', {}).get('class_type') != 'VantaMdmz469':
+                raise RuntimeError('Versi node 469 MDMZ tidak sesuai.')
+            for dep, node in [('VHS_LoadVideo', '970'), ('RIFEInterpolation', '490')] + (
+                    [('SamplerCustomAdvanced', '469')] if mdmz469(manifest) else []):
                 if dep not in catalog:
                     if _trace is not None:
                         _trace.phase = 'validation'
@@ -2208,7 +2224,12 @@ def render(manifest):
             raise RuntimeError('Validasi graf H3 gagal.')
         if _trace is not None:
             _trace.phase = 'run'
-        return await_output(resp.json()['prompt_id'], graph, client, proc, ws, before,
+        # Only the progress reader needs the stock sampler name. Keep the
+        # executed graph and diagnostics on the actual class at node 469.
+        progress_graph = graph
+        if mdmz469(manifest):
+            progress_graph = {**graph, '469': {**graph['469'], 'class_type': 'SamplerCustomAdvanced'}}
+        return await_output(resp.json()['prompt_id'], progress_graph, client, proc, ws, before,
                             manifest.get('spec', {}).get('h3Segments'))
     finally:
         proc.terminate()
@@ -2407,7 +2428,7 @@ if __name__ == '__main__':
     except Exception as exc:
         if _trace is not None:
             _trace.fail(_diagnostic_reason(str(exc), type(exc).__name__), exception=type(exc).__name__)
-            title = 'MDMZ' if _trace.spec.get('eProfile') == 'mdmz-v1' else 'E Satu Segmen'
+            title = 'MDMZ' if _trace.spec.get('eProfile') in ('mdmz-v1', 'mdmz-469-v1') else 'E Satu Segmen'
             event('failed', title + ' terhenti. Periksa catatan diagnosis di History.')
         elif isinstance(exc, InstallError) and hasattr(exc, 'fault'):
             if not exc.reported:

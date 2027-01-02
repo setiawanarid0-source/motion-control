@@ -19,23 +19,27 @@
   const usesFl2va=job=>job?.spec?.revision==='akatz-v1.5-pika-fl2va.1+vast-rife60.1' && job.spec.eProfile==='e-fl2va-1';
   const mdmzVersion='mdmz-h3-v1.2+vast-rife60.1';
   const mdmzPromptMode='qwen-photo-v1';
-  const usesMdmz=job=>[mdmzVersion,'mdmz-h3-v1.1+vast-rife60.1'].includes(job?.spec?.revision) && job.spec.eProfile==='mdmz-v1' &&
+  const optimizedVersion='mdmz-h3-469-v1+vast-rife60.1';
+  const uses469=job=>job?.spec?.revision===optimizedVersion && job.spec.eProfile==='mdmz-469-v1';
+  const usesMdmz=job=>(uses469(job) || [mdmzVersion,'mdmz-h3-v1.1+vast-rife60.1'].includes(job?.spec?.revision) && job.spec.eProfile==='mdmz-v1') &&
     job.spec.h3Segments===1 && [720,1080].includes(job.spec.mdmzResolution);
   const hasTrace=job=>tracedVersions.includes(job.spec.revision) || usesMdmz(job);
   const mdmzTitle='MDMZ · H3 Character Swap v1';
-  let mdmz=false;
+  const mdmzName=job=>uses469(job)?'MDMZ · H3 Character Swap · Optimasi 469':mdmzTitle;
+  let mdmz=false,optimized=false;
+  const selectedMdmz=job=>usesMdmz(job) && optimized===uses469(job);
   const resolution=()=>Number(el('MdmzResolution').value);
   function restoreMdmz(settings){
     el('MdmzResolution').value=settings.mdmzResolution===720?'720':'1080';
   }
   const motionClip=job=>usesFl2va(job) && ['landmarks-v1','landmarks-workflow-v1'].includes(job.spec.motionGuide);
-  const currentMotion=job=>(usesMdmz(job) && (job.started || job.spec.revision===mdmzVersion))||Boolean(job.started && usesNative(job))||(usesSingle(job)&&(job.started||job.spec.revision===singleVersion))||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
+  const currentMotion=job=>(usesMdmz(job) && (job.started || uses469(job) || job.spec.revision===mdmzVersion))||Boolean(job.started && usesNative(job))||(usesSingle(job)&&(job.started||job.spec.revision===singleVersion))||usesFl2va(job)||job.spec?.revision==='akatz-v1.5-texture-e-original.1+vast-rife60.1';
   const legacyMotion=job=>job.spec?.revision==='akatz-v1.5-texture-e-direct.1+vast-rife60.1';
   let picked=false;
   const marketOptions={workflow:'akatz',classMarket:true,autoExtend:true};
   const marketJob=job=>job?.spec?.classMarket===true && (currentMotion(job)||Boolean(job.started&&legacyMotion(job)));
   const photoMotion=()=>{
-    if(mdmz)return 'mdmz';
+    if(mdmz)return optimized?'mdmz469':'mdmz';
     const mode=el('Guide').value;
     return mode==='single'||mode==='fl2va'||mode==='motion'||mode==='shape'?mode:mode==='photo';
   };
@@ -48,7 +52,7 @@
   }
   const guideTerms=()=>mdmz?{mdmzResolution:resolution(),mdmzPromptMode}:photoMotion()==='fl2va'?{anchorFrame:poseFrame()}:{};
   const guideMatches=job=>mdmz || usesMdmz(job)?
-    mdmz && usesMdmz(job) && job.spec.revision===mdmzVersion && job.spec.mdmzResolution===resolution() &&
+    mdmz && selectedMdmz(job) && job.spec.revision===(optimized?optimizedVersion:mdmzVersion) && job.spec.mdmzResolution===resolution() &&
       Math.min(job.spec.width,job.spec.height)===resolution() && job.spec.mdmzPromptMode===mdmzPromptMode && job.spec.mdmzPrompt===undefined:
     usesSingle(job)?photoMotion()==='single':usesFl2va(job)?photoMotion()==='fl2va' && poseFrame()===job.spec.anchorFrame:
     usesMotionTrial(job)
@@ -89,7 +93,7 @@
   const photoJob=job=>job.spec?.revision==='akatz-v1.5-relay2-photo-grid.1+vast-rife60.1';
   const textureE=job=>job.spec?.revision?.startsWith('akatz-native-1080-turbo8-motion-calibration-v1+');
   const isAkatz=job=>!job.spec?.revision || job.spec.revision.startsWith('akatz-');
-  const workflow=job=>usesMdmz(job)?mdmzTitle+' · '+job.spec.mdmzResolution+'p · RIFE 60 FPS':
+  const workflow=job=>usesMdmz(job)?mdmzName(job)+' · '+job.spec.mdmzResolution+'p · RIFE 60 FPS':
     usesNative(job)?nativeTitle(job)+' · '+(job.spec.nativeResolution??1080)+'p · 60 FPS':
     usesSingle(job)?'E Satu Segmen · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
     usesFl2va(job)?'E FL2VA · Akatz V1.5 (uji coba) · 1080p · 60 FPS':
@@ -137,7 +141,8 @@
     else if(stored)sessionStorage.removeItem(sourceKey);
   }catch{ /* A damaged receipt can be replaced on the next upload. */ }
   if(validMinutes(savedSource?.initialMinutes))el('Minutes').value=savedSource.initialMinutes;
-  if(savedSource?.photoMotion==='mdmz'){
+  if(['mdmz','mdmz469'].includes(savedSource?.photoMotion)){
+    optimized=savedSource.photoMotion==='mdmz469';
     mdmz=true;
     el('MdmzResolution').value=savedSource.mdmzResolution===720?'720':'1080';
   }
@@ -213,7 +218,7 @@
     const data=await response.json().catch(()=>({}));
     if(response.status===401 && data.error==='Silakan login ke VANTA terlebih dahulu.'){
       const inPool=document.getElementById('view-vast-accounts').classList.contains('active');
-      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':historyVisible?'/?view=history':mdmz?'/?workflow=vastMdmz':'/?workflow=vastAkatzE3'));
+      location.assign('/login.html?next='+encodeURIComponent(inPool?'/?view=vast-accounts':historyVisible?'/?view=history':optimized?'/?workflow=vastMdmz469':mdmz?'/?workflow=vastMdmz':'/?workflow=vastAkatzE3'));
       throw Error('Masuk ke Vanta untuk melanjutkan.');
     }
     if(!response.ok){const error=new Error(data.error || 'Permintaan Vast.ai gagal.');error.status=response.status;throw error;}
@@ -408,7 +413,7 @@
       pairs(el('Specs'),[['Tarif GPU + disk',rate(o.hour)+'/jam'],['Unduh',number(o.down)+' Mbps'],['Unggah',number(o.up)+' Mbps'],
         ['Waktu sewa awal',job.maxMinutes+' menit']]);
       el('LeaseNote').textContent=(usesMdmz(job)?
-        'MDMZ '+job.spec.mdmzResolution+'p · 60 FPS. Kebutuhan VRAM belum terukur. Jika memori kurang, proses dapat gagal dan waktu sewa tetap ditagih. ':
+        (uses469(job)?'MDMZ Optimasi 469 ':'MDMZ ')+job.spec.mdmzResolution+'p · 60 FPS. Kebutuhan VRAM belum terukur. Jika memori kurang, proses dapat gagal dan waktu sewa tetap ditagih. ':
         usesSingle(job)?
         'E Satu Segmen masih dalam uji coba. Jika VRAM kurang, proses bisa gagal dan waktu sewa tetap ditagih. Vanta tidak akan membagi video atau mencoba ulang otomatis. ':'')+
         (o.comparison?.toolRiskAt?
@@ -1107,7 +1112,7 @@
   }
   function displayLatest() {
     const focus=new URLSearchParams(location.search).get('decision');
-    const inWorkflow=mdmz?usesMdmz:isAkatz;
+    const inWorkflow=mdmz?selectedMdmz:isAkatz;
     const job=(focus && jobs.find(j=>j.id===focus && inWorkflow(j))) || jobs.find(inWorkflow);
     const refused=job?.priorRentalRefusal && job.state==='failed' && job.releasedAt && !job.instance;
     if(!refused)el('ReuseSource')?.remove();
@@ -1186,7 +1191,7 @@
       publish(list);
       if(inputs!==inputVersion || busy || !selected || !stored || stored!==sessionStorage.getItem(quoteKey))return;
       const found=list.find(j=>j.id===stored && !j.started && ['quoted','expired'].includes(j.state));
-      if(!found){showQuote(null);return;}
+      if(!found || (mdmz || usesMdmz(found)) && !(mdmz && selectedMdmz(found))){showQuote(null);return;}
       if(!quote && !sources().photo && !sources().video){
         if(!matchesMarket(found))
           return showQuote(null,'Ketentuan sewa berubah. Cari GPU lagi.');
@@ -1204,12 +1209,13 @@
     }).finally(()=>{pendingHistory=null;});
     return pendingHistory;
   }
-  function select(value,isMdmz=false) {
-    const changed=value && mdmz!==isMdmz;
+  function select(value,isMdmz=false,isOptimized=false) {
+    const changed=value && (mdmz!==isMdmz || optimized!==isOptimized);
     if(selected===value && !changed)return;
     selected=value;inputVersion++;
     if(changed){
       mdmz=isMdmz;
+      optimized=isMdmz && isOptimized;
       renderGuideHint();
       rememberLease();
       clearQuote();
@@ -1289,7 +1295,7 @@
     if(!d.terminal)notes.push('Laporan akhir tidak diterima. Hanya posisi terakhir yang tersimpan.');
     if(issues.length)notes.push('Selisih yang terukur perlu dicocokkan dengan error pertama.');
     if(edges.length)notes.push('Nomor output dimulai dari 0. Ukuran gambar ditulis sebagai jumlah frame × tinggi × lebar × kanal.');
-    const report=['Vanta · '+(usesMdmz(job)?mdmzTitle:'E Satu Segmen')+' · '+job.spec.revision,'Tugas '+String(job.id).slice(0,8),
+    const report=['Vanta · '+(usesMdmz(job)?mdmzName(job):'E Satu Segmen')+' · '+job.spec.revision,'Tugas '+String(job.id).slice(0,8),
       'GPU '+gpuName(job.offer)+' · '+(job.releasedAt?'sewa ditutup':'pelepasan belum dikonfirmasi'),
       job.spec.frames+' frame sumber · target '+job.spec.width+' × '+job.spec.height,
       new Date(d.at).toISOString(), ...notes,...[...rows,...usageRows(job,[]),...edges,...other].map(r=>r.join(' — ')),

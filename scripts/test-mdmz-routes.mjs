@@ -10,6 +10,7 @@ import {createVastStudio} from '../vast/routes.js';
 import {offerInfo} from '../vast/provider.js';
 import {texturePlan} from '../vast/original-e.js';
 import {mdmzQuote,mdmzModels,mdmzDelivery,mdmzPromptMode,previousMdmzRevision} from '../vast/mdmz.js';
+import {optimizedQuote,optimizedDelivery,optimizedMdmz} from '../vast/mdmz-469.js';
 import {currentMarket,createVastJobs} from '../vast/jobs.js';
 import {checkpoint,failureSummary} from '../vast/single-diagnostics.js';
 
@@ -25,11 +26,11 @@ test('Comfy CPU fixture is the production 720p graph, with unmodified handoff to
 
 // Replay the pre-render protocol only. A fake clock and a closed provider
 // mean no account, instance, model or external endpoint is needed.
-function setupLease(t,res=720) {
+function setupLease(t,res=720,mode='mdmz') {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mdmz-prep-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const staged=texturePlan({photoWidth:720,photoHeight:1280,sourceWidth:478,sourceHeight:854,frames:175,hasAudio:true});
-  const {spec,graph}=res?mdmzQuote(staged,res):staged;
+  const {spec,graph}=res?(mode==='mdmz469'?optimizedQuote:mdmzQuote)(staged,res):staged;
   let now=2_000_000,releases=0;
   const instance={id:7,actual_status:'exited',status_msg:'PRIVATE https://private.invalid/secret'};
   const config={dir,clock:()=>now,provider:{listLabel:async()=>[instance],
@@ -50,8 +51,9 @@ function setupLease(t,res=720) {
   }};
 }
 
-for(const res of [720,1080])test('MDMZ '+res+'p persists last setup evidence across an abrupt container exit',async t=>{
-  const {jobs,j,advance,restore,releases}=setupLease(t,res);
+for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+res+'p persists last setup evidence across an abrupt container exit',async t=>{
+  const {jobs,j,advance,restore,releases}=setupLease(t,res,mode);
+  assert.equal(optimizedMdmz(j.spec),mode==='mdmz469');
   advance(115938);
   await jobs.reconcile(j);
   await jobs.reconcile(j);
@@ -134,7 +136,7 @@ test('No setup diagnostics on cancellation, after execution starts or on E',asyn
   }
 });
 
-for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact approved mode and prompt',async t=>{
+for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+res+'p quote is bound to the exact approved mode and prompt',async t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'mdmz-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   let searches=0,orders=0,token;
@@ -150,11 +152,12 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
     rent:async (_o,_l,_url,bearer)=>{orders++;token=bearer;return 123;}
   };
   const storage={ready:true,verify:async f=>f};
-  const studio=createVastStudio({dataDir:root,env:{VANTA_VAST_ORIGIN:'https://example.org'},
+  const start=()=>createVastStudio({dataDir:root,env:{VANTA_VAST_ORIGIN:'https://example.org'},
     provider,media:storage,results:storage,watch:false,encrypt:String,decrypt:String,
     callbackRequest:(url,opts)=>fetch(base+'/w/'+new URL(url).pathname.split('/').slice(-2).join('/'),opts)});
+  let studio=start();
   const app=express();
-  app.use(express.json());app.use('/w',studio.worker);app.use('/o',studio.owner);
+  app.use(express.json());app.use('/w',(req,res,next)=>studio.worker(req,res,next));app.use('/o',studio.owner);
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   t.after(()=>server.close());
@@ -163,7 +166,7 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
   const staged=texturePlan(input);
   const source=studio.jobs.createSource({...staged,id:randomUUID(),photo:{key:'p',size:5,sha256:'f'.repeat(64)},
     video:{key:'v',size:5,sha256:'c'.repeat(64)}});
-  const terms={workflow:'akatz',classMarket:true,autoExtend:true,photoMotion:'mdmz',mdmzResolution:res,
+  const terms={workflow:'akatz',classMarket:true,autoExtend:true,photoMotion:mode,mdmzResolution:res,
     mdmzPromptMode};
   const post=(route,data)=>fetch(base+'/o/'+route,{method:'POST',headers:{'X-Vanta-Action':'vast','Content-Type':'application/json'},
     body:JSON.stringify({...terms,...data})});
@@ -183,11 +186,13 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
   assert.equal(q.spec.mdmzPromptMode,'qwen-photo-v1');
   assert(!('mdmzPrompt' in q.spec));
   assert(currentMarket(q.spec));
+  assert.equal(optimizedMdmz(q.spec), mode==='mdmz469');
+  assert(!currentMarket({...q.spec,eProfile:mode==='mdmz'?'mdmz-469-v1':'mdmz-v1'}));
   assert(!currentMarket({...q.spec,revision:previousMdmzRevision}));
   assert(!currentMarket({...q.spec,mdmzPromptMode:undefined}));
   const order=patch=>post('jobs/'+q.id+'/generate',{quoteVersion:q.quoteVersion,offerId:42,...patch});
   for(const patch of [{mdmzResolution:res===720?1080:720},{mdmzPrompt:'different'},{mdmzPromptMode:undefined},{mdmzPromptMode:'manual'},{anchorFrame:0},
-      {mdmzResolution:undefined},{photoMotion:'single'},{photoMotion:undefined}]){
+      {mdmzResolution:undefined},{photoMotion:mode==='mdmz'?'mdmz469':'mdmz'},{photoMotion:'single'},{photoMotion:undefined}]){
     for(const refreshOnly of [true,false])assert.ok([400,409].includes((await order({...patch,refreshOnly})).status));
   }
   assert.equal(orders,0);
@@ -197,13 +202,40 @@ for(const res of [720,1080])test('MDMZ '+res+'p quote is bound to the exact appr
   const read=name=>fetch(base+'/w/'+q.id+'/'+name,{headers:{Authorization:'Bearer '+token}});
   const m=await (await read('manifest')).json();
   assert.deepEqual(m.models,mdmzModels);
-  assert.deepEqual(m.graph,mdmzDelivery(mdmzQuote(staged,res).graph,q.spec));
+  const optimized=mode==='mdmz469';
+  const expected=optimized?optimizedDelivery(optimizedQuote(staged,res).graph,q.spec):
+    mdmzDelivery(mdmzQuote(staged,res).graph,q.spec);
+  assert.deepEqual(m.graph,expected);
+  const extra=await read('mdmz_469.py');
+  assert.equal(extra.status,optimized?200:404);
+  if(optimized)assert.equal(await extra.text(),fs.readFileSync('vast/mdmz_469.py','utf8'));
   assert.deepEqual(studio.jobs.graph(source),staged.graph);
   for(const name of ['mdmz_nodes.py','workflow_inputs.py','compact_nodes.py','worker.py'])
     assert.equal(await (await read(name)).text(),fs.readFileSync('vast/'+name,'utf8'));
   assert.equal((await read('single_scene.py')).status,404);
+  // A service restart during sampling must retain the original worker,
+  // sampler and authorization. An old job must not acquire the new module.
+  const before=studio.jobs.get(q.id);
+  studio.jobs.event(before,'render','',{value:3,max:20,segment:1,segments:1});
+  studio=start();
+  const resumed=studio.jobs.get(q.id);
+  assert.equal(resumed.state,'render');
+  assert.equal(resumed.progress.value,3);
+  assert.equal(resumed.deadline,before.deadline);
+  assert.equal(resumed.instance,before.instance);
+  assert.deepEqual(await (await read('manifest')).json(),m);
+  assert.equal((await read('mdmz_469.py')).status,optimized?200:404);
+  studio.jobs.event(resumed,'render','',{value:4,max:20,segment:1,segments:1});
+  assert.equal(resumed.progress.value,4);
+  assert.equal(orders,1);
   const nodeCount=Object.keys(m.graph).length;
   const edgeCount=Object.values(m.graph).flatMap(n=>Object.values(n.inputs)).filter(Array.isArray).length;
+  const sampler=checkpoint(q,{v:1,phase:'execute',seq:2,node:'469',kind:'VantaMdmz469',
+    reason:'tensor',nodeCount,edgeCount,observed:0,finished:[],edges:[],source:'mdmz_469.py',
+    line:1,plan:{'469':'VantaMdmz469'}},1,true).nodeTrace;
+  assert.equal(sampler.kind,optimized?'VantaMdmz469':null);
+  assert.equal(sampler.plan['469'],optimized?'VantaMdmz469':undefined);
+  assert.deepEqual(sampler.location,optimized?['mdmz_469.py',1]:undefined);
   const trace=checkpoint(q,{v:1,phase:'execute',seq:2,node:'86',kind:'TextGenerate',port:'image',
     reason:'tensor',nodeCount,edgeCount,observed:1,finished:['496'],edges:[['496',0,'86','image',null,null,null]],
     plan:{'85':'CLIPLoader','86':'TextGenerate','87':'StringConcatenate'},prompt:'PRIVATE'},1,true).nodeTrace;

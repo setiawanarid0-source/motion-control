@@ -103,6 +103,11 @@ async def check_prompt(graph, catalog):
 async def check(tmp):
     job = json.loads(Path(__file__).with_name('mdmz-check.json').read_text())
     graph = job['graph']
+    optimized = json.loads(os.environ['VANTA_NODE_INPUTS']).get('sampler469') is True
+    if optimized:
+        job['spec'].update(eProfile='mdmz-469-v1', revision='mdmz-h3-469-v1+vast-rife60.1')
+        graph['469']['class_type'] = 'VantaMdmz469'
+    assert worker.mdmz469(job) == optimized
     assert worker.mdmz(job) and not worker.original_e(job)
     folder_paths.set_input_directory(str(tmp))
     folder_paths.set_temp_directory(str(tmp))
@@ -131,6 +136,10 @@ async def check(tmp):
     req = server.PromptServer.instance.trigger_on_prompt({'prompt': graph})
     assert req['prompt'] == graph
     await check_ports(graph, catalog)
+    assert ('VantaMdmz469' in catalog) == optimized
+    if optimized:
+        from check_mdmz_469 import check_sampler
+        check_sampler(catalog)
     await check_prompt(graph, catalog)
     source = catalog['VantaMdmzVideo']()
     images, frames, audio = source.read(**{**graph['970']['inputs'], 'force_rate': 24.0})
