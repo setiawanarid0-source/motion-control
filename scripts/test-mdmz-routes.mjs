@@ -26,11 +26,11 @@ test('Comfy CPU fixture is the production 720p graph, with unmodified handoff to
 
 // Replay the pre-render protocol only. A fake clock and a closed provider
 // mean no account, instance, model or external endpoint is needed.
-function setupLease(t,res=720) {
+function setupLease(t,res=720,mode='mdmz') {
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'mdmz-prep-'));
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const staged=texturePlan({photoWidth:720,photoHeight:1280,sourceWidth:478,sourceHeight:854,frames:175,hasAudio:true});
-  const {spec,graph}=res?mdmzQuote(staged,res):staged;
+  const {spec,graph}=res?(mode==='mdmz469'?optimizedQuote:mdmzQuote)(staged,res):staged;
   let now=2_000_000,releases=0;
   const instance={id:7,actual_status:'exited',status_msg:'PRIVATE https://private.invalid/secret'};
   const config={dir,clock:()=>now,provider:{listLabel:async()=>[instance],
@@ -52,7 +52,8 @@ function setupLease(t,res=720) {
 }
 
 for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+res+'p persists last setup evidence across an abrupt container exit',async t=>{
-  const {jobs,j,advance,restore,releases}=setupLease(t,res);
+  const {jobs,j,advance,restore,releases}=setupLease(t,res,mode);
+  assert.equal(optimizedMdmz(j.spec),mode==='mdmz469');
   advance(115938);
   await jobs.reconcile(j);
   await jobs.reconcile(j);
@@ -151,11 +152,12 @@ for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+r
     rent:async (_o,_l,_url,bearer)=>{orders++;token=bearer;return 123;}
   };
   const storage={ready:true,verify:async f=>f};
-  const studio=createVastStudio({dataDir:root,env:{VANTA_VAST_ORIGIN:'https://example.org'},
+  const start=()=>createVastStudio({dataDir:root,env:{VANTA_VAST_ORIGIN:'https://example.org'},
     provider,media:storage,results:storage,watch:false,encrypt:String,decrypt:String,
     callbackRequest:(url,opts)=>fetch(base+'/w/'+new URL(url).pathname.split('/').slice(-2).join('/'),opts)});
+  let studio=start();
   const app=express();
-  app.use(express.json());app.use('/w',studio.worker);app.use('/o',studio.owner);
+  app.use(express.json());app.use('/w',(req,res,next)=>studio.worker(req,res,next));app.use('/o',studio.owner);
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   t.after(()=>server.close());
@@ -211,6 +213,21 @@ for(const mode of ['mdmz','mdmz469'])for(const res of [720,1080])test(mode+' '+r
   for(const name of ['mdmz_nodes.py','workflow_inputs.py','compact_nodes.py','worker.py'])
     assert.equal(await (await read(name)).text(),fs.readFileSync('vast/'+name,'utf8'));
   assert.equal((await read('single_scene.py')).status,404);
+  // A service restart during sampling must retain the original worker,
+  // sampler and authorization. An old job must not acquire the new module.
+  const before=studio.jobs.get(q.id);
+  studio.jobs.event(before,'render','',{value:3,max:20,segment:1,segments:1});
+  studio=start();
+  const resumed=studio.jobs.get(q.id);
+  assert.equal(resumed.state,'render');
+  assert.equal(resumed.progress.value,3);
+  assert.equal(resumed.deadline,before.deadline);
+  assert.equal(resumed.instance,before.instance);
+  assert.deepEqual(await (await read('manifest')).json(),m);
+  assert.equal((await read('mdmz_469.py')).status,optimized?200:404);
+  studio.jobs.event(resumed,'render','',{value:4,max:20,segment:1,segments:1});
+  assert.equal(resumed.progress.value,4);
+  assert.equal(orders,1);
   const nodeCount=Object.keys(m.graph).length;
   const edgeCount=Object.values(m.graph).flatMap(n=>Object.values(n.inputs)).filter(Array.isArray).length;
   const sampler=checkpoint(q,{v:1,phase:'execute',seq:2,node:'469',kind:'VantaMdmz469',
