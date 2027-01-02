@@ -51,11 +51,17 @@ def fail_first_download(args, timeout):
 # Simulate a stalled download after a successful index update. All recovery
 # commands use real signed Ubuntu indexes, downloads and offline dpkg.
 with patch.object(worker, 'apt_command', fail_first_download), patch.object(worker, 'start_stage') as recovery:
-    worker.install_system_tools(recover=True)
+    worker.mdmz_tools()
     assert [s.args[0] for s in recovery.call_args_list] == [
         'apt-index', 'apt-download', 'apt-retry', 'apt-index', 'apt-download', 'apt-install', 'apt-check']
 assert apt_steps == ['index', 'download', 'index', 'download', 'offline'], apt_steps
 print('PASS: timed-out tool download recovered, signed Ubuntu packages staged and installed offline once')
+
+with patch.object(worker, 'apt_command', side_effect=AssertionError('repeated install')), \
+        patch.object(worker, 'start_stage') as verify:
+    worker.mdmz_tools()
+    verify.assert_called_once_with('apt-check')
+print('PASS: MDMZ checks the installed tools without another APT operation')
 
 
 def unavailable_git(args, **kwargs):

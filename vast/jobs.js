@@ -1,4 +1,5 @@
 import {mdmzProfile,mdmzRevision,mdmzSpec,mdmzPromptMode} from './mdmz.js';
+import {setupFailure,setupMessage} from './mdmz-setup.js';
 import {retiredAlissonerdx,tracksMemory} from './alissonerdx-history.js';
 import {revision} from './workflow.js';
 import {singleRevision,singleRevisions,singleProfile} from './single-e.js';
@@ -538,13 +539,21 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     }
     return j;
   }
+  // Commit the first failure to the existing job before the lease is released.
+  // Do not change the provider polling, spending limits or release policy.
+  function failure(j,patch,reason,evidence){
+    const record=setupFailure(j,clock(),reason,evidence);
+    if(record)patch.setupFailure=record;
+    save(j,patch);
+    if(record && watch)console.info('Vanta MDMZ setup failure',JSON.stringify({job:j.id.slice(0,8),...record}));
+  }
   function startup(j,code) {
     if(!j.started || j.verified || j.releasedAt || clock()>=j.deadline ||
       !['renting','reconcile','boot','setup'].includes(j.state))return;
     if(code==='fetch' && !j.lastWorker){
       save(j,{startup:code,fetchAt:j.fetchAt || clock(),runningSince:j.runningSince ?? clock()});
     }else if(bootFailures.has(code)){
-      save(j,{startup:code,state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
+      failure(j,{startup:code,state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'},code);
     }else if(workerStages.has(code)){
       save(j,{state:'setup',startup:code,lastWorker:clock(),progressAt:clock()});
     }
@@ -597,8 +606,12 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     if (j.state==='unconfirmed' || clock()>=j.deadline) return;
     if(stage==='transfer' && report?.sampledMiB)Object.assign(j,sampledMemory(j,report));
     const snapshot=report?.trace?checkpoint(j,report.trace,clock(),stage==='failed'):{};
-    if (stage === 'failed') save(j,{...snapshot,state:'releasing',releaseReason:'worker',
-      error:(failureSummary(snapshot.nodeTrace || j.nodeTrace) || detail || 'Worker melaporkan kegagalan.').slice(0,380)});
+    if (stage === 'failed') {
+      const patch={...snapshot,state:'releasing',releaseReason:'worker',
+        error:(failureSummary(snapshot.nodeTrace || j.nodeTrace) || detail || 'Worker melaporkan kegagalan.').slice(0,380)};
+      if(snapshot.nodeTrace)save(j,patch);
+      else failure(j,patch,'worker',{fault:report?.setupFault});
+    }
     else {
       if(stage==='transfer' && singleRevisions.includes(j.spec?.revision) && Number.isSafeInteger(report?.outfitFrames)
           && report.outfitFrames>=0 && report.outfitFrames<=j.spec.frames)
@@ -635,7 +648,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     }
   }
   function cancel(j) {
-    if (!j?.started || terminal.has(j.state) || j.verified) return;
+    if (!j?.started || terminal.has(j.state) || j.verified || j.setupFailure) return;
     save(j,{state:'releasing',releaseReason:'owner',error:'Render dihentikan oleh pemilik.'});
   }
   // An inactive host alone cannot distinguish first boot from an owner's Stop.
@@ -803,6 +816,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       phaseMs[j.state]=(phaseMs[j.state] || 0)+Math.max(0,end-j.phaseStarted);
     const startup=j.startup?{code:j.startup,label:startupText(j.startup),at:j.startupAt,
       checkedAt:j.lastProbe,fetchAt:j.fetchAt,preparation:j.preparation,
+      ...(j.setupFailure?{failure:j.setupFailure}:{}),
       log:(j.startupLog || []).map(x=>({at:x.at,label:startupText(x.code)}))}:null;
     return {id:j.id,state:j.state,startup,alert:alertFor(j),
       ...(Number.isSafeInteger(j.outfitFrames ?? j.motionClip?.outfitFrames)?{outfitFrames:j.outfitFrames ?? j.motionClip.outfitFrames}:{}),
@@ -815,7 +829,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
       rentalWindowMs:j.started?j.deadline-j.started:rentalWindowMs(j.offer,j.maxMinutes,j.maxBudget,clock()),phaseMs,created:j.created,expires:j.expires,offer:j.offer,choices:j.choices,spec:j.spec,maxMinutes:j.maxMinutes,
       started:j.started,deadline:j.deadline,instance:j.instance,releasedAt:j.releasedAt,lastRenderProgress:j.lastRenderProgress,
       ...(j.nodeTrace && j.error && j.releaseReason!=='owner' && !j.verified?{diagnostics:j.nodeTrace}:{}),
-      error:j.error,billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
+      error:setupMessage(j.error,j.setupFailure),billedMs,estimatedRental:billedMs/3600000*j.offer.hour,charges:j.charges,chargesAt:j.chargesAt,
       chargeStatus:j.chargeStatus,chargeCheckedAt:j.lastChargeQuery,deliveredMs:deliveryElapsed(j),
       output:j.verified?{...j.verified,url:'/api/vast/jobs/'+j.id+'/video',expires:Date.parse(j.finishedAt)+RETENTION}:null};
   }
@@ -825,14 +839,14 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
     if(now>=j.deadline && !j.verified && j.state!=='releasing'){
       const limit=j.hostDeadline?'Batas ketersediaan mesin':j.budgetDeadline?'Batas waktu berdasarkan anggaran sewa':'Batas waktu sewa';
       const pending=j.state==='transfer' && (!j.upload || j.upload.offset<j.upload.total);
-      save(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')});
+      failure(j,{state:'releasing',leaseExpired:true,error:limit+' tercapai'+(pending?' sebelum MP4 terkirim lengkap.':'.')},'limit');
     }
     if(!reconnecting(j) && j.monitorWorker && j.state==='setup' && j.lastWorker && now-j.lastWorker>=FIRST_CONTACT_LIMIT)
-      save(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'});
+      failure(j,{state:'releasing',error:'Program terputus selama 5 menit saat persiapan. Vanta meminta pelepasan GPU.'},'silent');
     if(now>=contactDeadline(j) && now>=releaseCheckAt(j)){
       const since=j.startRequestedAt && !j.fetchAt?' setelah Start':'';
       const limit=j.unresolvedSince!=null?'pemeriksaan status mesin':'koneksi';
-      save(j,{state:'releasing',error:contactDetail(j)+' Batas '+limit+' 5 menit'+since+' tercapai. Vanta meminta pelepasan GPU.'});
+      failure(j,{state:'releasing',error:contactDetail(j)+' Batas '+limit+' 5 menit'+since+' tercapai. Vanta meminta pelepasan GPU.'},'contact');
     }
   }
   async function reconcile(j) {
@@ -917,7 +931,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
             (['disk','image','driver'].includes(code) && j.state==='boot' && !j.fetchAt ||
             now-(j.lastWorker || j.fetchAt || j.started)>60000 && (!instance ||
             ['exited','offline','stopped','error'].includes(code))))
-          save(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'});
+          failure(j,{state:'releasing',error:startupText(code)+'. Vanta meminta pelepasan GPU.'},code,{status:instance?.status_msg});
       }
       if (j.state==='releasing' || j.state==='unconfirmed' || j.verified) {
         if(watch)console.info('Vanta lease release requested',JSON.stringify({job:j.id.slice(0,8),
