@@ -702,6 +702,13 @@ def fl2va(manifest):
             and spec.get('revision') == 'akatz-v1.5-pika-fl2va.1+vast-rife60.1')
 
 
+def mdmz(manifest):
+    spec = manifest.get('spec', {})
+    return (spec.get('eProfile') == 'mdmz-v1'
+            and spec.get('revision') == 'mdmz-h3-v1.1+vast-rife60.1'
+            and spec.get('h3Segments') == 1)
+
+
 def original_e(manifest):
     spec = manifest.get('spec', {})
     return spec.get('directE') is True and spec.get('originalE') is True and not is_relay(manifest)
@@ -716,7 +723,9 @@ def node_repos(manifest):
     allowed = {'h3-relay', 'ComfyUI-VFI'} if is_relay(manifest) or fl2va(manifest) else {'H3-Motion-Context', 'VideoHelperSuite', 'ComfyUI-VFI'}
     # The previous direct version used its own reader. Original E consumes
     # both VHS_LoadVideo and VHS_LoadAudioUpload from the pinned suite.
-    if manifest.get('spec', {}).get('directE') and not original_e(manifest):
+    if mdmz(manifest):
+        allowed = {'VideoHelperSuite', 'ComfyUI-VFI'}
+    elif manifest.get('spec', {}).get('directE') and not original_e(manifest):
         allowed.discard('VideoHelperSuite')
     return [name for name in REPOS if name.rsplit('/', 1)[-1] in allowed]
 
@@ -942,11 +951,11 @@ def install_system_tools(recover):
 def prepare_tools(manifest):
     # Run alongside model downloads. Install tools only when absent.
     if not all(shutil.which(p) for p in SYSTEM_TOOLS):
-        install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest))
+        install_system_tools(original_e(manifest) or fl2va(manifest) or akatz_single(manifest) or mdmz(manifest))
     start_stage('source')
     spec = manifest.get('spec', {})
-    if (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
-            and spec.get('h3Segments') == 1):
+    if mdmz(manifest) or (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
+                          and spec.get('h3Segments') == 1):
         clone('ComfyUI', zip_backup=True)
     else:
         clone('ComfyUI')
@@ -974,10 +983,12 @@ NODE_CLASS_MAPPINGS = {"VantaReleaseH3Models": VantaReleaseH3Models}
     if manifest.get('memoryProfile'):
         node_dir = COMFY / 'custom_nodes' / 'vanta_compact'
         download(REMOTE + '/compact_nodes.py', node_dir / '__init__.py', private=True)
+        if mdmz(manifest):
+            download(REMOTE + '/mdmz_nodes.py', COMFY / 'custom_nodes' / 'vanta_mdmz' / '__init__.py', private=True)
         if visual_e(manifest):
             download(REMOTE + '/e_visual.py', node_dir / 'e_visual.py', private=True)
         mode = guide_mode(manifest)
-        if original_e(manifest) or fl2va(manifest) or akatz_single(manifest):
+        if original_e(manifest) or fl2va(manifest) or akatz_single(manifest) or mdmz(manifest):
             download(REMOTE + '/workflow_inputs.py', node_dir / 'workflow_inputs.py', private=True)
             if manifest.get('photo', {}).get('convertToSrgb'):
                 download(REMOTE + '/h3-reference-color.py', node_dir / 'reference_color.py', private=True)
@@ -1305,6 +1316,8 @@ def memory_flags(manifest):
         # Keep the enabled classes and the repositories installed at startup in sync.
         flags += ['--disable-all-custom-nodes', '--whitelist-custom-nodes',
                   *(Path(name).name for name in node_repos(manifest)), 'vanta_compact']
+        if mdmz(manifest):
+            flags.append('vanta_mdmz')
     limits = memory_limits(manifest)
     # Leave memory reclaimable on small hosts without changing sampler quality.
     if limits and min(limits) <= 40 * 1024**3:
@@ -1375,6 +1388,10 @@ def _expected_image(key, graph, spec):
     node = graph[key]
     args = node['inputs']
     kind = node['class_type']
+    # MDMZ pads a smaller motion guide after its own aspect-aware resize.
+    # Never validate those batches against E's pre-resize driver dimensions.
+    if spec.get('eProfile') == 'mdmz-v1' and kind not in ('VAEDecode', 'ImageCrop'):
+        return None
     if kind == 'VantaEPhoto':
         return _expected_image(args['image'][0], graph, spec) if args['image'][0] in ('33', '34') else None
     if kind in ('ImageScale', 'ImageCrop'):
@@ -1684,7 +1701,8 @@ def await_output(prompt_id, graph, client, proc, ws, before=None, relay_segments
                     elif name == 'execution_interrupted':
                         _trace.fail('interrupted', failure.get('node_id'))
                 _trace.fail('execution', _trace.active)
-                raise RuntimeError('Eksekusi E Satu Segmen berhenti.')
+                raise RuntimeError('Eksekusi MDMZ berhenti.' if _trace.spec.get('eProfile') == 'mdmz-v1'
+                                   else 'Eksekusi E Satu Segmen berhenti.')
             failure = next((v for name, v in reversed(msgs) if name == 'execution_error'), {})
             raise RuntimeError('ComfyUI: ' + str(failure.get('node_type', 'eksekusi')) + ' · ' + str(failure.get('exception_message', 'gagal'))[:180])
         for entry in history.get('outputs', {}).get('490', {}).get('gifs', []):
@@ -1915,12 +1933,13 @@ def render_env(manifest):
     mode = guide_mode(manifest)
     if mode == 'single' and manifest['spec'].get('revision') == _TRACE_REVISION:
         env['VANTA_E_SINGLE_V5'] = '1'
-    if original_e(manifest) or fl2va(manifest) or akatz_single(manifest):
+    if original_e(manifest) or fl2va(manifest) or akatz_single(manifest) or mdmz(manifest):
         spec = manifest['spec']
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight',
                 'driverWidth', 'driverHeight', 'photoWidth', 'photoHeight')
         inputs = {k: spec.get(k) for k in keys}
-        inputs.update(mode=mode or 'video', convertToSrgb=bool(manifest.get('photo', {}).get('convertToSrgb')))
+        inputs.update(mode='mdmz' if mdmz(manifest) else mode or 'video',
+                      convertToSrgb=bool(manifest.get('photo', {}).get('convertToSrgb')))
         env['VANTA_NODE_INPUTS'] = json.dumps(inputs)
     if mode:
         keys = ('frames', 'hasAudio', 'driverContentWidth', 'driverContentHeight', 'driverWidth', 'driverHeight')
@@ -1966,8 +1985,8 @@ def render_env(manifest):
 def render(manifest):
     global _trace
     spec = manifest.get('spec', {})
-    if (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
-            and spec.get('h3Segments') == 1):
+    if mdmz(manifest) or (spec.get('revision') in _TRACE_REVISIONS and spec.get('eProfile') == 'e-single-1'
+                          and spec.get('h3Segments') == 1):
         _trace = GraphTrace(manifest)
     start_stage('comfy')
     graph = manifest['graph']
@@ -1993,6 +2012,13 @@ def render(manifest):
         else:
             raise RuntimeError('ComfyUI belum siap dalam enam menit.')
         missing = {n['class_type'] for n in graph.values()} - catalog.keys()
+        if mdmz(manifest):
+            for dep, node in [('VHS_LoadVideo', '970'), ('RIFEInterpolation', '490')]:
+                if dep not in catalog:
+                    if _trace is not None:
+                        _trace.phase = 'validation'
+                        _trace.fail('node_missing', node)
+                    raise RuntimeError('Node belum terpasang: ' + dep)
         if missing:
             if _trace is not None:
                 _trace.phase = 'validation'
@@ -2023,7 +2049,7 @@ def render(manifest):
         resp = requests.post(LOCAL + '/prompt', json=request, timeout=120)
         if _trace is not None and (not resp.ok or resp.json().get('node_errors')):
             _trace.validation(resp, catalog)
-            raise RuntimeError('Validasi graf E Satu Segmen gagal.')
+            raise RuntimeError('Validasi graf MDMZ gagal.' if mdmz(manifest) else 'Validasi graf E Satu Segmen gagal.')
         if not resp.ok:
             issues = resp.json().get('node_errors', {})
             detail = ', '.join(str(i) + ' ' + str(node.get('class_type', '')) + ' ' +
@@ -2203,7 +2229,7 @@ def run_job():
             except requests.RequestException:
                 pass
         marker.touch()
-        if manifest.get('spec',{}).get('native1080'):
+        if manifest.get('spec',{}).get('native1080') or mdmz(manifest):
             stop_sample = threading.Event()
             threading.Thread(target=sample_memory,args=(stop_sample,),daemon=True).start()
             try:
@@ -2225,7 +2251,8 @@ if __name__ == '__main__':
     except Exception as exc:
         if _trace is not None:
             _trace.fail(_diagnostic_reason(str(exc), type(exc).__name__), exception=type(exc).__name__)
-            event('failed', 'E Satu Segmen terhenti. Periksa catatan diagnosis di History.')
+            title = 'MDMZ' if _trace.spec.get('eProfile') == 'mdmz-v1' else 'E Satu Segmen'
+            event('failed', title + ' terhenti. Periksa catatan diagnosis di History.')
         elif not (isinstance(exc, InstallError) and exc.reported):
             event('failed', str(exc).replace(TOKEN, '[redacted]') if TOKEN else str(exc))
         sys.exit(1)

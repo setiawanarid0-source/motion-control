@@ -1,0 +1,493 @@
+{
+  "spec": {
+    "revision": "mdmz-h3-v1.1+vast-rife60.1",
+    "eProfile": "mdmz-v1",
+    "mdmzResolution": 720,
+    "mdmzPrompt": "",
+    "classMarket": true,
+    "directE": true,
+    "photoGrid": true,
+    "native1080": false,
+    "width": 720,
+    "height": 1280,
+    "nativeWidth": 736,
+    "nativeHeight": 1280,
+    "padLeft": 8,
+    "padTop": 0,
+    "pixelFormat": "yuv420p",
+    "photoWidth": 72,
+    "photoHeight": 128,
+    "sourceWidth": 96,
+    "sourceHeight": 128,
+    "driverWidth": 96,
+    "driverHeight": 128,
+    "frames": 24,
+    "hasAudio": true,
+    "duration": 1,
+    "outputFrames": 60,
+    "fps": 60,
+    "h3Segments": 1,
+    "peakFrames": 39,
+    "h3ModelFrames": 39,
+    "h3Padding": 15,
+    "motionBytes": 1745546848,
+    "photoEncoderBytes": 0
+  },
+  "graph": {
+    "456": {
+      "class_type": "ImageScaleToTotalPixels",
+      "inputs": {
+        "image": [
+          "993",
+          0
+        ],
+        "upscale_method": "nearest-exact",
+        "megapixels": 0.2,
+        "resolution_steps": 1
+      }
+    },
+    "457": {
+      "class_type": "ImageInvert",
+      "inputs": {
+        "image": [
+          "970",
+          0
+        ]
+      }
+    },
+    "463": {
+      "class_type": "UNETLoader",
+      "inputs": {
+        "unet_name": "minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+        "weight_dtype": "default"
+      }
+    },
+    "464": {
+      "class_type": "MiniMaxH3ReferenceToVideo",
+      "inputs": {
+        "clip": [
+          "465",
+          0
+        ],
+        "vae": [
+          "470",
+          0
+        ],
+        "audio_vae": [
+          "474",
+          0
+        ],
+        "prompt": [
+          "995",
+          0
+        ],
+        "width": 736,
+        "height": 1280,
+        "length": 39,
+        "ref_image_size": "match",
+        "ref_images.ref_image_0": [
+          "496",
+          0
+        ],
+        "ref_videos.ref_video_0": [
+          "1103",
+          0
+        ],
+        "ref_audios.ref_audio_0": [
+          "970",
+          2
+        ]
+      }
+    },
+    "465": {
+      "class_type": "CLIPLoader",
+      "inputs": {
+        "clip_name": "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+        "type": "minimax",
+        "device": "default"
+      }
+    },
+    "466": {
+      "class_type": "BasicGuider",
+      "inputs": {
+        "model": [
+          "463",
+          0
+        ],
+        "conditioning": [
+          "464",
+          0
+        ]
+      }
+    },
+    "467": {
+      "class_type": "RandomNoise",
+      "inputs": {
+        "noise_seed": 150020260820
+      }
+    },
+    "468": {
+      "class_type": "KSamplerSelect",
+      "inputs": {
+        "sampler_name": "res_multistep"
+      }
+    },
+    "469": {
+      "class_type": "SamplerCustomAdvanced",
+      "inputs": {
+        "noise": [
+          "467",
+          0
+        ],
+        "guider": [
+          "466",
+          0
+        ],
+        "sampler": [
+          "468",
+          0
+        ],
+        "sigmas": [
+          "473",
+          0
+        ],
+        "latent_image": [
+          "464",
+          1
+        ]
+      }
+    },
+    "470": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_video_vae_fp16.safetensors"
+      }
+    },
+    "472": {
+      "class_type": "VAEDecode",
+      "inputs": {
+        "samples": [
+          "1021",
+          0
+        ],
+        "vae": [
+          "470",
+          0
+        ]
+      }
+    },
+    "473": {
+      "class_type": "BasicScheduler",
+      "inputs": {
+        "model": [
+          "463",
+          0
+        ],
+        "scheduler": "simple",
+        "steps": 20,
+        "denoise": 1
+      }
+    },
+    "474": {
+      "class_type": "VAELoader",
+      "inputs": {
+        "vae_name": "minimax_h3_audio_vae_fp32.safetensors"
+      }
+    },
+    "490": {
+      "class_type": "VantaRifeEncode",
+      "inputs": {
+        "segments": [
+          "vast_part_0",
+          0
+        ],
+        "frames": 24,
+        "output_frames": 60,
+        "audio": true,
+        "crf": 12,
+        "model_name": "flownet.pkl",
+        "batch_size": 2
+      }
+    },
+    "496": {
+      "class_type": "LoadImage",
+      "inputs": {
+        "image": "photo.png"
+      }
+    },
+    "502": {
+      "class_type": "CLIPTextEncode",
+      "inputs": {
+        "clip": [
+          "504",
+          1
+        ],
+        "text": "person"
+      }
+    },
+    "503": {
+      "class_type": "SAM3_Detect",
+      "inputs": {
+        "model": [
+          "504",
+          0
+        ],
+        "image": [
+          "970",
+          0
+        ],
+        "conditioning": [
+          "502",
+          0
+        ],
+        "threshold": 0.5,
+        "refine_iterations": 2,
+        "individual_masks": false
+      }
+    },
+    "504": {
+      "class_type": "CheckpointLoaderSimple",
+      "inputs": {
+        "ckpt_name": "sam3.1_multiplex_fp16.safetensors"
+      }
+    },
+    "910": {
+      "class_type": "PrimitiveStringMultiline",
+      "inputs": {
+        "value": "subject_definitions:\n<Subject 1> is the adult person shown in <Picture 1>, with the exact face, skin tone, hairstyle, body proportions and complete outfit from that image.\n<Video 1> is the source clip; use its performer's motion, timing and camera movement.\n<Audio 1> is the source soundtrack.\n\nsummary:\n[reference generation] From the very first frame, <Subject 1> fully replaces the performer in <Video 1> and performs the same actions with the same timing for the entire clip.\n\nretention_analysis:\n<Subject 1>: attribute_transfer - transfer the face, hairstyle, outfit and body proportions consistently to every frame.\n<Video 1>: partially_preserved - preserve the performer's action, pose, timing and camera movement; do not preserve the original performer's face, makeup or face paint, hair, hair accessories, clothing or props.\n<Audio 1>: reference - keep the timing and ambience of the source audio.\n\ndetailed_description:\nPhotorealistic, continuous shot.\n[Shot 1] <Subject 1>, already fully transformed in the opening frame, performs the exact movement from <Video 1>. The camera follows the same path and framing as <Video 1>. Stable face, stable outfit, natural body motion, no identity drift, no morphing, no duplicated limbs.\n\noverall_soundscape:\nNatural ambience and physical sounds matching the source clip. No invented dialogue.\n\nnon_diegetic_music:\nN/A"
+      }
+    },
+    "963": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "1012",
+          0
+        ],
+        "regex_pattern": "^[ \\t>*_`#]*subject[ _]definitions[ \\t*_`]*:[*_`]*",
+        "replace": "subject_definitions:\nBackground rule: <Subject 1> appears in the environment shown in <Picture 1>; keep that background, setting and lighting. Use <Video 1> only for motion, timing and camera movement; ignore its background and setting. Light <Subject 1> exactly as in <Picture 1>. Do not bring any coloured lights, haze, smoke or effects from <Video 1> into the scene.\nFraming rule: start from the framing, shot size and lens of <Picture 1>, and apply the camera movement of <Video 1> relative to that framing. Keep <Subject 1>'s full body in frame whenever the action needs it.",
+        "case_insensitive": true,
+        "multiline": true,
+        "dotall": false,
+        "count": 1
+      }
+    },
+    "964": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "963",
+          0
+        ],
+        "regex_pattern": "^[ \\t>*_`#]*retention[ _]analysis[ \\t*_`]*:[*_`]*",
+        "replace": "retention_analysis:\nEnvironment: taken from <Picture 1> - keep the background, setting and lighting of <Picture 1>; do not reproduce the setting of <Video 1>.",
+        "case_insensitive": true,
+        "multiline": true,
+        "dotall": false,
+        "count": 1
+      }
+    },
+    "970": {
+      "class_type": "VantaMdmzVideo",
+      "inputs": {
+        "video": "guide.mp4",
+        "force_rate": [
+          "1020",
+          0
+        ],
+        "frame_load_cap": 24,
+        "skip_first_frames": 0,
+        "select_every_nth": 1
+      }
+    },
+    "991": {
+      "class_type": "GetImageSize",
+      "inputs": {
+        "image": [
+          "970",
+          0
+        ]
+      }
+    },
+    "992": {
+      "class_type": "EmptyImage",
+      "inputs": {
+        "width": [
+          "991",
+          0
+        ],
+        "height": [
+          "991",
+          1
+        ],
+        "batch_size": [
+          "991",
+          2
+        ],
+        "color": 8421504
+      }
+    },
+    "993": {
+      "class_type": "ImageCompositeMasked",
+      "inputs": {
+        "destination": [
+          "992",
+          0
+        ],
+        "source": [
+          "457",
+          0
+        ],
+        "mask": [
+          "503",
+          0
+        ],
+        "x": 0,
+        "y": 0,
+        "resize_source": false
+      }
+    },
+    "995": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "964",
+          0
+        ],
+        "regex_pattern": "Setting\\s+in\\s+<Video\\s*1>\\s*:[^\\n]*\\n?|(Scene\\s+lighting|Framing)\\s+on\\s+the\\s+performer\\s+in\\s+<Video\\s*1>\\s*:.*?(?=\\n\\s*\\n|(Scene\\s+lighting|Framing)\\s+on\\s+the\\s+performer|\\Z)",
+        "replace": "",
+        "case_insensitive": true,
+        "multiline": false,
+        "dotall": true,
+        "count": 0
+      }
+    },
+    "1010": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "910",
+          0
+        ],
+        "regex_pattern": "^\\s*```[a-zA-Z]*\\s*$",
+        "replace": "",
+        "case_insensitive": true,
+        "multiline": true,
+        "dotall": false,
+        "count": 0
+      }
+    },
+    "1011": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "1010",
+          0
+        ],
+        "regex_pattern": "^[\\s*#_`]*subject[_ ]definitions[\\s*_`]*:[ \\t*]*",
+        "replace": "subject_definitions:\\n",
+        "case_insensitive": true,
+        "multiline": true,
+        "dotall": false,
+        "count": 0
+      }
+    },
+    "1012": {
+      "class_type": "RegexReplace",
+      "inputs": {
+        "string": [
+          "1011",
+          0
+        ],
+        "regex_pattern": "^[\\s*#_`]*retention[_ ]analysis[\\s*_`]*:[ \\t*]*",
+        "replace": "retention_analysis:\\n",
+        "case_insensitive": true,
+        "multiline": true,
+        "dotall": false,
+        "count": 0
+      }
+    },
+    "1020": {
+      "class_type": "PrimitiveFloat",
+      "inputs": {
+        "value": 24
+      }
+    },
+    "1021": {
+      "class_type": "UnloadAllModels",
+      "inputs": {
+        "value": [
+          "469",
+          0
+        ]
+      }
+    },
+    "1101": {
+      "class_type": "ImageFromBatch",
+      "inputs": {
+        "image": [
+          "456",
+          0
+        ],
+        "batch_index": 23,
+        "length": 1
+      }
+    },
+    "1102": {
+      "class_type": "RepeatImageBatch",
+      "inputs": {
+        "image": [
+          "1101",
+          0
+        ],
+        "amount": 15
+      }
+    },
+    "1103": {
+      "class_type": "ImageBatch",
+      "inputs": {
+        "image1": [
+          "456",
+          0
+        ],
+        "image2": [
+          "1102",
+          0
+        ]
+      }
+    },
+    "1104": {
+      "class_type": "ImageCrop",
+      "inputs": {
+        "image": [
+          "472",
+          0
+        ],
+        "width": 720,
+        "height": 1280,
+        "x": 8,
+        "y": 0
+      }
+    },
+    "vast_part_0": {
+      "class_type": "VantaStoreSegment",
+      "inputs": {
+        "images": [
+          "1104",
+          0
+        ],
+        "next_start": 0,
+        "start_frame": 0,
+        "frame_count": 24
+      }
+    }
+  },
+  "models": [
+    "diffusion_models/minimax_h3_ref2va_pruned_int8_convrot.safetensors",
+    "text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    "vae/minimax_h3_video_vae_fp16.safetensors",
+    "vae/minimax_h3_audio_vae_fp32.safetensors",
+    "checkpoints/sam3.1_multiplex_fp16.safetensors"
+  ],
+  "memoryProfile": "e3-disk-rife-v1"
+}

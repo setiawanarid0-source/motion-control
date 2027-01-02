@@ -3,6 +3,8 @@ import path from 'node:path';
 import webpush from 'web-push';
 import {bad,currentMarket} from './jobs.js';
 
+const workflowFor=job=>job.spec?.eProfile==='mdmz-v1'?'vastMdmz':'vastAkatzE3';
+const stageFor=job=>workflowFor(job)==='vastMdmz' && job.state==='render'?'Merender MDMZ':phases[job.state];
 const providers=['fcm.googleapis.com','push.services.mozilla.com','push.apple.com','notify.windows.com'];
 const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender Akatz',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
 
@@ -21,7 +23,7 @@ function leaseProgress(job){
 
 function leasePayload(job,notice,leadMinutes,expiresAt){
   const {kind,deadline,minutes,extraRental:extra}=notice;
-  const stage=phases[job.state],progress=leaseProgress(job);
+  const stage=stageFor(job),progress=leaseProgress(job);
   const parts=[stage];
   if(progress.segment)parts.push('segmen '+progress.segment+'/'+progress.segments);
   if(progress.unit==='files')parts.push(progress.value+'/'+progress.max+' berkas siap');
@@ -37,7 +39,7 @@ function leasePayload(job,notice,leadMinutes,expiresAt){
     (kind==='renewed'?'':'Sewa otomatis bertambah '+minutes+' menit jika tugas belum selesai. ')+cost;
   const message=parts.join(' · ')+'. Batas pukul '+until+' WIB. '+detail;
   // Older service workers also treat warnings as informational, with no decision actions.
-  return JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',lease:kind,warning:'lease-'+kind,
+  return JSON.stringify({jobId:job.id,workflow:workflowFor(job),lease:kind,warning:'lease-'+kind,
     title,message,stage,progress,minutes,extra,deadline,leadMinutes,expiresAt});
 }
 
@@ -77,7 +79,7 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
   async function notify(job, offer) {
     if (!origin || !offer) return;
     const transfer=job.state==='transfer', marker=job.id+(transfer?'|mp4':'');
-    const payload=JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',transfer,stage:phases[job.state],progress:job.progress,
+    const payload=JSON.stringify({jobId:job.id,workflow:workflowFor(job),transfer,stage:stageFor(job),progress:job.progress,
       deadline:offer.deadline,minutes:offer.minutes,extra:offer.extraRental,total:offer.projectedTotal});
     return dispatch(marker,offer.deadline,payload);
   }
@@ -97,7 +99,7 @@ export function createRentalNotifications(dir, origin, send=webpush.sendNotifica
     const marker=job.id+'|'+alert.kind+'|'+alert.at;
     // Delivery on a release failure must work even after the original deadline.
     const expires=alert.kind==='release'?alert.at+86400000:job.deadline;
-    const payload=JSON.stringify({jobId:job.id,workflow:'vastAkatzE3',warning:alert.kind,title:alert.title,
+    const payload=JSON.stringify({jobId:job.id,workflow:workflowFor(job),warning:alert.kind,title:alert.title,
       message:alert.message,instance:job.instance,deadline:expires});
     return dispatch(marker,expires,payload,120);
   }

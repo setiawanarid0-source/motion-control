@@ -1,3 +1,4 @@
+import {mdmzProfile,mdmzRevision} from './mdmz.js';
 import {retiredAlissonerdx,tracksMemory} from './alissonerdx-history.js';
 import {revision} from './workflow.js';
 import {singleRevision,singleRevisions,singleProfile} from './single-e.js';
@@ -21,7 +22,8 @@ export function requireAvailableGuide(spec) {
 }
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 export const currentMarket = spec => spec?.classMarket===true && !retiredAlissonerdx(spec) && (
-  (spec.revision===revision && spec.eProfile!==singleProfile) ||
+  (spec.revision===mdmzRevision && spec.eProfile===mdmzProfile && spec.h3Segments===1 && [720,1080].includes(spec.mdmzResolution)) ||
+  (spec.revision===revision && spec.eProfile!==singleProfile && spec.eProfile!==mdmzProfile) ||
   (spec.revision===singleRevision && spec.eProfile===singleProfile && spec.h3Segments===1) ||
   (spec.revision===fl2vaRevision && spec.eProfile===fl2vaProfile));
 // Existing leases retain the policy the owner selected. Old quotes cannot start.
@@ -56,7 +58,7 @@ function usageSample(raw,count,at) {
 
 // Observed device use, not an allocation requirement. No filenames or IDs.
 function sampledMemory(j,report){
-  if(!tracksMemory(j.spec) || !report?.sampledMiB)return {};
+  if((!tracksMemory(j.spec) && j.spec?.revision!==mdmzRevision) || !report?.sampledMiB)return {};
   const sampledMiB={...j.sampledMiB};
   for(const key of ['setup','pose','h3','decode','rife']){
     const values=report.sampledMiB[key];
@@ -638,7 +640,7 @@ export function createVastJobs({dir, provider, origin, preflight, pinRuntime, re
   }
   // An inactive host alone cannot distinguish first boot from an owner's Stop.
   function canStart(j) {
-    return akatzSpec(j.spec) && j.state==='boot' && j.startup==='inactive' && j.started && j.instance && !j.releasedAt &&
+    return (akatzSpec(j.spec) || j.spec?.revision===mdmzRevision) && j.state==='boot' && j.startup==='inactive' && j.started && j.instance && !j.releasedAt &&
       !j.fetchAt && !j.lastWorker && !j.runningSince && !j.startRequestedAt && !j.verified &&
       j.deadline-clock()>30000 && clock()-j.startupAt>=20000 && fitsLimits(j.offer,hourlyLimit(j.maxHour,j.maxBudget,j.spec));
   }

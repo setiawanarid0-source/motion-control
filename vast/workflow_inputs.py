@@ -209,7 +209,7 @@ class Inputs:
             updates[key] = type(base.__name__, (base,), {'__module__': base.__module__, method: read})
 
         mode = self.spec['mode']
-        if mode not in ('single', 'video', 'fl2va', 'akatz-single'):
+        if mode not in ('single', 'video', 'fl2va', 'akatz-single', 'mdmz'):
             raise GuideError('Pilihan workflow tidak sesuai.')
         if self.spec['convertToSrgb']:
             reader('LoadImage', 'load_image', self.photo)
@@ -227,7 +227,7 @@ def register():
     from nodes import NODE_CLASS_MAPPINGS
     from server import PromptServer
     inputs = Inputs(json.loads(os.environ['VANTA_NODE_INPUTS']), folder_paths.get_input_directory())
-    if inputs.spec['mode'] == 'single' and os.environ.get('VANTA_E_TRACE'):
+    if inputs.spec['mode'] in ('single', 'mdmz') and os.environ.get('VANTA_E_TRACE'):
         register_observer()
     bound = False
 
@@ -278,6 +278,10 @@ def _location(exc):
             source, line = file.name, tb.tb_lineno
         elif file.name == '__init__.py' and file.parent.name == 'vanta_compact':
             source, line = 'compact_nodes.py', tb.tb_lineno
+        elif file.name == '__init__.py' and file.parent.name == 'vanta_mdmz':
+            source, line = 'mdmz_nodes.py', tb.tb_lineno
+        elif file.name in ('nodes_sam3.py', 'nodes_minimax_h3.py') and 'mdmz' in os.environ.get('VANTA_NODE_INPUTS', ''):
+            source, line = file.name, tb.tb_lineno
         tb = tb.tb_next
     return [source, line]
 
