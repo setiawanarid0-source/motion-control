@@ -105,6 +105,11 @@
                 <p>Turbo8 Tekstur E · 1080p native · RIFE 60 FPS</p>
                 <small>E asli 10 Desember. Foto utuh menjadi acuan subjek, proporsi dan pakaian di setiap segmen. Video langsung memandu gerakan, ekspresi dan kamera. Tanpa upscale atau refine.</small>
               </button>
+              <button class="workflow-card" data-workflow="vastMdmz" aria-pressed="false" type="button">
+                <div class="workflow-row"><strong>MDMZ · H3 Character Swap v1</strong><span class="badge">Vast.ai</span></div>
+                <p>720p atau 1080p · RIFE 60 FPS</p>
+                <small>Foto menjadi acuan wajah, pakaian, latar dan cahaya. Video memandu gerak, mimik dan kamera. Satu segmen hingga sekitar 15 detik.</small>
+              </button>
               <button class="workflow-card" data-workflow="rife60" aria-pressed="false" type="button">
                 <div class="workflow-row"><strong>RIFE · ≤60 → 60 FPS</strong><span class="badge badge-accent">NEW</span></div>
                 <p>AI Frame Interpolation · target 60 FPS · original resolution · video-only</p>
@@ -192,7 +197,21 @@
                   <p id="vastLeaseHint">Waktu sewa mencakup persiapan hingga pengiriman MP4. Jika tugas masih berjalan dan mesin tersedia, Vanta memperpanjang sewa otomatis setiap 10 menit. Anda bisa menghentikannya kapan saja.</p>
                 </details>
               </section>
-              <label for="vastGuide">Panduan gerak
+              <div id="vastMdmzSettings" hidden>
+                <label for="vastMdmzResolution">Resolusi video
+                  <select id="vastMdmzResolution" aria-describedby="vastMdmzHint">
+                    <option value="720">720p · RIFE 60 FPS</option>
+                    <option value="1080" selected>1080p · RIFE 60 FPS</option>
+                  </select>
+                </label>
+                <p id="vastMdmzHint">MDMZ · Normal 20 langkah · Latar foto · SAM3. Rasio mengikuti foto. Maksimal 362 frame pada 24 FPS sebelum RIFE.</p>
+                <details id="vastMdmzText">
+                  <summary>Prompt H3 (opsional)</summary>
+                  <p id="vastMdmzHelp">Kosongkan untuk memakai prompt bawaan MDMZ. Untuk prompt khusus, tempel teks lengkap yang memuat bagian subject_definitions dan retention_analysis. Gemini berbayar tidak digunakan.</p>
+                  <textarea id="vastMdmzPrompt" class="kie-textarea" maxlength="16000" rows="6" aria-label="Prompt H3" aria-describedby="vastMdmzHelp" placeholder="Gunakan prompt bawaan MDMZ" spellcheck="false"></textarea>
+                </details>
+              </div>
+              <label for="vastGuide" id="vastGuideLabel">Panduan gerak
                 <select id="vastGuide" aria-describedby="vastGuideHint">
                   <option value="original">E asli</option>
                   <option value="single">E Satu Segmen (uji coba)</option>
@@ -509,8 +528,8 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <script src="/auth.js?v=20261026-global-login" defer></script>
   <script src="/rh-session.js?v=20261113-bookmark-flow" defer></script>
-  <script src="/vast-akatz.js?v=20261227-single5-context" defer></script>
-  <script src="/app.js?v=20261216-akatz-market" defer></script>
+  <script src="/vast-akatz.js?v=20270102-mdmz-v1" defer></script>
+  <script src="/app.js?v=20270102-mdmz-v1" defer></script>
   <script src="/kie-ui.js?v=20261113-seedream55-gpt26&amp;rev=20261211-vast-pool" defer></script>
   <script src="/history-gallery.js?v=20261227-node-trace" defer></script>
   <aside id="vastDecisions" aria-label="Pemberitahuan dan keputusan sewa GPU" hidden></aside>

@@ -462,3 +462,13 @@ single_env = worker.render_env(single)
 single_env['PYTHONPATH'] = str(worker.COMFY)
 subprocess.run([sys.executable, str(Path('check_single.py').resolve()), '--cpu', *worker.memory_flags(single)],
                cwd=worker.COMFY, env=single_env, check=True, timeout=160)
+
+# MDMZ runs in a separate process with only the extensions selected by its worker.
+mdmz = json.loads(Path('mdmz-check.json').read_text())
+mdmz_package = worker.COMFY / 'custom_nodes' / 'vanta_mdmz'
+mdmz_package.mkdir(exist_ok=True)
+shutil.copy('mdmz_nodes.py', mdmz_package / '__init__.py')
+mdmz_env = worker.render_env(mdmz)
+mdmz_env['PYTHONPATH'] = str(worker.COMFY)
+subprocess.run([sys.executable, str(Path('check_mdmz.py').resolve()), '--cpu', *worker.memory_flags(mdmz)],
+               cwd=worker.COMFY, env=mdmz_env, check=True, timeout=120)
