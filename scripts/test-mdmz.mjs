@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
+import {models} from '../vast/workflow.js';
 import {texturePlan} from '../vast/original-e.js';
 import {mdmzQuote,mdmzDelivery,mdmzModels,mdmzProfile,mdmzRevision} from '../vast/mdmz.js';
 
@@ -8,7 +9,7 @@ const source=(more={})=>texturePlan({photoWidth:720,photoHeight:1280,sourceWidth
   sourceHeight:854,frames:175,hasAudio:true,...more});
 const hash=s=>createHash('sha256').update(s).digest('hex');
 
-test('MDMZ uses the five source assets, single photo, inverted person on grey and Normal sampling',()=>{
+test('MDMZ uses the five source assets and the original E photo captioner, single photo, inverted person on grey and Normal sampling',()=>{
   const staged=source(), before=structuredClone(staged);
   const {graph:g,spec}=mdmzQuote(staged,1080);
   assert.deepEqual(staged,before);
@@ -21,11 +22,16 @@ test('MDMZ uses the five source assets, single photo, inverted person on grey an
     'text_encoders/qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors',
     'vae/minimax_h3_video_vae_fp16.safetensors',
     'vae/minimax_h3_audio_vae_fp32.safetensors',
-    'checkpoints/sam3.1_multiplex_fp16.safetensors'
+    'checkpoints/sam3.1_multiplex_fp16.safetensors',
+    'text_encoders/qwen3.5_9b_w4a8_gptq.safetensors'
   ]);
-  assert.equal(Object.keys(g).length,33);
+  assert.equal(Object.keys(g).length,37);
+  assert.deepEqual(mdmzModels[5],models.at(-1));
+  assert.equal(spec.photoEncoderBytes,7343591088);
+  assert.equal(spec.motionBytes,mdmzModels[4].bytes+mdmzModels[5].bytes);
+  assert.equal(new Set(mdmzModels.map(m=>m.path)).size,6);
   const kinds=Object.values(g).map(n=>n.class_type);
-  assert(!kinds.some(k=>/Lo[rR]a|Gemini|Relay|VantaE|MotionContext|AddGuide|TextGenerate|SaveVideo/.test(k)));
+  assert(!kinds.some(k=>/Lo[rR]a|Gemini|Relay|VantaE|MotionContext|AddGuide|SaveVideo/.test(k)));
   assert.equal(kinds.filter(k=>k==='SamplerCustomAdvanced').length,1);
   assert.deepEqual(g[970].inputs,{video:'guide.mp4',force_rate:['1020',0],frame_load_cap:175,skip_first_frames:0,select_every_nth:1});
   assert.equal(g[1020].inputs.value,24);
@@ -48,10 +54,20 @@ test('MDMZ uses the five source assets, single photo, inverted person on grey an
   assert.deepEqual(g[472].inputs,{samples:['1021',0],vae:['470',0]});
 });
 
-test('MDMZ free text and image background rules match the original widget values',()=>{
+test('Qwen reads only the original photo once and the MDMZ layout and background rules remain intact',()=>{
   const staged=source(),{graph:g}=mdmzQuote(staged,720);
   // SHA256s of the source 910 text and ordered [node ID, ...widgets_values.slice(1)] arrays.
-  assert.equal(hash(g[910].inputs.value),'424f4a4fffe1fa3dfa510a2a82dade745b8194b6611c9bf433ceb78a30aadcb2');
+  const e=source({frames:480});
+  assert.equal(e.spec.h3Segments,4);
+  assert.equal(Object.values(g).filter(n=>n.class_type==='TextGenerate').length,1);
+  assert.deepEqual(g[85],e.graph[85]);
+  assert.deepEqual(g[86],{...e.graph[86],inputs:{...e.graph[86].inputs,image:['496',0]}});
+  assert.deepEqual(g[88].inputs.string,['86',0]);
+  assert.deepEqual(g[87].inputs.string_b,['88',0]);
+  assert.equal(g[87].class_type,e.graph[87].class_type);
+  assert.deepEqual(g[910].inputs.string_a,['87',0]);
+  assert.equal(g[910].class_type,'StringConcatenate');
+  assert.equal(hash(g[87].inputs.string_a+g[910].inputs.string_b),'424f4a4fffe1fa3dfa510a2a82dade745b8194b6611c9bf433ceb78a30aadcb2');
   let previous=910;
   const rules=[1010,1011,1012,963,964,995].map(id=>{
     const {string,regex_pattern,replace,case_insensitive,multiline,dotall,count}=g[id].inputs;
@@ -61,11 +77,8 @@ test('MDMZ free text and image background rules match the original widget values
     return [id,regex_pattern,replace,case_insensitive,multiline,dotall,count];
   });
   assert.equal(hash(JSON.stringify(rules)),'22d1403315eb65207deb585163469891a56bea09d94f7daf896d003c7753005a');
-  const text='**Subject definitions:**\n<Picture 1> {sample}\nretention_analysis:\n<Video 1>';
-  const custom=mdmzQuote(staged,720,'  '+text+'\n');
-  assert.equal(custom.spec.mdmzPrompt,text);
-  g[910].inputs.value=text;
-  assert.deepEqual(custom.graph,g);
+  assert.throws(()=>mdmzQuote(staged,720,'subject_definitions:\nA\nretention_analysis:\nB'));
+  assert.equal(g[464].inputs.prompt[0],'995');
 });
 
 test('MDMZ output follows the photo, not the source video, at both native sizes',()=>{
@@ -106,6 +119,7 @@ test('MDMZ retains all 6–362 frames, pads only the final guide and feeds real 
       assert.equal(spec.h3ModelFrames,length);
       assert.equal(spec.duration,frames/24);
       assert.equal(spec.outputFrames,Math.floor(frames*5/2));
+      assert.equal(g[910].inputs.string_b.includes('<Audio 1>'),hasAudio);
       assert.deepEqual(g[464].inputs['ref_audios.ref_audio_0'],hasAudio?['970',2]:undefined);
       assert.deepEqual(g[464].inputs['ref_videos.ref_video_0'],[length===frames?'456':'1103',0]);
       if(length!==frames){
@@ -130,12 +144,13 @@ test('MDMZ rejects invalid input, stale graphs and cross-workflow settings befor
   const staged=source();
   for(const resolution of [null,undefined,768,720.1,'1080',true,[1080]])
     assert.throws(()=>mdmzQuote(staged,resolution),{status:400});
-  for(const prompt of [null,{},['490',0],'x'.repeat(16001),'freeform','retention_analysis:\nsubject_definitions:'])
+  for(const prompt of ['',null,{},['490',0],'x'.repeat(16001),'freeform','retention_analysis:\nsubject_definitions:'])
     assert.throws(()=>mdmzQuote(staged,1080,prompt),{status:400});
   assert.throws(()=>mdmzQuote(source({frames:363}),720),{status:400});
   const {graph,spec}=mdmzQuote(staged,1080);
   for(const bad of [{revision:staged.spec.revision},{eProfile:'e-single-1'},{originalE:true},{sceneGuide:'x'},
     {mdmzResolution:720},{nativeResolution:768},{outputFrames:175},{width:720},{frames:360},{fps:24},
+    {mdmzPromptMode:'manual'},{motionBytes:1745546848},{photoEncoderBytes:0},
     {mdmzPrompt:'subject_definitions:\nA\nretention_analysis:\nB'}]){
     assert.throws(()=>mdmzDelivery(graph,{...spec,...bad}));
   }
@@ -146,4 +161,36 @@ test('MDMZ rejects invalid input, stale graphs and cross-workflow settings befor
   }
   assert.throws(()=>mdmzDelivery(staged.graph,spec));
   assert.throws(()=>mdmzQuote({spec,graph},720));
+});
+
+test('MDMZ verifies every wire and rejects a changed slot before a lease',()=>{
+  let checked=0;
+  for(const frames of [22,360])for(const hasAudio of [true,false])for(const resolution of [720,1080]){
+    const {graph,spec}=mdmzQuote(source({frames,hasAudio}),resolution);
+    const seen=new Set(),visiting=new Set();
+    function visit(id){
+      assert(!visiting.has(id),'Cycle at '+id);
+      if(seen.has(id))return;
+      visiting.add(id);
+      assert(Object.hasOwn(graph,id),'Missing '+id);
+      for(const [port,link] of Object.entries(graph[id].inputs)){
+        if(!Array.isArray(link))continue;
+        const [from,slot]=link;
+        assert.equal(link.length,2);
+        assert(Number.isInteger(slot) && slot>=0);
+        visit(from);
+        const broken=structuredClone(graph);
+        broken[id].inputs[port]=[from,slot+100];
+        assert.throws(()=>mdmzDelivery(broken,spec),{status:400},from+' -> '+id+'.'+port);
+        checked++;
+      }
+      visiting.delete(id);
+      seen.add(id);
+    }
+    visit('490');
+    assert.equal(seen.size,Object.keys(graph).length);
+    assert.equal(seen.size,frames===22?37:40);
+    assert.equal(Object.values(graph).filter(n=>n.class_type==='TextGenerate').length,1);
+  }
+  assert.equal(checked,380);
 });

@@ -11,7 +11,7 @@ const require=createRequire(import.meta.url);
 let chromium;
 try { ({chromium}=require('playwright')); } catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;}
 
-test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolation',
+test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz isolation',
   {skip:!chromium && 'Playwright not installed'},async t=>{
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
   t.after(()=>browser.close());
@@ -42,7 +42,7 @@ test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolatio
       const body=req.postDataJSON();
       requests.push(body);
       if(body.photoMotion!=='mdmz')return route.fulfill({json:{state:'no_match'}});
-      const {spec}=mdmzQuote(plan,body.mdmzResolution,body.mdmzPrompt);
+      const {spec}=mdmzQuote(plan,body.mdmzResolution);
       job={id:'quote',sourceId:source.id,created:now,state:'quoted',quoteVersion:requests.length,spec,
         maxMinutes:60,autoExtend:true,expires:now+300000,pricing:'hourly-free-transfer',choices:[offer],offer};
       return route.fulfill({json:job});
@@ -72,7 +72,10 @@ test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolatio
   await search.click();
   await radio.check();
   assert.equal(requests.at(-1).mdmzResolution,1080);
-  assert.equal(requests.at(-1).mdmzPrompt,'');
+  assert.equal(requests.at(-1).mdmzPromptMode,'qwen-photo-v1');
+  assert.ok(!('mdmzPrompt' in requests.at(-1)));
+  assert.equal(await ui('MdmzPrompt').count(),0);
+  assert.match(await ui('MdmzHint').textContent(),/Qwen 3.5 9B/);
   assert.match(await ui('PhotoTarget').textContent(),/1080 × 1920 · RIFE 60 FPS/);
   assert.equal(await generate.isEnabled(),true);
   await ui('MdmzResolution').selectOption('720');
@@ -80,20 +83,12 @@ test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolatio
   assert.match(await ui('PhotoTarget').textContent(),/720 × 1280 · RIFE 60 FPS/);
   await search.click();
   await radio.check();
-  await ui('MdmzText').locator('summary').click();
-  await ui('MdmzPrompt').fill('invalid');
-  assert.equal(await generate.isVisible(),false);
-  await search.click();
   assert.equal(requests.length,2);
-  const custom='subject_definitions:\nDemo\nretention_analysis:\nDemo';
-  await ui('MdmzPrompt').fill(custom);
-  await search.click();
-  await radio.check();
-  assert.equal(requests.at(-1).mdmzPrompt,custom);
-  assert(!(await page.evaluate(()=>JSON.stringify(sessionStorage))).includes('Demo'));
+  assert.equal(requests.at(-1).mdmzPromptMode,'qwen-photo-v1');
+  assert.match(await ui('Hardware').textContent(),/Otomatis dari foto · Qwen 3.5 9B/);
   await page.reload();
   await radio.waitFor({state:'visible'});
-  assert.equal(await ui('MdmzPrompt').inputValue(),custom);
+  assert.equal(await ui('MdmzPrompt').count(),0);
   assert.equal(await ui('MdmzResolution').inputValue(),'720');
   assert.equal(await generate.isVisible(),false);
   await radio.check();
@@ -105,7 +100,7 @@ test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolatio
   await search.click();
   await sent;
   assert.equal(requests.at(-1).photoMotion,false);
-  assert(!('mdmzResolution' in requests.at(-1)) && !('mdmzPrompt' in requests.at(-1)));
+  assert(!('mdmzResolution' in requests.at(-1)) && !('mdmzPrompt' in requests.at(-1)) && !('mdmzPromptMode' in requests.at(-1)));
   await mdmz.click();
   await search.click();
   await radio.check();
@@ -114,7 +109,8 @@ test('MDMZ card, both outputs, restored prompts, stale quotes and Akatz isolatio
   await ui('Task').waitFor({state:'visible'});
   assert.equal(generates.length,1);
   assert.equal(generates[0].mdmzResolution,720);
-  assert.equal(generates[0].mdmzPrompt,custom);
+  assert.ok(!('mdmzPrompt' in generates[0]));
+  assert.equal(generates[0].mdmzPromptMode,'qwen-photo-v1');
   assert.equal(generates[0].photoMotion,'mdmz');
   const history=await page.evaluate(()=>{
     const j=window.vantaVast.historyItems()[0];

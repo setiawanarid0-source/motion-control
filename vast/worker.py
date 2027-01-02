@@ -705,7 +705,7 @@ def fl2va(manifest):
 def mdmz(manifest):
     spec = manifest.get('spec', {})
     return (spec.get('eProfile') == 'mdmz-v1'
-            and spec.get('revision') == 'mdmz-h3-v1.1+vast-rife60.1'
+            and spec.get('revision') == 'mdmz-h3-v1.2+vast-rife60.1'
             and spec.get('h3Segments') == 1)
 
 

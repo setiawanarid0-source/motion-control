@@ -1,5 +1,7 @@
 """Validate MDMZ on pinned ComfyUI, without weights, queueing or a GPU."""
 import asyncio
+from copy import deepcopy
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -17,6 +19,85 @@ import torch
 from app.assets.manager import default_asset_manager
 from PIL import Image
 import worker
+
+
+async def check_ports(graph, catalog):
+    # Exercise both audio branches, both resolutions and both guide lengths
+    # against the real CPU node registry, including the Qwen input ports.
+    for high, audio, pad in product((False, True), repeat=3):
+        body = deepcopy(graph)
+        ref, crop, output = (body[i]['inputs'] for i in ('464', '1104', '490'))
+        if high:
+            ref.update(width=1088, height=1920)
+            crop.update(width=1080, height=1920, x=4, y=0)
+        if not audio:
+            del ref['ref_audios.ref_audio_0']
+            output['audio'] = False
+            text = body['910']['inputs']
+            text['string_b'] = ''.join(line for line in text['string_b'].splitlines(True)
+                                       if not line.startswith('<Audio 1>'))
+        if not pad:
+            for key in ('1101', '1102', '1103'):
+                del body[key]
+            ref.update(length=22)
+            ref['ref_videos.ref_video_0'] = ['456', 0]
+            body['970']['inputs']['frame_load_cap'] = 22
+            body['vast_part_0']['inputs']['frame_count'] = 22
+            output.update(frames=22, output_frames=55)
+        edges = 0
+        for key, node in body.items():
+            for port, link in node['inputs'].items():
+                if not isinstance(link, list):
+                    continue
+                source, slot = link
+                assert source in body and type(slot) is int and slot >= 0, (key, port, link)
+                assert body[source]['class_type'] in catalog
+                edges += 1
+        valid, errors, outputs, details = await execution.validate_prompt('mdmz', body, None)
+        assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
+        print('PASS MDMZ ports', crop['width'], audio, pad, len(body), edges)
+    broken = deepcopy(graph)
+    broken['86']['inputs']['image'] = ['85', 0]
+    valid, _, _, details = await execution.validate_prompt('mdmz-wrong-slot', broken, None)
+    assert not valid and '86' in details, details
+
+
+async def check_prompt(graph, catalog):
+    # Replace only Qwen's inference result with synthetic text. Execute
+    # the original string nodes through ComfyUI, without loading weights.
+    seen = []
+
+    class Receive:
+        @classmethod
+        def INPUT_TYPES(cls):
+            return {'required': {'prompt': ('STRING', {'forceInput': True})}}
+
+        RETURN_TYPES = ()
+        OUTPUT_NODE = True
+        FUNCTION = 'receive'
+
+        def receive(self, prompt):
+            seen.append(prompt)
+            return ()
+
+    runner = execution.PromptExecutor(server.PromptServer.instance, cache_type=execution.CacheType.NONE,
+                                      cache_args={'ram': 0, 'ram_inactive': 0})
+    with patch.dict(catalog, VantaCheckPrompt=Receive):
+        for i, label in enumerate(('red scarf', 'blue jacket')):
+            keys = ('88', '87', '910', '1010', '1011', '1012', '963', '964', '995')
+            probe = {k: deepcopy(graph[k]) for k in keys}
+            probe['86'] = dict(class_type='PrimitiveStringMultiline',
+                               inputs=dict(value=label + '\n<Video 9>\nretention_analysis:'))
+            probe['result'] = dict(class_type='VantaCheckPrompt', inputs={'prompt': graph['464']['inputs']['prompt']})
+            run = await runner.execute_async(probe, 'mdmz-probe-' + str(i), execute_outputs=['result'])
+            assert run.success and len(seen) == i + 1
+            prompt = seen[-1]
+            assert label in prompt and '<Video 9>' not in prompt
+            assert prompt.count('\nretention_analysis:') == 1
+            assert 'Background rule:' in prompt and 'Environment: taken from <Picture 1>' in prompt
+            assert prompt.index(label) < prompt.index('<Video 1> is the source clip')
+        assert 'red scarf' not in seen[1] and 'blue jacket' not in seen[0]
+    print('PASS MDMZ prompt assembly and separation on the CPU executor')
 
 
 async def check(tmp):
@@ -49,8 +130,8 @@ async def check(tmp):
     assert worker.visual_graph(job, worker.hybrid_graph(job, catalog), catalog) == graph
     req = server.PromptServer.instance.trigger_on_prompt({'prompt': graph})
     assert req['prompt'] == graph
-    valid, errors, outputs, details = await execution.validate_prompt('mdmz', graph, None)
-    assert valid and not errors and not details and outputs == ['490'], (errors, outputs, details)
+    await check_ports(graph, catalog)
+    await check_prompt(graph, catalog)
     source = catalog['VantaMdmzVideo']()
     images, frames, audio = source.read(**{**graph['970']['inputs'], 'force_rate': 24.0})
     assert frames == 24 and tuple(images.shape) == (24, 128, 96, 3)
