@@ -35,7 +35,7 @@ function makeElement(dataset={}){
 }
 const nav=['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']
   .map(view=>makeElement({view}));
-const workflow=['vastAkatzE3','vastMdmz','rife60','motionflyHD','current','minimaxH3','minimaxH3AkatzV3','runninghubE60','minimaxH3Akatz']
+const workflow=['vastAkatzE3','vastMdmz','vastMdmz469','rife60','motionflyHD','current','minimaxH3','minimaxH3AkatzV3','runninghubE60','minimaxH3Akatz']
   .map(id=>makeElement({workflow:id}));
 const modes=['standard','plus'].map(mode=>makeElement({mode}));
 for(const key of ['create','image-create','history','image-history','accounts','vast-accounts','kie-accounts']){
@@ -116,6 +116,10 @@ assert.deepEqual(vastSelections.at(-1),[true,true]);
 assert.equal(nodes.get('#vastControls').hidden,false);
 assert.equal(nodes.get('#runningHubControls').hidden,true);
 assert.equal(nodes.get('#imageDrop').classList.contains('hidden'),false);
+workflow.find(x=>x.dataset.workflow==='vastMdmz469').onclick();
+assert.equal(state.workflow,'vastMdmz469');
+assert.deepEqual(vastSelections.at(-1),[true,true,true]);
+assert.equal(nodes.get('#runningHubControls').hidden,true);
 workflow.find(x=>x.dataset.workflow==='vastAkatzE3').onclick();
 assert.deepEqual(vastSelections.at(-1),[true,false]);
 assert.match(nodes.get('#videoFormats').textContent,/100 MB/);

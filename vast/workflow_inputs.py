@@ -278,6 +278,8 @@ def _location(exc):
             source, line = file.name, tb.tb_lineno
         elif file.name == '__init__.py' and file.parent.name == 'vanta_compact':
             source, line = 'compact_nodes.py', tb.tb_lineno
+        elif file.name == '__init__.py' and file.parent.name == 'vanta_mdmz469':
+            source, line = 'mdmz_469.py', tb.tb_lineno
         elif file.name == '__init__.py' and file.parent.name == 'vanta_mdmz':
             source, line = 'mdmz_nodes.py', tb.tb_lineno
         elif file.name in ('nodes_sam3.py', 'nodes_minimax_h3.py') and 'mdmz' in os.environ.get('VANTA_NODE_INPUTS', ''):

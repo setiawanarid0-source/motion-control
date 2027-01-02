@@ -333,7 +333,7 @@ function updateGenerate(){
   // upload/submission is exclusive. Accepted tasks continue in History.
   const ready=Boolean((state.workflow==='rife60'||state.image)&&state.video&&hasReadyRunningHubAccount()&&
     !state.submission);
-  $('#generateBtn').disabled=!ready || state.workflow==='vastAkatzE3' || state.workflow==='vastMdmz' || (state.workflow==='runninghubE60'&&!!state.savingCanvas);
+  $('#generateBtn').disabled=!ready || ['vastAkatzE3','vastMdmz','vastMdmz469'].includes(state.workflow) || (state.workflow==='runninghubE60'&&!!state.savingCanvas);
   if(!state.submission)$('#generateBtn').querySelector('span:first-child').textContent=
     state.workflow==='rife60'?'Interpolasi 60 FPS':state.workflow==='runninghubE60'?'Generate di RunningHub · 60 FPS':'Generate motion';
 }
@@ -345,6 +345,7 @@ function readAkatzRecipe(){
   return $('#akatzRecipeSelect')?.value||'turbo8-calibrated';
 }
 function workflowName(){
+  if(state.workflow==='vastMdmz469')return 'MDMZ · H3 Character Swap · Optimasi 469';
   if(state.workflow==='vastMdmz')return 'MDMZ · H3 Character Swap v1';
   if(state.workflow==='runninghubE60')return 'MiniMax H3 · Akatz V1.5 · Tekstur E · RunningHub 60 FPS · Acuan Foto';
   if(state.workflow==='motionflyHD')return 'MotionFly · 1080 HD';
@@ -633,7 +634,7 @@ async function resumeSubmission(){
   if(id)trackSubmission(id);
 }
 async function generate(){
-  if(state.workflow==='vastAkatzE3' || state.workflow==='vastMdmz')return;
+  if(['vastAkatzE3','vastMdmz','vastMdmz469'].includes(state.workflow))return;
   if((state.workflow!=='rife60'&&!state.image)||!state.video||state.submission)return;
   if(!hasReadyRunningHubAccount()){
     toast('Akun RunningHub belum siap. Periksa status akun di Pool.',true);
@@ -1329,12 +1330,13 @@ $$('.nav-item').forEach(b=>b.onclick=()=>switchView(b.dataset.view));$('#menuBtn
 $$('.workflow-card').forEach(b=>b.onclick=()=>{
   $$('.workflow-card').forEach(x=>{x.classList.remove('selected');x.setAttribute('aria-pressed',String(x===b));});
   b.classList.add('selected'); state.workflow=b.dataset.workflow;
-  const mdmz=state.workflow==='vastMdmz';
+  const mdmz=state.workflow==='vastMdmz' || state.workflow==='vastMdmz469';
   const vast=state.workflow==='vastAkatzE3' || mdmz;
   $('#runningHubControls').hidden=vast;
   $('#runningHubResult').hidden=vast;
   $('#vastControls').hidden=!vast;
-  window.vantaVast?.select(vast,mdmz);
+  if(state.workflow==='vastMdmz469')window.vantaVast?.select(true,true,true);
+  else window.vantaVast?.select(vast,mdmz);
   $('#videoFormats').textContent='MP4, MOV, WEBM · maks. 100 MB';
   const videoOnly=state.workflow==='rife60';
   $('#imageDrop').classList.toggle('hidden',videoOnly);
@@ -1419,7 +1421,7 @@ window.vantaVast?.bindSources(()=>({photo:state.image,video:state.video}));
 $('#vastOpenPool').onclick=()=>switchView('vast-accounts');
 $('#vastOpenWorkflow').onclick=()=>{
   switchView('create');
-  if(state.workflow!=='vastAkatzE3' && state.workflow!=='vastMdmz')$('[data-workflow="vastAkatzE3"]').click();
+  if(!['vastAkatzE3','vastMdmz','vastMdmz469'].includes(state.workflow))$('[data-workflow="vastAkatzE3"]').click();
 };
 const launchParams=new URLSearchParams(location.search);
 if(launchParams.get('view')==='history'){
@@ -1428,6 +1430,8 @@ if(launchParams.get('view')==='history'){
   switchView('vast-accounts');
 }else if(launchParams.get('workflow')==='runninghub-e60'){
   $('[data-workflow="runninghubE60"]').click();
+}else if(launchParams.get('workflow')==='vastMdmz469'){
+  $('[data-workflow="vastMdmz469"]').click();
 }else if(launchParams.get('workflow')==='vastMdmz'){
   $('[data-workflow="vastMdmz"]').click();
 }else if(['akatz-relay','vastAkatzE3'].includes(launchParams.get('workflow'))){

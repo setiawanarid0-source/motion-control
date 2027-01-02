@@ -5,14 +5,19 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {existsSync} from 'node:fs';
 import {texturePlan} from '../vast/original-e.js';
+import {optimizedQuote} from '../vast/mdmz-469.js';
 import {mdmzQuote} from '../vast/mdmz.js';
 
 const require=createRequire(import.meta.url);
 let chromium;
-try { ({chromium}=require('playwright')); } catch(e){if(e.code!=='MODULE_NOT_FOUND')throw e;}
+try { ({chromium}=require('playwright')); } catch(e){
+  if(e.code!=='MODULE_NOT_FOUND')throw e;
+  if(process.env.CHROMIUM_EXECUTABLE_PATH)({chromium}=require('playwright-core'));
+}
 
-test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz isolation',
+for(const opt of [false,true])test('MDMZ '+(opt?'Optimasi 469':'v1')+' · both outputs, Qwen, quote and history isolation',
   {skip:!chromium && 'Playwright not installed'},async t=>{
+  const mode=opt?'mdmz469':'mdmz',card=opt?'vastMdmz469':'vastMdmz';
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE_PATH});
   t.after(()=>browser.close());
   const page=await browser.newPage({serviceWorkers:'block'});
@@ -41,8 +46,8 @@ test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz i
     if(path==='/api/vast/quotes'){
       const body=req.postDataJSON();
       requests.push(body);
-      if(body.photoMotion!=='mdmz')return route.fulfill({json:{state:'no_match'}});
-      const {spec}=mdmzQuote(plan,body.mdmzResolution);
+      if(!['mdmz','mdmz469'].includes(body.photoMotion))return route.fulfill({json:{state:'no_match'}});
+      const {spec}=(body.photoMotion==='mdmz469'?optimizedQuote:mdmzQuote)(plan,body.mdmzResolution);
       job={id:'quote',sourceId:source.id,created:now,state:'quoted',quoteVersion:requests.length,spec,
         maxMinutes:60,autoExtend:true,expires:now+300000,pricing:'hourly-free-transfer',choices:[offer],offer};
       return route.fulfill({json:job});
@@ -57,10 +62,11 @@ test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz i
   });
   await page.goto(origin);
   await page.evaluate(record=>sessionStorage.setItem('vanta.vast.savedSource',JSON.stringify(record)),source);
-  await page.goto(origin+'/?workflow=vastMdmz');
+  await page.goto(origin+'/?workflow='+card);
   const ui=id=>page.locator('#vast'+id),search=ui('Search'),generate=ui('Generate');
-  const mdmz=page.locator('[data-workflow="vastMdmz"]'),akatz=page.locator('[data-workflow="vastAkatzE3"]');
+  const mdmz=page.locator('[data-workflow="'+card+'"]'),akatz=page.locator('[data-workflow="vastAkatzE3"]');
   const radio=ui('List').locator('input[type=radio]');
+  const other=page.locator('[data-workflow="'+(opt?'vastMdmz':'vastMdmz469')+'"]');
   await ui('MdmzSettings').waitFor({state:'visible'});
   assert.equal(await ui('GuideLabel').isVisible(),false);
   assert.equal(await ui('MdmzResolution').inputValue(),'1080');
@@ -71,6 +77,7 @@ test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz i
   }
   await search.click();
   await radio.check();
+  assert.equal(requests.at(-1).photoMotion,mode);
   assert.equal(requests.at(-1).mdmzResolution,1080);
   assert.equal(requests.at(-1).mdmzPromptMode,'qwen-photo-v1');
   assert.ok(!('mdmzPrompt' in requests.at(-1)));
@@ -92,6 +99,8 @@ test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz i
   assert.equal(await ui('MdmzResolution').inputValue(),'720');
   assert.equal(await generate.isVisible(),false);
   await radio.check();
+  await other.click();
+  assert.equal(await generate.isVisible(),false);
   await akatz.click();
   assert.equal(await ui('MdmzSettings').isVisible(),false);
   assert.equal(await ui('Guide').inputValue(),'original');
@@ -111,12 +120,18 @@ test('MDMZ card, both outputs, automatic Qwen captions, stale quotes and Akatz i
   assert.equal(generates[0].mdmzResolution,720);
   assert.ok(!('mdmzPrompt' in generates[0]));
   assert.equal(generates[0].mdmzPromptMode,'qwen-photo-v1');
-  assert.equal(generates[0].photoMotion,'mdmz');
+  assert.equal(generates[0].photoMotion,mode);
   const history=await page.evaluate(()=>{
     const j=window.vantaVast.historyItems()[0];
     return [j.historyTitle,j.copyDiagnosis()];
   });
   assert.match(history[0],/MDMZ.*720p · RIFE 60 FPS/);
   assert.match(history[1],/MDMZ[\s\S]*SAM3_Detect/);
+  assert.equal(history[0].includes('Optimasi 469'),opt);
+  assert.equal(history[1].includes('Optimasi 469'),opt);
+  await other.click();
+  assert.equal(await ui('Task').isVisible(),false);
+  await mdmz.click();
+  assert.equal(await ui('Task').isVisible(),true);
   assert.deepEqual(errors,[]);
 });

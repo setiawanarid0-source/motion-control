@@ -194,3 +194,32 @@ test('MDMZ verifies every wire and rejects a changed slot before a lease',()=>{
   }
   assert.equal(checked,380);
 });
+
+test('MDMZ Optimasi 469 has one exclusive sampler, preserving v1 on both delivery paths',async()=>{
+  const {optimizedQuote,optimizedDelivery,optimizedProfile,optimizedRevision}=await import('../vast/mdmz-469.js');
+  for(const frames of [6,22,123,124,125,175,176,243,244,359,360,361,362])
+    for(const [photoWidth,photoHeight] of [[720,1280],[1280,720],[884,884],[1143,2048]])
+      for(const hasAudio of [false,true]){
+        const staged=source({frames,photoWidth,photoHeight,hasAudio});
+        for(const res of [720,1080]){
+          const base=mdmzQuote(staged,res),copy=structuredClone(base);
+          const opt=optimizedQuote(staged,res);
+          assert.deepEqual(opt.spec,{...base.spec,revision:optimizedRevision,eProfile:optimizedProfile});
+          const expected=graph=>({...graph,469:{...graph[469],class_type:'VantaMdmz469'}});
+          assert.deepEqual(opt.graph,expected(base.graph));
+          for(const compact of [false,true])assert.deepEqual(
+            optimizedDelivery(opt.graph,opt.spec,compact),expected(mdmzDelivery(base.graph,base.spec,compact)));
+          assert.deepEqual(base,copy);
+        }
+      }
+  for(const frames of [5,363])assert.throws(()=>optimizedQuote(source({frames}),1080));
+  const base=mdmzQuote(source(),1080),opt=optimizedQuote(source(),1080);
+  assert.throws(()=>mdmzDelivery(opt.graph,opt.spec));
+  assert.throws(()=>optimizedDelivery(base.graph,opt.spec));
+  assert.throws(()=>optimizedDelivery(opt.graph,base.spec));
+  for(const [key,node] of Object.entries(opt.graph))for(const [name,value] of Object.entries(node.inputs)){
+    const copy=structuredClone(opt.graph);
+    copy[key].inputs[name]=Array.isArray(value)?[value[0],value[1]+1]:null;
+    assert.throws(()=>optimizedDelivery(copy,opt.spec),key+'.'+name);
+  }
+});

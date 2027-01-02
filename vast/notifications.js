@@ -3,8 +3,8 @@ import path from 'node:path';
 import webpush from 'web-push';
 import {bad,currentMarket} from './jobs.js';
 
-const workflowFor=job=>job.spec?.eProfile==='mdmz-v1'?'vastMdmz':'vastAkatzE3';
-const stageFor=job=>workflowFor(job)==='vastMdmz' && job.state==='render'?'Merender MDMZ':phases[job.state];
+const workflowFor=job=>job.spec?.eProfile==='mdmz-469-v1'?'vastMdmz469':job.spec?.eProfile==='mdmz-v1'?'vastMdmz':'vastAkatzE3';
+const stageFor=job=>workflowFor(job)!=='vastAkatzE3' && job.state==='render'?'Merender MDMZ':phases[job.state];
 const providers=['fcm.googleapis.com','push.services.mozilla.com','push.apple.com','notify.windows.com'];
 const phases={boot:'Menyalakan GPU',setup:'Menyiapkan model',render:'Merender Akatz',rife:'Interpolasi RIFE',encode:'Menyimpan MP4',transfer:'Mengirim MP4',returning:'Memeriksa MP4'};
 
